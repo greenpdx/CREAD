@@ -1,0 +1,2 @@
+multi-driven bits: 8
+$creda_resolve 1

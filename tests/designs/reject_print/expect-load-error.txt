@@ -1,0 +1,2 @@
+unsupported type `$print`
+only synthesizable Verilog is accepted

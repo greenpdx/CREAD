@@ -21,10 +21,13 @@ Current work is phase 1, the cell simulation core: `docs/phase1-plan.md`.
 ## Commands
 
 ```
-cargo xtask ci            format, lint, test, WASM build, all references
-cargo xtask ref <design>  build the reference for one design into target/ref/<design>
-cargo xtask ref           build every reference
+cargo xtask ci              format, lint, test, WASM build, check every design
+cargo xtask check <design>  build the reference, then check that creda loads it
+cargo xtask ref <design>    build the reference into target/ref/<design>
+cargo run -p creda_cli -- info target/ref/picorv32/design.json
 ```
+
+Leaving out `<design>` runs `check` or `ref` on every design.
 
 ## Requirements
 

@@ -6,5 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+creda_core.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

@@ -1,0 +1,4 @@
+a=5a b=11 sub=0 r8=6b r4=8 thru=5a k=5
+a=5a b=11 sub=1 r8=49 r4=8 thru=5a k=5
+a=f0 b=20 sub=0 r8=10 r4=2 thru=f0 k=f
+a=03 b=ff sub=1 r8=04 r4=3 thru=03 k=0

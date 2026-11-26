@@ -16,16 +16,19 @@ type Result<T> = std::result::Result<T, String>;
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
-  ci             format, lint, test, WASM build, all references
-  ref [design]   build the reference for one design, or for all of them
+  ci               format, lint, test, WASM build, check every design
+  ref [design]     build the reference for one design, or for all of them
+  check [design]   build the reference, then check that creda loads it
 ";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["ci"] => ci(),
-        ["ref"] => reference_all(),
+        ["ref"] => for_each_design(reference),
         ["ref", design] => reference(design),
+        ["check"] => for_each_design(check),
+        ["check", design] => check(design),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::from(2);
@@ -48,7 +51,6 @@ fn root() -> PathBuf {
 }
 
 fn ci() -> Result<()> {
-    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let steps: [&[&str]; 4] = [
         &["fmt", "--all", "--check"],
         &[
@@ -72,45 +74,143 @@ fn ci() -> Result<()> {
         ],
     ];
     for step in steps {
-        run(Command::new(&cargo).args(step).current_dir(root()))?;
+        run(cargo().args(step))?;
     }
-    reference_all()
+    for_each_design(check)
 }
 
-fn reference_all() -> Result<()> {
+fn cargo() -> Command {
+    let mut command = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    command.current_dir(root());
+    command
+}
+
+fn for_each_design(action: fn(&str) -> Result<()>) -> Result<()> {
     let designs = root().join("tests/designs");
     let mut names: Vec<String> = read_dir(&designs)?
         .into_iter()
-        .filter(|path| path.join("tb.v").is_file())
+        .filter(|path| path.is_dir())
         .filter_map(|path| Some(path.file_name()?.to_str()?.to_owned()))
         .collect();
     names.sort();
     if names.is_empty() {
         return Err(format!("no designs found in {}", designs.display()));
     }
-    for name in &names {
-        reference(name)?;
+    names.iter().try_for_each(|name| action(name))
+}
+
+/// Builds the reference for a design, then checks that `creda info` loads
+/// it and counts the same cells as Yosys, or fails the way the design says
+/// it must.
+fn check(name: &str) -> Result<()> {
+    reference(name)?;
+    let root = root();
+    let dir = root.join("tests/designs").join(name);
+    let out = root.join("target/ref").join(name);
+    let info = |cells_only: bool| -> Result<std::process::Output> {
+        let mut command = cargo();
+        command.args(["run", "--quiet", "--package", "creda_cli", "--", "info"]);
+        if cells_only {
+            command.arg("--cells");
+        }
+        command.arg(out.join("design.json"));
+        command
+            .output()
+            .map_err(|e| format!("cannot run {command:?}: {e}"))
+    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let squeeze = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    let expect_error = dir.join("expect-load-error.txt");
+    if expect_error.is_file() {
+        let output = info(false)?;
+        if output.status.success() {
+            return Err(format!(
+                "{name}: creda loaded a design that must be refused"
+            ));
+        }
+        let stderr = text(&output.stderr);
+        for wanted in read(&expect_error)?.lines().filter(|line| !line.is_empty()) {
+            if !stderr.contains(wanted) {
+                return Err(format!("{name}: the load error lacks `{wanted}`\n{stderr}"));
+            }
+        }
+        println!("check {name}: ok, refused as expected");
+        return Ok(());
     }
+
+    let output = info(true)?;
+    if !output.status.success() {
+        return Err(format!(
+            "{name}: creda info failed\n{}",
+            text(&output.stderr)
+        ));
+    }
+    let ours: Vec<String> = text(&output.stdout).lines().map(squeeze).collect();
+    // Yosys prints one `<type> <count>` line per cell type after the totals.
+    let mut yosys: Vec<String> = read(&out.join("stat_flat.txt"))?
+        .lines()
+        .map(squeeze)
+        .filter(|line| {
+            let mut words = line.split(' ');
+            matches!(
+                (words.next(), words.next(), words.next()),
+                (Some(_), Some(count), None) if count.parse::<u32>().is_ok()
+            )
+        })
+        .collect();
+    yosys.sort();
+    let mut sorted = ours.clone();
+    sorted.sort();
+    if sorted != yosys {
+        return Err(format!(
+            "{name}: cell counts differ from Yosys\n--- yosys\n{}\n--- creda\n{}",
+            yosys.join("\n"),
+            sorted.join("\n")
+        ));
+    }
+
+    let expect_info = dir.join("expect-info.txt");
+    if expect_info.is_file() {
+        let output = info(false)?;
+        let report: Vec<String> = text(&output.stdout).lines().map(squeeze).collect();
+        for wanted in read(&expect_info)?
+            .lines()
+            .map(squeeze)
+            .filter(|line| !line.is_empty())
+        {
+            if !report.contains(&wanted) {
+                return Err(format!(
+                    "{name}: creda info lacks the line `{wanted}`\n{}",
+                    report.join("\n")
+                ));
+            }
+        }
+    }
+    println!("check {name}: ok, {} cell types match Yosys", ours.len());
     Ok(())
+}
+
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Builds `target/ref/<name>/`:
 ///
 /// - `design.json`  the netlist CReda loads
 /// - `netlist.v`    the same netlist as instances of Yosys cells
-/// - `stat.txt`     Yosys cell statistics
+/// - `stat.txt`     Yosys cell statistics per module
+/// - `stat_flat.txt`  the same for the flattened design
 /// - `ref.vcd`, `ref.log`  Icarus run of `netlist.v` with `simlib.v`
 /// - `rtl.vcd`, `rtl.log`  Icarus run of the original sources
 ///
-/// Fails if the netlist run and the RTL run print different output, or if
+/// A design with no `tb.v` is elaborated but not simulated. Otherwise this
+/// fails if the netlist run and the RTL run print different output, or if
 /// either differs from the design's `expect.log`.
 fn reference(name: &str) -> Result<()> {
     let root = root();
     let dir = root.join("tests/designs").join(name);
     let tb = dir.join("tb.v");
-    if !tb.is_file() {
-        return Err(format!("{} not found", tb.display()));
-    }
     let mut sources: Vec<PathBuf> = read_dir(&dir)?
         .into_iter()
         .filter(|path| path.extension() == Some(OsStr::new("v")) && *path != tb)
@@ -132,12 +232,18 @@ fn reference(name: &str) -> Result<()> {
         "read_verilog {sources}; hierarchy -check -top {name}; script {elab}; \
          write_json {out}/design.json; \
          write_verilog -noexpr -norename {out}/netlist.v; \
-         tee -q -o {out}/stat.txt stat",
+         tee -q -o {out}/stat.txt stat; \
+         flatten -noscopeinfo; tee -q -o {out}/stat_flat.txt stat",
         sources = source_list.join(" "),
         elab = root.join("scripts/elab.ys").display(),
         out = out.display(),
     );
     run(Command::new("yosys").args(["-q", "-p", &script]))?;
+
+    if !tb.is_file() {
+        println!("ref {name}: ok, no testbench, {}", out.display());
+        return Ok(());
+    }
 
     println!("ref {name}: simulate netlist");
     let netlist = out.join("netlist.v");

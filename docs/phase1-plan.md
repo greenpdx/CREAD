@@ -37,6 +37,25 @@ These were run in the container on Nov 26, 2026 and shape the plan. Nothing here
 
 The smoke testbench is now `tests/designs/picorv32/tb.v`.
 
+## Measured on PicoRV32 at M1
+
+From `creda info target/ref/picorv32/design.json`:
+
+| Measure | Value |
+| --- | --- |
+| Design cells | 513 in 25 types, identical to Yosys `stat` |
+| Wiring inserted | 215: 153 `$creda_join`, 62 `$slice` |
+| Signals | 803, 7030 bits, 66 constants, 11 wider than 64 bits, widest 160 |
+| State | 591 flop bits in 105 flops, one 1024 bit memory |
+| Clock domains | 1, `posedge clk` |
+| Combinational depth | 14 levels |
+| Combinational loops | 0 |
+| Partitions | 15; the largest holds 500 of 623 combinational cells (80%), the next 97 |
+
+The partition numbers are the early answer to exit criterion 7. One partition holds four fifths of the logic, so per-partition queues and parallel partitions have little to work with on this core. The decision stays at M7, when there are timings to go with it.
+
+Wiring adds 42% more cells than the design has. Its cost is measured at M7; joins and slices are the cheapest kernels there are, and constant folding them into their readers is a known option.
+
 ## Scope
 
 **In.** Yosys JSON reader, hierarchical IR, elaboration to a flat netlist, 4-state values, kernels for the full word level cell set, event engine, levelized engine, hybrid of the two, zero delay and unit delay, X or zero power-up, VCD output, reference comparison, snapshot and restore, benchmark, CLI.
@@ -113,10 +132,10 @@ The flat arena is what makes snapshot and restore a memory copy, and later lets 
 
 ### IR and elaboration
 
-1. **Read.** JSON becomes hierarchical `Module`, `Instance`, `Net` values that match the system plan and derive `serde`.
+1. **Read.** JSON becomes hierarchical `Module`, `Instance`, `Net` values. The IR is bit level, like the Yosys netlist: a module owns numbered single-bit wires, and ports, nets and connections are lists of wire or constant references. A word level schematic lowers to this form directly. `serde` is not derived yet; the file format is phase 2 work and will define its own types.
 2. **Flatten.** Instances of modules are expanded, with hierarchical names kept for every public net.
-3. **Bits to words.** Yosys connects individual bits. Each cell output port becomes one signal. A cell input that is exactly one whole signal reads it directly, which is the common case. Any other input gets an explicit `$slice` or `$concat` node inserted, so kernels only ever read whole signals.
-4. **Drivers.** A bit with no driver is an input or an error. A bit with several drivers gets a resolver node with tristate resolution.
+3. **Bits to words.** Yosys connects individual bits. Each cell output port becomes one signal. A cell input that is exactly one whole signal reads it directly, which is the common case. Any other input gets an explicit `$slice` or `$creda_join` cell inserted, shared between all readers of the same bits, so kernels only ever read whole signals. `$creda_join` takes any number of inputs, where Yosys `$concat` takes two.
+4. **Drivers.** A bit nothing drives reads as Z and is counted in the report. Bits with several drivers get a `$creda_resolve` cell with tristate resolution, one per run of bits that share the same drivers.
 5. **Clock domains.** Flops are grouped by clock signal and polarity.
 6. **Loops.** Strongly connected components of the combinational graph are found and marked for the event engine.
 7. **Checks.** An unknown cell type, or a supported cell with an unsupported parameter combination, is an error naming the cell and its source location. Nothing is skipped silently.
@@ -152,7 +171,7 @@ Both engines share the netlist, the arena and the kernels, and present one trait
 
 | Command | Does |
 | --- | --- |
-| `creda info <json>` | cell counts by type, signal widths, clock domains, loops, partition sizes |
+| `creda info <json>` | cell counts by type, signal widths, clock domains, loops, partition sizes; `--cells` prints only the counts, `--top` names the top module |
 | `creda sim <json> --replay ref.vcd --vcd out.vcd` | replays inputs from a reference VCD, writes our VCD |
 | `creda compare <json> --ref ref.vcd` | replays and reports the first mismatch, exit status nonzero on mismatch |
 | `creda bench picorv32 --hex fw.hex` | runs the core against a built in memory bus model, prints cycles per second |
@@ -187,7 +206,8 @@ Each milestone ends in a check that either passes or does not.
 | Milestone | Status |
 | --- | --- |
 | M0 | done Nov 26, 2026 |
-| M1 to M7 | not started |
+| M1 | done Nov 26, 2026 |
+| M2 to M7 | not started |
 
 **M0. Workspace and oracle.** Repository, workspace, toolchain pin, `cargo xtask ci`. `xtask ref <design>` runs Yosys and Icarus and leaves `design.json` and `ref.vcd`. Install the RISC-V compiler packages.
 *Done when* `xtask ref picorv32` reproduces the store at 215 ns and trap at 265 ns from the smoke test, from a clean checkout.
