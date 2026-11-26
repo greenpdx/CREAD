@@ -1,0 +1,10 @@
+# The pinned elaboration passes. This file is the simulator's contract:
+# the supported cell set is whatever these passes can emit.
+# Run after read_verilog and "hierarchy -check -top <top>".
+proc
+opt
+memory_collect
+opt
+# Yosys keeps 'bx don't-cares as X constants, which poison real state under
+# strict 4-state cell semantics. Flop and memory power-up X is unaffected.
+setundef -zero

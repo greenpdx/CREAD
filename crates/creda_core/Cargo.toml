@@ -1,0 +1,12 @@
+[package]
+name = "creda_core"
+description = "CReda design IR, 4-state values and elaboration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

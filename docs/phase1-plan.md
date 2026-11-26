@@ -1,0 +1,239 @@
+# CReda Phase 1: Cell Sim Core
+
+Nov 26, 2026 · detailed plan for phase 1 of `system-plan.md`
+
+## Outcome
+
+A native command line simulator that loads a Yosys JSON netlist, simulates it with 4-state logic, and is proven correct against an independent reference. No editor, no browser UI.
+
+Phase 1 is done when all of these hold:
+
+1. `creda sim` runs PicoRV32 executing a compiled RV32I program to completion.
+2. Every public signal matches the Icarus reference at every timestamp, for PicoRV32 and for the whole test corpus, in both power-up modes.
+3. Every supported cell type passes randomized conformance against `simlib.v`.
+4. The event engine and the levelized engine agree on every corpus design and on fuzzed netlists.
+5. `creda_core` and `creda_sim` build for `wasm32-unknown-unknown`, and the benchmark runs under Node.
+6. A measured cycles per second number exists for native and WASM, with a target written into the system plan.
+7. The partition size report for PicoRV32 exists, and the partitioned queue question is answered.
+
+## Confirmed in rustvue
+
+These were run in the container on Nov 26, 2026 and shape the plan. Nothing here is assumed.
+
+| Check | Result |
+| --- | --- |
+| Pass script on PicoRV32 | 513 cells, 25 cell types: `$add $and $dff $dffe $eq $ge $logic_and $logic_not $logic_or $lt $mem_v2 $mux $ne $not $or $pmux $reduce_and $reduce_bool $reduce_or $sdff $sdffce $sdffe $shl $sub $xor` |
+| Wide ports | 11 of 1744 cell connections are wider than 64 bits (`$pmux` B inputs, memory port buses), so the multi-word path is needed from the start |
+| Memory shape | one `$mem_v2`: 32 x 32, 2 async read ports, 1 clocked write port with per-bit enable |
+| Yosys JSON | bit-level: every bit has an integer ID, constants are the strings `"0" "1" "x" "z"`, parameters are binary strings |
+| Cell semantics source | `/usr/share/yosys/simlib.v` has a Verilog model for every internal cell (102 modules) and runs under Icarus 12 with `-g2012` |
+| Netlist oracle | `write_verilog -noexpr -norename` plus `simlib.v` under Icarus simulates the exact cells we load |
+| X poisoning | without `setundef -zero` the PicoRV32 netlist never leaves X after reset, even with all flops and memory forced to 0 |
+| Fix | with `setundef -zero` the netlist matches RTL exactly on the smoke program (store at 215 ns, trap at 265 ns), with flops powering up X |
+| Tristate | `oe ? d : 'bz` stays a `$mux` with a Z constant; no `$tribuf` is produced |
+| Latch | `always @* if (en) l = a` becomes `$dlatch` |
+| RISC-V compiler | `gcc-riscv64-unknown-elf` 14.2 with picolibc, installed; builds RV32 with `-march=rv32i -mabi=ilp32` |
+| Machine | 24 cores, 62 GB RAM, 183 GB free |
+
+The smoke testbench is now `tests/designs/picorv32/tb.v`.
+
+## Scope
+
+**In.** Yosys JSON reader, hierarchical IR, elaboration to a flat netlist, 4-state values, kernels for the full word level cell set, event engine, levelized engine, hybrid of the two, zero delay and unit delay, X or zero power-up, VCD output, reference comparison, snapshot and restore, benchmark, CLI.
+
+**Out, with the phase that owns it.**
+
+| Item | Phase |
+| --- | --- |
+| RON file format, schematic geometry | 2 |
+| Web Worker, shared memory, waveform viewer | 3 |
+| Per-cell rise and fall delay tables, transport delay, Liberty | 3 or later |
+| ALU and FSM native models | 5 |
+| Verilog export, YoWASP in the browser | 7 |
+| Compressed history, checkpoint scheduling, parallel partitions | 8 |
+
+## The oracle
+
+The whole phase rests on having a reference that is independent of our code and uses exactly our semantics.
+
+**Pinned pass script** (`scripts/elab.ys`, parameterized by top module):
+
+```
+hierarchy -top <top>; proc; opt; memory_collect; opt; setundef -zero
+```
+
+**Three levels of checking.**
+
+| Level | What is compared | Reference |
+| --- | --- | --- |
+| Cell | one kernel, random widths, signedness and 4-state inputs | the cell's module in `simlib.v`, run under Icarus |
+| Design | every public signal at every timestamp | Icarus running the `-noexpr` netlist with `simlib.v` |
+| Engine | event engine against levelized engine | each other, on the corpus and on fuzzed netlists |
+
+**Why the netlist and not the RTL.** RTL simulation is X-optimistic (`if (x)` takes the else branch) and a cell netlist is not, so the two legitimately differ. The netlist under `simlib.v` uses the same cells and the same semantics we implement, so any difference is our bug. The RTL run is kept only as a sanity check that the pass script preserved behavior.
+
+**Replay.** The Icarus testbench is the only stimulus. Its VCD drives our top level inputs, and every other public signal is compared. No stimulus language is needed in phase 1.
+
+**Comparison rule.** Compare final values per timestamp, on ports and public nets, matched by hierarchical name. The first mismatch reports the time, the signal, both values, and the driving cell.
+
+**Yosys `sim`** is a second opinion when our result and Icarus disagree and the cause is unclear. **Verilator** on the RTL is the speed ceiling, and Icarus is the speed floor.
+
+## Workspace
+
+```
+creda/
+  Cargo.toml              workspace
+  rust-toolchain.toml     pinned stable, wasm32 target
+  crates/
+    creda_core/           values, IR, elaboration
+    creda_hdl/            Yosys JSON reader, simlib-instance Verilog writer (for fuzzing)
+    creda_sim/            kernels, event engine, levelized engine, snapshot
+    creda_wave/           VCD writer, VCD reader for replay and compare
+    creda_cli/            the `creda` binary
+  xtask/                  reference generation, conformance runs, CI entry point
+  scripts/elab.ys
+  tests/designs/<name>/   <name>.v, tb.v, optional firmware
+  docs/
+```
+
+- `creda_core` and `creda_sim` do no file, clock or thread access, so they compile to WASM unchanged.
+- Dependencies stay few: `serde` and `serde_json` for the reader, `clap` for the CLI, `thiserror` for errors, `proptest` for randomized tests. A VCD reader crate is chosen at M3 after checking what is current; the fallback is a small hand written one, since VCD is simple.
+- `cargo xtask ci` runs format, clippy, tests, the WASM build, and the fast part of the corpus. It is the single definition of "green".
+
+## Design
+
+### Values
+
+- Two bitplanes per signal, `a` and `b`, in the Verilog VPI encoding: 0 is (0,0), 1 is (1,0), Z is (0,1), X is (1,1). A signal is fully known when `b` is zero.
+- All signal state lives in one flat `Vec<u64>` arena. Each signal has an offset and a word count.
+- Signals of 64 bits or fewer use one word per plane and take the fast kernels. Wider signals take a generic multi-word path.
+- Every kernel checks `b == 0` on its inputs first and runs a plain 2-state operation when true. Real designs spend almost all their time there after reset.
+
+The flat arena is what makes snapshot and restore a memory copy, and later lets the worker expose state through a SharedArrayBuffer without a redesign.
+
+### IR and elaboration
+
+1. **Read.** JSON becomes hierarchical `Module`, `Instance`, `Net` values that match the system plan and derive `serde`.
+2. **Flatten.** Instances of modules are expanded, with hierarchical names kept for every public net.
+3. **Bits to words.** Yosys connects individual bits. Each cell output port becomes one signal. A cell input that is exactly one whole signal reads it directly, which is the common case. Any other input gets an explicit `$slice` or `$concat` node inserted, so kernels only ever read whole signals.
+4. **Drivers.** A bit with no driver is an input or an error. A bit with several drivers gets a resolver node with tristate resolution.
+5. **Clock domains.** Flops are grouped by clock signal and polarity.
+6. **Loops.** Strongly connected components of the combinational graph are found and marked for the event engine.
+7. **Checks.** An unknown cell type, or a supported cell with an unsupported parameter combination, is an error naming the cell and its source location. Nothing is skipped silently.
+
+### Kernels
+
+Semantics are defined by `simlib.v`. Kernels are pure functions over arena slices, shared by both engines.
+
+| Tier | Cells | When |
+| --- | --- | --- |
+| A | the 25 types PicoRV32 uses | M2 |
+| B | remaining unary, binary, reduce and compare cells; `$xnor $pos $neg $le $gt $eqx $nex $shr $sshl $sshr`; flop family `$adff $adffe $aldff $aldffe $dffsr $dffsre`; latches `$sr $dlatch $adlatch $dlatchsr`; `$slice $concat $buf` | M5 |
+| C | `$mul $div $mod $divfloor $modfloor $pow`, `$shift $shiftx`, `$bmux $demux $tribuf`, full `$mem_v2` (sync read, transparency, priority, reset, init) | M5 |
+| Rejected with a clear error | formal cells (`$assert $assume $anyconst` and relatives), `$specify*`, `$print $check`, `$fsm`, `$alu $macc $lut $sop $fa $lcu`, pre-collect memory cells | M1 |
+
+Width extension and signedness (`A_SIGNED`, `A_WIDTH`, `Y_WIDTH`) are where cell bugs hide, so conformance draws widths from 1 to 130 and both signedness settings for every cell.
+
+### Engines
+
+Both engines share the netlist, the arena and the kernels, and present one trait: `poke`, `peek`, `settle`, `advance`, `snapshot`, `restore`.
+
+**Event engine, built first.** A timestamped queue with delta cycles. It handles everything: loops, latches, async resets, derived clocks, unit delay with inertial filtering. It is simple enough to trust and becomes the internal reference.
+
+**Levelized engine, built second.** Combinational cells are sorted by level once. A settle is one pass in level order. A clock edge is seen when a clock signal changes after a settle; all flops in that domain compute their next value from the settled state, commit together, and the engine settles again. That loop repeats until no clock changes, which covers derived and gated clocks. Async reset is a level sensitive override on the flop.
+
+**Hybrid.** Regions marked as loops, and any run with a delay model other than zero, use the event engine. Everything else uses the levelized engine. The split is decided at elaboration and reported.
+
+**Power-up.** Flops and memories start X or 0, chosen per run. `init` attributes from Yosys are honored in both modes.
+
+**Determinism.** Same netlist, same stimulus, same result, bit for bit, on native and WASM. Snapshot, restore and continue must equal an uninterrupted run. This is tested, because checkpoints and time travel later depend on it.
+
+### CLI
+
+| Command | Does |
+| --- | --- |
+| `creda info <json>` | cell counts by type, signal widths, clock domains, loops, partition sizes |
+| `creda sim <json> --replay ref.vcd --vcd out.vcd` | replays inputs from a reference VCD, writes our VCD |
+| `creda compare <json> --ref ref.vcd` | replays and reports the first mismatch, exit status nonzero on mismatch |
+| `creda bench picorv32 --hex fw.hex` | runs the core against a built in memory bus model, prints cycles per second |
+
+Common flags: `--engine event|level|hybrid`, `--powerup x|zero`, `--delay zero|unit`.
+
+## Test corpus
+
+Each design is small, targets one risk, and has a self checking Icarus testbench.
+
+| Design | Risk it covers |
+| --- | --- |
+| counter, shift register | basic clocked path |
+| ALU, comparator, barrel shifter | arithmetic, signedness, width extension |
+| mux tree, one-hot `$pmux` | select with X, no select, several selects |
+| register file, RAM, ROM | `$mem_v2` ports, write enables, init |
+| FSM with sync reset, FSM with async reset | flop variants, reset release |
+| D latch, SR latch from gates | latches, combinational loop on the event engine |
+| tristate bus with two drivers | Z resolution, decides whether the script needs `tribuf` |
+| gated and divided clock | derived clocks, delta ordering |
+| two clock domains | domain grouping |
+| wide datapath, 128 bits | multi-word path |
+| two level hierarchy with parameters | flattening and names |
+| PicoRV32 with firmware | everything at once, and speed |
+
+PicoRV32 firmware comes in three sizes: the hand assembled four instruction smoke test already working, an assembly test set covering each RV32I instruction, and one compiled C program that prints through a memory mapped UART.
+
+## Milestones
+
+Each milestone ends in a check that either passes or does not.
+
+| Milestone | Status |
+| --- | --- |
+| M0 | done Nov 26, 2026 |
+| M1 to M7 | not started |
+
+**M0. Workspace and oracle.** Repository, workspace, toolchain pin, `cargo xtask ci`. `xtask ref <design>` runs Yosys and Icarus and leaves `design.json` and `ref.vcd`. Install the RISC-V compiler packages.
+*Done when* `xtask ref picorv32` reproduces the store at 215 ns and trap at 265 ns from the smoke test, from a clean checkout.
+
+**M1. Values, IR, reader.** Value type with property tests on the encoding. JSON reader, flattening, bits to words, driver and loop analysis, rejected cell errors, `creda info`.
+*Done when* `creda info` on PicoRV32 reports 513 cells in the same 25 types and counts as Yosys `stat`, and every corpus design loads or fails with the intended error.
+
+**M2. Tier A kernels and cell conformance.** The 25 PicoRV32 cell types. `xtask conform` generates a Verilog bench per cell from `simlib.v`, runs random vectors through Icarus, and compares to the kernel.
+*Done when* every tier A cell passes 10,000 random vectors per parameter set, including X and Z inputs.
+
+**M3. Event engine and replay.** Event engine with zero and unit delay, VCD writer and reader, `creda sim`, `creda compare`.
+*Done when* every corpus design that uses only tier A cells matches Icarus, and PicoRV32 matches on the smoke test and the assembly set, in both power-up modes.
+
+**M4. Levelized engine and hybrid.** Levelizing, clock domain handling, hybrid split, engine differential test. A fuzzer builds random netlists in our IR, writes them as `simlib` instances, and checks both engines and Icarus against each other.
+*Done when* event, levelized and hybrid agree on the whole corpus and on a fuzz run of 1,000 netlists with no mismatch.
+
+**M5. Full cell set.** Tiers B and C, full `$mem_v2`, tristate bus decision.
+*Done when* every supported cell passes conformance, the remaining corpus designs match Icarus, and the system plan lists the final supported cell set and pass script.
+
+**M6. Snapshot and determinism.** Snapshot and restore on both engines, WASM build of the benchmark run under Node.
+*Done when* snapshot, restore and continue equals an uninterrupted run at 100 random points, and the native and WASM runs of PicoRV32 produce identical VCDs.
+
+**M7. Measure and tune.** `creda bench`, Verilator and Icarus baselines on the same firmware, profile driven tuning, partition size report.
+*Done when* the numbers and the chosen target are written into the system plan, and the partitioned queue section is either kept with evidence or removed.
+
+M1 and the oracle half of M0 can run in parallel. M2 conformance tooling and the M3 VCD code can too. Everything else is in order.
+
+### Tuning order for M7
+
+Only what the profile justifies, tried in this order because each is cheaper than the next:
+
+1. Pre-resolve every operand to an arena offset, so the inner loop is a flat array of small op records.
+2. Specialize ops by width class and constant operands at elaboration.
+3. Skip the settle when no input or flop output changed.
+4. Per-cell dirty tracking, kept only if it beats the full pass on PicoRV32, since a busy CPU may not benefit.
+5. Fuse common pairs such as compare feeding mux.
+
+## Risks
+
+| Risk | Handling |
+| --- | --- |
+| A subtle `simlib.v` semantic is misread | cell conformance is automated and runs in CI, so the spec is executed, not interpreted |
+| Derived clock races: Verilog's ordering of a flop and a clock derived from another flop is a known race | our ordering is defined (settle, sample, commit, settle); the derived clock corpus design documents where Icarus and we may legitimately differ |
+| `setundef -zero` hides X a designer wrote on purpose | accepted and documented; power-up X is still modeled, which is the X that finds reset bugs |
+| Multi-driver nets confuse `opt` | the tristate bus design decides at M5 whether `tribuf` joins the script |
+| Bit level JSON makes word recovery messy | explicit `$slice` and `$concat` insertion keeps kernels simple; cost is measured at M7 |
+| Icarus is slow on long programs | long firmware is compared in windows, with full compares on the short tests |
+| WASM is much slower than native | measured at M6, before tuning, so tuning targets the build that matters |
+| Yosys version drift between Debian (0.52) and YoWASP | the supported cell list is generated from the pass script and checked in; a version bump reruns conformance |
