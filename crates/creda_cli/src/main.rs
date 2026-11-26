@@ -2,7 +2,6 @@
 
 mod info;
 mod power_up;
-mod replay;
 
 use std::fs;
 use std::io::BufWriter;
@@ -13,6 +12,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use creda_core::elab::elaborate;
 use creda_core::netlist::Netlist;
 use creda_sim::{Delay, Engine, Options, PowerUp};
+use creda_wave::replay;
 use creda_wave::vcd::Vcd;
 
 #[derive(Parser)]
@@ -88,6 +88,10 @@ struct Run {
     /// What flops, latches and memories hold at power-up.
     #[arg(long, value_enum, default_value = "x")]
     powerup: PowerUpArg,
+    /// Take a snapshot this many times, run ahead, and return to it. The
+    /// results must not change; this checks snapshots on a real design.
+    #[arg(long, default_value_t = 0)]
+    rewinds: u32,
     /// How logic is evaluated. Both give the same results; `level` does
     /// less work, and `event` is the reference and the only one with a
     /// delay model.
@@ -166,6 +170,7 @@ fn simulate(
     vcd_out: Option<&Path>,
     compare: bool,
 ) -> Result<(), String> {
+    let started = std::time::Instant::now();
     let netlist = load(&design.netlist, design.top.as_deref())?;
     let at = |error: &dyn std::fmt::Display| format!("{}: {error}", run.reference.display());
     let text = fs::read_to_string(&run.reference).map_err(|e| at(&e))?;
@@ -194,12 +199,19 @@ fn simulate(
             delay,
         },
         compare,
+        rewinds: run.rewinds,
     };
     let outcome = replay::run(&job, out).map_err(|e| at(&e))?;
 
+    // Reading, elaborating and simulating, start to finish.
+    let took = format!("{:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     let stats = outcome.stats;
+    let rewound = match outcome.rewinds {
+        0 => String::new(),
+        count => format!(", {count} rewinds"),
+    };
     let work = format!(
-        "{} evaluations in {} rounds",
+        "{} evaluations in {} rounds{rewound}",
         stats.evaluations, stats.rounds
     );
     match (&outcome.mismatch, compare) {
@@ -222,6 +234,7 @@ fn simulate(
                 );
             }
             println!("  {work}");
+            println!("  took {took}");
             Ok(())
         }
         (None, false) => {
@@ -229,6 +242,7 @@ fn simulate(
                 "simulated {} instants, to time {} {}; {work}",
                 outcome.instants, outcome.last_time, reference.timescale
             );
+            println!("  took {took}");
             Ok(())
         }
     }

@@ -20,11 +20,12 @@ type Result<T> = std::result::Result<T, String>;
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
-  ci               format, lint, test, WASM build, conformance, fuzz, check every design
+  ci               everything below, plus format, lint and unit tests
   ref [design]     build the references for one design, or for all of them
   check [design]   build the references, then check creda against them
   conform [cell]   check cell kernels against the Yosys models under Icarus
   fuzz [count]     run random netlists on both engines and under Icarus
+  wasm             build for WebAssembly and check it against the native build
 ";
 
 fn main() -> ExitCode {
@@ -37,6 +38,7 @@ fn main() -> ExitCode {
         ["check", design] => check(design),
         ["conform"] => conform(None),
         ["conform", cell] => conform(Some(cell)),
+        ["wasm"] => wasm(),
         ["fuzz"] => fuzz("1000"),
         ["fuzz", count] => fuzz(count),
         _ => {
@@ -94,7 +96,8 @@ fn ci() -> Result<()> {
     }
     conform(None)?;
     fuzz("1000")?;
-    for_each_design(check)
+    for_each_design(check)?;
+    wasm()
 }
 
 /// Runs the cell conformance tests, which need Icarus Verilog and so are
@@ -137,6 +140,116 @@ fn fuzz(count: &str) -> Result<()> {
         .args(["--include-ignored", "--nocapture"])
         .env("FUZZ_COUNT", count);
     run(&mut command)
+}
+
+/// Builds CReda as a WebAssembly package and runs every testbench of
+/// every design through it under Node. The waveforms it writes must be
+/// byte for byte what the native `creda sim` writes, on both engines.
+/// Needs the references, so run `cargo xtask check` or `ref` first.
+fn wasm() -> Result<()> {
+    let root = root();
+    let package = root.join("target/wasm/pkg");
+    run(Command::new("wasm-pack")
+        .args(["--quiet", "build"])
+        .arg(root.join("crates/creda_web"))
+        .args(["--release", "--target", "nodejs", "--out-dir"])
+        .arg(&package))?;
+    let script = root.join("scripts/wasm_sim.mjs");
+    let out = root.join("target/wasm/out");
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+
+    let mut names: Vec<PathBuf> = read_dir(&root.join("tests/designs"))?;
+    names.sort();
+    let (mut runs, mut native_ms, mut wasm_ms) = (0, 0.0, 0.0);
+    for dir in names.iter().filter(|dir| dir.is_dir()) {
+        let name = dir.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        let refs = root.join("target/ref").join(name);
+        let design = refs.join("design.json");
+        for bench in benches(dir)? {
+            let reference = refs.join(format!("{}.vcd", bench.stem("ref")));
+            if !reference.is_file() {
+                return Err(format!(
+                    "{} is missing; run `cargo xtask ref` first",
+                    reference.display()
+                ));
+            }
+            for engine in ["event", "level"] {
+                let label = format!("{} {engine}", bench.label(name));
+                let native = out.join(format!("{name}_{}_{engine}_native.vcd", bench.stem("tb")));
+                let web =
+                    native.with_file_name(format!("{name}_{}_{engine}_wasm.vcd", bench.stem("tb")));
+                let args: [&OsStr; 8] = [
+                    "sim".as_ref(),
+                    design.as_os_str(),
+                    "--ref".as_ref(),
+                    reference.as_os_str(),
+                    "--engine".as_ref(),
+                    engine.as_ref(),
+                    "--vcd".as_ref(),
+                    native.as_os_str(),
+                ];
+                let output = creda(&args)?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "{label}: creda sim failed\n{}",
+                        text(&output.stderr)
+                    ));
+                }
+                // The last line is "took <n> ms".
+                let took = |stdout: &str| -> f64 {
+                    let word = stdout
+                        .lines()
+                        .last()
+                        .and_then(|line| line.split_whitespace().nth(1));
+                    word.and_then(|number| number.parse().ok()).unwrap_or(0.0)
+                };
+                let native_took = took(&text(&output.stdout));
+
+                let mut node = Command::new("node");
+                node.arg(&script)
+                    .arg(&package)
+                    .arg(&design)
+                    .arg(&reference)
+                    .arg(&web)
+                    .arg(engine);
+                let output = node
+                    .output()
+                    .map_err(|e| format!("cannot run {node:?}: {e}"))?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "{label}: the WebAssembly run failed\n{}",
+                        text(&output.stderr)
+                    ));
+                }
+                let wasm_took: f64 = text(&output.stdout).trim().parse().unwrap_or(0.0);
+
+                let (ours, theirs) = (
+                    fs::read(&native).map_err(|e| format!("{}: {e}", native.display()))?,
+                    fs::read(&web).map_err(|e| format!("{}: {e}", web.display()))?,
+                );
+                if ours != theirs {
+                    return Err(format!(
+                        "{label}: native and WebAssembly waveforms differ: {} and {}",
+                        native.display(),
+                        web.display()
+                    ));
+                }
+                println!(
+                    "wasm {label}: identical, {} bytes; native {native_took:.1} ms, wasm {wasm_took:.1} ms",
+                    ours.len()
+                );
+                runs += 1;
+                native_ms += native_took;
+                wasm_ms += wasm_took;
+            }
+        }
+    }
+    println!(
+        "wasm: {runs} runs identical; native {native_ms:.0} ms in all, wasm {wasm_ms:.0} ms, {:.1} times as long",
+        wasm_ms / native_ms.max(0.001)
+    );
+    Ok(())
 }
 
 fn for_each_design(action: fn(&str) -> Result<()>) -> Result<()> {
@@ -453,10 +566,12 @@ fn check(name: &str) -> Result<()> {
 
     for bench in &benches {
         let label = bench.label(name);
-        for (power_up, stem) in [("x", "ref"), ("zero", "ref_zero")] {
+        // The zero power-up runs also rewind to snapshots along the way,
+        // which must change nothing.
+        for (power_up, stem, rewinds) in [("x", "ref", "0"), ("zero", "ref_zero", "100")] {
             let vcd = out.join(format!("{}.vcd", bench.stem(stem)));
             for engine in ["event", "level"] {
-                let args: [&OsStr; 8] = [
+                let args: [&OsStr; 10] = [
                     "compare".as_ref(),
                     design.as_os_str(),
                     "--ref".as_ref(),
@@ -465,6 +580,8 @@ fn check(name: &str) -> Result<()> {
                     power_up.as_ref(),
                     "--engine".as_ref(),
                     engine.as_ref(),
+                    "--rewinds".as_ref(),
+                    rewinds.as_ref(),
                 ];
                 let output = creda(&args)?;
                 if !output.status.success() {
@@ -477,7 +594,10 @@ fn check(name: &str) -> Result<()> {
                 let summary = text(&output.stdout);
                 let mut lines = summary.lines();
                 let matched = lines.next().unwrap_or_default();
-                let work = lines.last().unwrap_or_default().trim();
+                let work = lines
+                    .find(|line| line.contains("evaluations"))
+                    .unwrap_or_default()
+                    .trim();
                 println!("check {label}: power-up {power_up}, {engine}: {matched}; {work}");
             }
         }

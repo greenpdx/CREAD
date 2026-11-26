@@ -133,6 +133,23 @@ pub struct Stats {
     pub rounds: u64,
 }
 
+/// Everything about a simulation that changes as it runs, at one moment.
+/// Restoring it puts the simulation back exactly there: what follows is
+/// the same, bit for bit, as if it had never moved on.
+///
+/// A snapshot belongs to the design and options it was taken with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Snapshot {
+    time: u64,
+    values: Vec<Value>,
+    /// Per cell: what it stores, and its inputs when last evaluated.
+    cells: Vec<(State, Vec<Value>)>,
+    due_logic: Vec<u32>,
+    due_state: Vec<u32>,
+    is_due: Vec<bool>,
+    scheduled: BTreeMap<u64, Vec<(u32, Value)>>,
+}
+
 pub struct Sim {
     values: Vec<Value>,
     cells: Vec<SimCell>,
@@ -472,6 +489,52 @@ impl Sim {
                 self.evaluate_together(batch);
             }
         }
+        Ok(())
+    }
+
+    /// Records the simulation's whole state. The work counters are not
+    /// part of it.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            time: self.time,
+            values: self.values.clone(),
+            cells: self
+                .cells
+                .iter()
+                .map(|cell| (cell.state.clone(), cell.prev.clone()))
+                .collect(),
+            due_logic: self.due_logic.clone(),
+            due_state: self.due_state.clone(),
+            is_due: self.is_due.clone(),
+            scheduled: self.scheduled.clone(),
+        }
+    }
+
+    /// Returns to a recorded state. Fails if the snapshot was taken from a
+    /// different design.
+    pub fn restore(&mut self, snapshot: &Snapshot) -> Result<(), SimError> {
+        let same_design = snapshot.cells.len() == self.cells.len()
+            && snapshot.values.len() == self.values.len()
+            && snapshot
+                .values
+                .iter()
+                .zip(&self.values)
+                .all(|(a, b)| a.width() == b.width());
+        if !same_design {
+            return Err(SimError::Unsupported(
+                "the snapshot was taken from a different design",
+            ));
+        }
+        self.time = snapshot.time;
+        self.values.clone_from(&snapshot.values);
+        for (cell, (state, prev)) in self.cells.iter_mut().zip(&snapshot.cells) {
+            cell.state.clone_from(state);
+            cell.prev.clone_from(prev);
+        }
+        self.due_logic.clone_from(&snapshot.due_logic);
+        self.due_state.clone_from(&snapshot.due_state);
+        self.is_due.clone_from(&snapshot.is_due);
+        self.scheduled.clone_from(&snapshot.scheduled);
         Ok(())
     }
 

@@ -281,7 +281,7 @@ The Vue shell sends run and step commands to the worker, Yosys turns Verilog blo
 | `creda_sim` | hybrid simulator on Yosys style cells |
 | `creda_wave` | signal history, checkpoints, VCD and FST |
 | `creda_cli` | batch sim, export, regression tests, run natively |
-| `creda_web` | WASM bindings, canvas rendering, worker protocol |
+| `creda_web` | WASM bindings (exists: simulate and compare), later canvas rendering and the worker protocol |
 
 Two pieces of this architecture are not settled and are listed under open questions: how signal history crosses from the worker to the waveform canvas, and which rendering backend the canvases use.
 
@@ -404,6 +404,7 @@ The first extension pack doubles as the test of the extension API. It holds the 
 | Cell semantics | Yosys `simlib.v` is the executable spec for every cell, checked by `cargo xtask conform`; the few deliberate departures are listed in `docs/phase1-plan.md` |
 | Simultaneous input changes | a cell sees all of them at once, so results do not depend on evaluation order |
 | Order within an instant | logic settles first, then every flop and memory with a changed input is evaluated on the settled values and their outputs change together, then logic again; so a flop always captures data from before its clock edge |
+| Determinism | the native and WebAssembly builds write byte identical waveforms, and a restored snapshot resumes exactly; both are checked on every design |
 | Engines | event (rounds, the reference, has unit delay) and level (dependency order, loops repeated); they differ only in how logic is settled and are fuzzed against each other |
 | RISC-V width | RV32, matching crsimriscv; XLEN stays a parameter in the extension pack and nothing in the tool assumes 32 |
 | Reference RV32I core | PicoRV32 (513 cells, 25 cell types after the pass script) |

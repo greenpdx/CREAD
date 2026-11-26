@@ -9,12 +9,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
 
+use crate::vcd::{Vcd, Writer};
 use creda_core::Value;
 use creda_core::ir::Dir;
 use creda_core::netlist::{Driver, Netlist, Part, SignalId};
 use creda_sim::engine::Stats;
 use creda_sim::{Options, Sim};
-use creda_wave::vcd::{Vcd, Writer};
 
 pub struct Job<'a> {
     pub netlist: &'a Netlist,
@@ -24,9 +24,15 @@ pub struct Job<'a> {
     pub options: Options,
     /// Compare every signal with the reference at every instant.
     pub compare: bool,
+    /// How many times to take a snapshot, run a few instants ahead, and
+    /// return to the snapshot before going on. The results must be the
+    /// same as with none, which is how snapshots are checked on real
+    /// designs.
+    pub rewinds: u32,
 }
 
 /// One signal that differs.
+#[derive(Clone, Debug)]
 pub struct Difference {
     pub name: String,
     pub reference: Value,
@@ -36,6 +42,7 @@ pub struct Difference {
 }
 
 /// The first instant at which the simulation and the reference differ.
+#[derive(Clone, Debug)]
 pub struct Mismatch {
     pub time: u64,
     pub differences: Vec<Difference>,
@@ -63,6 +70,7 @@ impl fmt::Display for Mismatch {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct Outcome {
     /// Instants simulated, or matched before the first difference.
     pub instants: usize,
@@ -72,6 +80,8 @@ pub struct Outcome {
     /// Public nets the reference does not have.
     pub absent: usize,
     pub mismatch: Option<Mismatch>,
+    /// Rewinds actually made.
+    pub rewinds: u32,
     pub stats: Stats,
 }
 
@@ -217,31 +227,63 @@ pub fn run(job: &Job, out: Option<impl Write>) -> Result<Outcome, String> {
         compared,
         absent: targets.len() - compared,
         mismatch: None,
+        rewinds: 0,
         stats: Stats::default(),
     };
 
+    // The reference's changes, grouped into instants.
+    let mut instants: Vec<(u64, std::ops::Range<usize>)> = Vec::new();
+    for (index, change) in reference.changes.iter().enumerate() {
+        match instants.last_mut() {
+            Some((time, range)) if *time == change.time => range.end = index + 1,
+            _ => instants.push((change.time, index..index + 1)),
+        }
+    }
+
     // With a delay model, changes also happen between the reference's
     // instants. Steps through those that come before `until`.
-    let run_until = |sim: &mut Sim, recorder: &mut Recorder<_>, until: u64| -> Result<(), String> {
-        while let Some(time) = sim.next_scheduled().filter(|&time| time < until) {
-            sim.advance(time).map_err(|e| e.to_string())?;
-            recorder.record(sim, &targets, time)?;
+    let run_until =
+        |sim: &mut Sim, mut recorder: Option<&mut Recorder<_>>, until: u64| -> Result<(), String> {
+            while let Some(time) = sim.next_scheduled().filter(|&time| time < until) {
+                sim.advance(time).map_err(|e| e.to_string())?;
+                if let Some(recorder) = recorder.as_deref_mut() {
+                    recorder.record(sim, &targets, time)?;
+                }
+            }
+            Ok(())
+        };
+    // Brings the simulation to one of the reference's instants and drives
+    // the inputs as the reference has them there.
+    let enter =
+        |sim: &mut Sim, recorder: Option<&mut Recorder<_>>, instant: usize| -> Result<(), String> {
+            let (time, range) = &instants[instant];
+            run_until(sim, recorder, *time)?;
+            sim.advance(*time).map_err(|e| e.to_string())?;
+            for change in &reference.changes[range.clone()] {
+                for &signal in inputs.get(&change.code).into_iter().flatten() {
+                    sim.poke(signal, change.value.clone());
+                }
+            }
+            sim.settle().map_err(|e| e.to_string())
+        };
+    // Where to rewind: spread evenly, each a little way off the grid.
+    let rewind_at = |instant: usize| -> Option<usize> {
+        let (count, total) = (job.rewinds as usize, instants.len());
+        if count == 0 || total < 2 {
+            return None;
         }
-        Ok(())
+        let stride = total.div_ceil(count).max(1);
+        let slot = instant / stride;
+        let jitter = (slot * 7919 + 13) % stride;
+        (instant == slot * stride + jitter).then_some(1 + (slot * 31) % 8)
     };
 
-    let mut changes = reference.changes.iter().peekable();
-    while let Some(first) = changes.peek() {
-        let time = first.time;
-        run_until(&mut sim, &mut recorder, time)?;
-        sim.advance(time).map_err(|e| e.to_string())?;
-        while let Some(change) = changes.next_if(|change| change.time == time) {
+    for instant in 0..instants.len() {
+        let (time, range) = instants[instant].clone();
+        enter(&mut sim, Some(&mut recorder), instant)?;
+        for change in &reference.changes[range] {
             current[change.code as usize] = Some(&change.value);
-            for &signal in inputs.get(&change.code).into_iter().flatten() {
-                sim.poke(signal, change.value.clone());
-            }
         }
-        sim.settle().map_err(|e| e.to_string())?;
         recorder.record(&sim, &targets, time)?;
 
         if job.compare {
@@ -265,12 +307,22 @@ pub fn run(job: &Job, out: Option<impl Write>) -> Result<Outcome, String> {
         }
         outcome.instants += 1;
         outcome.last_time = time;
+
+        // Run ahead unrecorded, then come back as if it never happened.
+        if let Some(ahead) = rewind_at(instant) {
+            let snapshot = sim.snapshot();
+            for later in (instant + 1..instants.len()).take(ahead) {
+                enter(&mut sim, None, later)?;
+            }
+            sim.restore(&snapshot).map_err(|e| e.to_string())?;
+            outcome.rewinds += 1;
+        }
     }
     // Let delayed changes after the last input play out, within reason:
     // an oscillator never goes quiet.
     run_until(
         &mut sim,
-        &mut recorder,
+        Some(&mut recorder),
         outcome.last_time.saturating_add(TAIL),
     )?;
     if let Some(writer) = recorder.writer {

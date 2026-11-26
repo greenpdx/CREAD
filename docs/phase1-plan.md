@@ -192,6 +192,45 @@ The reference needed the same. Its flops are instances of the `simlib.v` cells, 
 - **Zero power-up of memories with clocked read ports.** `scripts/elab.ys` does not run `memory_dff`, so no netlist it produces has such a port, and `creda power-up` does not know where the reference would keep one's read register. The kernel itself is covered by conformance.
 - **Unit delay** still has no outside reference.
 
+## Snapshots and WebAssembly at M6
+
+### Snapshots
+
+`Sim::snapshot` records everything about a simulation that changes as it runs: signal values, what each cell stores and last saw, the cells waiting to be evaluated, changes scheduled for later, and the time. `Sim::restore` returns to it, in the same simulation or in a new one of the same design.
+
+| Check | Result |
+| --- | --- |
+| Random netlists: snapshot at a random step, run on, restore, and compare everything after with an uninterrupted run; then the same into a new simulation | 900 points in `cargo test`: 300 netlists, each on the event engine, the level engine, and the event engine with unit delay |
+| Every corpus testbench with 100 rewinds, zero power-up, both engines | still matches Icarus at every instant |
+| PicoRV32 RV32I with 250 rewinds, zero and unit delay | waveform file byte identical to a run with none |
+
+A rewind takes a snapshot, runs up to eight instants ahead unrecorded, and restores. `creda sim` and `creda compare` take `--rewinds <n>`, and `cargo xtask check` uses it on the zero power-up runs.
+
+The test was checked against itself: leaving any one part of the state out of `restore` makes it fail. That found a hole at first. Unit delay runs let every change work through before each snapshot, so a restore that forgot the scheduled changes passed; those runs now snapshot with changes still on their way.
+
+### WebAssembly
+
+`creda_web` is the bindings crate: `simulate` and `compare`, taking the netlist as Yosys JSON and the reference as VCD text, and doing the work with the same code as the `creda` command. `cargo xtask wasm` builds it with `wasm-pack` and runs every testbench of every design through it under Node, on both engines.
+
+| | Result |
+| --- | --- |
+| Runs | 30: 15 testbenches on 2 engines |
+| Waveforms | byte for byte the same as native `creda sim`, every run |
+| Size | 562 KB, not yet passed through `wasm-opt` |
+
+### The first speed numbers
+
+For the PicoRV32 RV32I program, 1,186 clock cycles, reading and elaborating included:
+
+| | Time | Cycles per second |
+| --- | --- | --- |
+| Native | 250 ms | about 4,700 |
+| WebAssembly under Node 24 | 357 ms | about 3,300 |
+
+WebAssembly takes 1.4 times as long as native. On the small designs the ratio looks far worse, but that is a few milliseconds of start-up, not simulation. The risk recorded in the plan, that WebAssembly might be much slower than native, has not come true so far.
+
+Both numbers are slow in absolute terms, and that is expected: these are the reference kernels, which allocate for every value. M7 is where that changes, and 1.4 is the ratio to watch while it does.
+
 ## Scope
 
 **In.** Yosys JSON reader, hierarchical IR, elaboration to a flat netlist, 4-state values, kernels for the full word level cell set, event engine, levelized engine, hybrid of the two, zero delay and unit delay, X or zero power-up, VCD output, reference comparison, snapshot and restore, benchmark, CLI.
@@ -293,7 +332,7 @@ Width extension and signedness (`A_SIGNED`, `A_WIDTH`, `Y_WIDTH`) are where cell
 
 This is the design as built; the reasoning is under "Two engines at M4".
 
-Both engines are one type, `Sim`, sharing the netlist, the kernels and the signal values, with `poke`, `peek`, `read`, `settle` and `advance`. `snapshot` and `restore` come at M6.
+Both engines are one type, `Sim`, sharing the netlist, the kernels and the signal values, with `poke`, `peek`, `read`, `settle`, `advance`, `snapshot` and `restore`.
 
 **Event engine.** Logic is evaluated in rounds until quiet. With unit delay, every cell's output is instead scheduled one time unit later. Loops are reported if they do not settle. It is the reference.
 
@@ -350,7 +389,8 @@ Each milestone ends in a check that either passes or does not.
 | M3 | done Nov 26, 2026 |
 | M4 | done Nov 26, 2026 |
 | M5 | done Nov 26, 2026 |
-| M6, M7 | not started |
+| M6 | done Nov 26, 2026 |
+| M7 | not started |
 
 **M0. Workspace and oracle.** Repository, workspace, toolchain pin, `cargo xtask ci`. `xtask ref <design>` runs Yosys and Icarus and leaves `design.json` and `ref.vcd`. Install the RISC-V compiler packages.
 *Done when* `xtask ref picorv32` reproduces the store at 215 ns and trap at 265 ns from the smoke test, from a clean checkout.
@@ -398,5 +438,5 @@ Only what the profile justifies, tried in this order because each is cheaper tha
 | Multi-driver nets confuse `opt` | resolved at M3: `tribuf` is in the script, and the tristate bus design matches Icarus |
 | Bit level JSON makes word recovery messy | explicit `$slice` and `$concat` insertion keeps kernels simple; cost is measured at M7 |
 | Icarus is slow on long programs | long firmware is compared in windows, with full compares on the short tests |
-| WASM is much slower than native | measured at M6, before tuning, so tuning targets the build that matters |
+| WASM is much slower than native | measured at M6: 1.4 times as long as native on PicoRV32, before any tuning |
 | Yosys version drift between Debian (0.52) and YoWASP | the supported cell list is generated from the pass script and checked in; a version bump reruns conformance |

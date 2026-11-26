@@ -14,6 +14,7 @@ Current work is phase 1, the cell simulation core: `docs/phase1-plan.md`.
 | `crates/creda_sim` | simulator |
 | `crates/creda_wave` | signal history, VCD |
 | `crates/creda_cli` | the `creda` binary |
+| `crates/creda_web` | WebAssembly bindings |
 | `xtask` | automation |
 | `scripts/elab.ys` | the pinned Yosys elaboration passes |
 | `tests/designs` | test designs with Icarus testbenches |
@@ -21,9 +22,10 @@ Current work is phase 1, the cell simulation core: `docs/phase1-plan.md`.
 ## Commands
 
 ```
-cargo xtask ci              format, lint, test, WASM build, conformance, fuzz, check every design
+cargo xtask ci              everything below, plus format, lint and unit tests
 cargo xtask conform [cell]  check cell kernels against the Yosys models under Icarus
 cargo xtask fuzz [count]    run random netlists on both engines and under Icarus
+cargo xtask wasm            build for WebAssembly and check it against the native build
 cargo xtask check <design>  build the references, then check creda against them
 cargo xtask ref <design>    build the references into target/ref/<design>
 ```
@@ -39,11 +41,13 @@ creda sim target/ref/picorv32/design.json --ref target/ref/picorv32/ref.vcd --vc
 creda sim ... --delay unit --vcd out.vcd     every cell takes one time unit
 creda compare ... --powerup zero             against a reference that powers up to zero
 creda compare ... --engine level             the levelized engine; same results, less work
+creda compare ... --rewinds 100              snapshot, run ahead and return, 100 times; must change nothing
 creda power-up target/ref/initvals/design.json   Verilog that sets a reference's power-up state
 ```
 
 ## Requirements
 
-Rust (pinned in `rust-toolchain.toml`), Yosys 0.52, Icarus Verilog 12, and for
-test firmware `gcc-riscv64-unknown-elf`. The `rustvue` container has all of
+Rust (pinned in `rust-toolchain.toml`), Yosys 0.52, Icarus Verilog 12, for
+test firmware `gcc-riscv64-unknown-elf`, and for the WebAssembly check
+`wasm-pack` and Node. The `rustvue` container has all of
 them.

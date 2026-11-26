@@ -32,7 +32,7 @@ use creda_core::elab::elaborate;
 use creda_core::ir::{BitRef, Conn, Design, Dir, Instance, Module, Net, Param, Port};
 use creda_core::{Bit, Value};
 use creda_hdl::verilog::write_module;
-use creda_sim::{Engine, Options, Sim};
+use creda_sim::{Delay, Engine, Options, Sim};
 
 mod common;
 use common::{P, Rng, shape, simlib};
@@ -422,50 +422,91 @@ fn stimulus(netlist: &Netlist, r: &mut Rng, strict: bool) -> Steps {
         .collect()
 }
 
+/// One simulation of a netlist, driven a step at a time.
+struct Runner {
+    flat: creda_core::netlist::Netlist,
+    sim: Sim,
+    /// The port signal of each input, and the parts of each output.
+    inputs: Vec<creda_core::netlist::SignalId>,
+    outputs: Vec<Vec<creda_core::netlist::Part>>,
+    options: Options,
+}
+
+impl Runner {
+    fn new(netlist: &Netlist, options: Options) -> Runner {
+        let design = Design {
+            modules: vec![netlist.module.clone()],
+            top: 0,
+        };
+        let flat = elaborate(&design).unwrap();
+        let sim = Sim::new(&flat, options).unwrap();
+        let inputs = netlist
+            .inputs
+            .iter()
+            .map(|input| {
+                let port = flat
+                    .ports
+                    .iter()
+                    .find(|port| port.name == input.name)
+                    .unwrap();
+                port.signal.unwrap()
+            })
+            .collect();
+        let outputs = netlist
+            .outputs
+            .iter()
+            .map(|name| {
+                flat.nets
+                    .iter()
+                    .find(|net| net.name == *name)
+                    .unwrap()
+                    .parts
+                    .clone()
+            })
+            .collect();
+        Runner {
+            flat,
+            sim,
+            inputs,
+            outputs,
+            options,
+        }
+    }
+
+    /// A second simulation of the same netlist, at power-up.
+    fn fresh(&self) -> Sim {
+        Sim::new(&self.flat, self.options).unwrap()
+    }
+
+    /// Applies one step and returns every cell output. With unit delay,
+    /// time moves on two units.
+    fn step(&mut self, changes: &[(usize, Value)]) -> Vec<String> {
+        for (input, value) in changes {
+            self.sim.poke(self.inputs[*input], value.clone());
+        }
+        match self.options.delay {
+            Delay::Zero => self.sim.settle().unwrap(),
+            // Too short for the changes to work through, so that a
+            // snapshot catches some still on their way.
+            Delay::Unit => self.sim.advance(self.sim.time() + 2).unwrap(),
+        }
+        self.outputs
+            .iter()
+            .map(|parts| self.sim.read(parts).to_string())
+            .collect()
+    }
+}
+
 /// Runs one engine and returns every cell output after every step.
 fn simulate(netlist: &Netlist, steps: &[Vec<(usize, Value)>], engine: Engine) -> Vec<Vec<String>> {
-    let design = Design {
-        modules: vec![netlist.module.clone()],
-        top: 0,
-    };
-    let flat = elaborate(&design).unwrap();
-    let mut sim = Sim::new(
-        &flat,
+    let mut runner = Runner::new(
+        netlist,
         Options {
             engine,
             ..Options::default()
         },
-    )
-    .unwrap();
-    let parts: Vec<_> = netlist
-        .outputs
-        .iter()
-        .map(|name| {
-            &flat
-                .nets
-                .iter()
-                .find(|net| net.name == *name)
-                .unwrap()
-                .parts
-        })
-        .collect();
-    steps
-        .iter()
-        .map(|changes| {
-            for (input, value) in changes {
-                let port = flat
-                    .ports
-                    .iter()
-                    .find(|port| port.name == netlist.inputs[*input].name);
-                sim.poke(port.unwrap().signal.unwrap(), value.clone());
-            }
-            sim.settle().unwrap();
-            parts
-                .iter()
-                .map(|parts| sim.read(parts).to_string())
-                .collect()
-        })
-        .collect()
+    );
+    steps.iter().map(|changes| runner.step(changes)).collect()
 }
 
 /// Runs a batch of netlists under Icarus Verilog.
@@ -729,4 +770,93 @@ fn strict_netlists_run_the_same_everywhere() {
         }
     });
     activity.report("strict", cases.len());
+}
+
+/// Takes a snapshot partway through, runs on, goes back, and requires
+/// everything after to be what an uninterrupted run gives. The snapshot
+/// is also restored into a simulation that has only just been built.
+#[test]
+fn a_restored_snapshot_resumes_exactly() {
+    let cases = generate(setting("FUZZ_COUNT", 300), false);
+    let modes = [
+        Options {
+            engine: Engine::Event,
+            ..Options::default()
+        },
+        Options {
+            engine: Engine::Level,
+            ..Options::default()
+        },
+        Options {
+            engine: Engine::Event,
+            delay: Delay::Unit,
+            ..Options::default()
+        },
+    ];
+    let points = AtomicU64::new(0);
+    in_parallel(&cases, |case| {
+        let mut rng = Rng(case.seed ^ 0x5eed);
+        for options in modes {
+            let what = format!("FUZZ_SEED={} {options:?}", case.seed);
+            let straight: Vec<Vec<String>> = {
+                let mut runner = Runner::new(&case.netlist, options);
+                case.steps
+                    .iter()
+                    .map(|changes| runner.step(changes))
+                    .collect()
+            };
+
+            let at = rng.below(STEPS as u32) as usize;
+            let ahead = (at + rng.range(1, 10) as usize).min(STEPS);
+            let mut runner = Runner::new(&case.netlist, options);
+            for changes in &case.steps[..at] {
+                runner.step(changes);
+            }
+            let snapshot = runner.sim.snapshot();
+            for changes in &case.steps[at..ahead] {
+                runner.step(changes);
+            }
+
+            // Back in the same simulation.
+            runner.sim.restore(&snapshot).unwrap();
+            assert_eq!(
+                runner.sim.snapshot(),
+                snapshot,
+                "{what}: restore then snapshot"
+            );
+            let resumed: Vec<Vec<String>> = case.steps[at..]
+                .iter()
+                .map(|changes| runner.step(changes))
+                .collect();
+            assert_eq!(resumed, straight[at..], "{what}: resumed from step {at}");
+
+            // And in a new one.
+            runner.sim = runner.fresh();
+            runner.sim.restore(&snapshot).unwrap();
+            let resumed: Vec<Vec<String>> = case.steps[at..]
+                .iter()
+                .map(|changes| runner.step(changes))
+                .collect();
+            assert_eq!(
+                resumed,
+                straight[at..],
+                "{what}: resumed in a new simulation from step {at}"
+            );
+            points.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    println!(
+        "snapshots: resumed exactly from {} random points",
+        points.load(Ordering::Relaxed)
+    );
+}
+
+#[test]
+fn a_snapshot_of_another_design_is_refused() {
+    let cases = generate(2, false);
+    let options = Options::default();
+    let first = Runner::new(&cases[0].netlist, options);
+    let mut second = Runner::new(&cases[1].netlist, options);
+    let error = second.sim.restore(&first.sim.snapshot()).unwrap_err();
+    assert!(error.to_string().contains("different design"), "{error}");
 }
