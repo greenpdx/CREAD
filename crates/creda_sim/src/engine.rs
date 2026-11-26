@@ -196,6 +196,13 @@ impl Sim {
                 }
             }
             let mut state = kernel.init();
+            // A flop or latch starts with the value the design declares.
+            if let (State::Q(q), Some(init)) = (&mut state, &netlist.signals[output as usize].init)
+            {
+                for bit in (0..q.width()).filter(|&bit| init.bit(bit).is_known()) {
+                    q.set_bit(bit, init.bit(bit));
+                }
+            }
             if options.power_up == PowerUp::Zero {
                 state.zero_unknowns();
             }

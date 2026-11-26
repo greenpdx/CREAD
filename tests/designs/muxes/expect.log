@@ -1,0 +1,8 @@
+sel=0 hot=0001 index=a0 hot=a0 priority=a0 array=a0
+sel=1 hot=0010 index=b1 hot=b1 priority=b1 array=b1
+sel=2 hot=0100 index=c2 hot=c2 priority=c2 array=c2
+sel=3 hot=1000 index=d3 hot=d3 priority=d3 array=d3
+hot=0000 hot=ee priority=00
+hot=0110 hot=ee priority=c2
+hot=1111 hot=ee priority=d3
+d2=5a index=5a hot=5a priority=5a array=5a

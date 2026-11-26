@@ -1,0 +1,6 @@
+count=f0 ring=0001 flag=1 mixed=xx10
+count=f0 ring=0001 flag=1 mixed=xx10
+count=f3 ring=0010 flag=0 mixed=x10x
+count=f6 ring=0100 flag=1 mixed=10xx
+count=f9 ring=1000 flag=0 mixed=0xx1
+count=f9 ring=1000 flag=0 mixed=0xx1

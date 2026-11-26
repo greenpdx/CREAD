@@ -205,7 +205,8 @@ fn benches(dir: &Path) -> Result<Vec<Bench>> {
 /// - `netlist.v`       the same netlist as instances of Yosys cells
 /// - `stat.txt`        Yosys cell statistics per module
 /// - `stat_flat.txt`   the same for the flattened design
-/// - `zero_init.v`     Verilog that zeroes unknown state, from `creda`
+/// - `power_up_x.v`, `power_up_zero.v`   Verilog that sets the power-up
+///   state of the netlist's cells, from `creda power-up`
 ///
 /// and for each testbench, with its tag in the names:
 ///
@@ -261,15 +262,28 @@ fn reference(name: &str) -> Result<Vec<Bench>> {
 
     let netlist = out.join("netlist.v");
     let simlib = simlib()?;
-    let zero_init = out.join("zero_init.v");
-    let zeroed = creda(&["zero-init".as_ref(), out.join("design.json").as_os_str()])?;
-    if !zeroed.status.success() {
-        return Err(format!(
-            "{name}: creda zero-init failed\n{}",
-            String::from_utf8_lossy(&zeroed.stderr)
-        ));
-    }
-    fs::write(&zero_init, &zeroed.stdout).map_err(|e| format!("{}: {e}", zero_init.display()))?;
+    // The cells in the reference netlist need telling what the design's
+    // flops start as. One module for each power-up mode.
+    let power_up = |mode: &str| -> Result<PathBuf> {
+        let path = out.join(format!("power_up_{mode}.v"));
+        let design = out.join("design.json");
+        let args: [&OsStr; 4] = [
+            "power-up".as_ref(),
+            design.as_os_str(),
+            "--powerup".as_ref(),
+            mode.as_ref(),
+        ];
+        let output = creda(&args)?;
+        if !output.status.success() {
+            return Err(format!(
+                "{name}: creda power-up failed\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        fs::write(&path, &output.stdout).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path)
+    };
+    let (power_up_x, power_up_zero) = (power_up("x")?, power_up("zero")?);
 
     for bench in &benches {
         let label = bench.label(name);
@@ -282,14 +296,14 @@ fn reference(name: &str) -> Result<Vec<Bench>> {
         }
 
         println!("ref {label}: simulate netlist");
-        let cells = [bench.source.as_path(), &netlist, &simlib];
-        let netlist_log = icarus(&out, &bench.stem("ref"), &cells, &[], &plusargs)?;
-        let zeroed = [bench.source.as_path(), &netlist, &simlib, &zero_init];
+        let cells = [bench.source.as_path(), &netlist, &simlib, &power_up_x];
+        let netlist_log = icarus(&out, &bench.stem("ref"), &cells, &["power_up"], &plusargs)?;
+        let zeroed = [bench.source.as_path(), &netlist, &simlib, &power_up_zero];
         icarus(
             &out,
             &bench.stem("ref_zero"),
             &zeroed,
-            &["zero_init"],
+            &["power_up"],
             &plusargs,
         )?;
 

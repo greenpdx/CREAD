@@ -1,8 +1,8 @@
 //! The `creda` command line tool.
 
 mod info;
+mod power_up;
 mod replay;
-mod zero_init;
 
 use std::fs;
 use std::io::BufWriter;
@@ -53,15 +53,18 @@ enum Command {
         #[command(flatten)]
         run: Run,
     },
-    /// Print a Verilog module that zeroes every unknown flop, latch and
-    /// memory bit of the design, so that a reference simulation can power
-    /// up the way `--powerup zero` does.
-    ZeroInit {
+    /// Print a Verilog module that gives a reference simulation of the
+    /// netlist the same power-up state as creda: the initial values the
+    /// design declares, and zero elsewhere if asked.
+    PowerUp {
         #[command(flatten)]
         design: Design,
         /// Verilog path of the design instance in the testbench.
         #[arg(long, default_value = "tb.dut")]
         scope: String,
+        /// What state with no declared initial value starts as.
+        #[arg(long, value_enum, default_value = "x")]
+        powerup: PowerUpArg,
     },
 }
 
@@ -128,8 +131,16 @@ fn main() -> ExitCode {
             simulate(&design, &run, delay, vcd.as_deref(), false)
         }
         Command::Compare { design, run } => simulate(&design, &run, Delay::Zero, None, true),
-        Command::ZeroInit { design, scope } => load(&design.netlist, design.top.as_deref())
-            .map(|netlist| print!("{}", zero_init::zero_init(&netlist, &scope))),
+        Command::PowerUp {
+            design,
+            scope,
+            powerup,
+        } => load(&design.netlist, design.top.as_deref()).map(|netlist| {
+            print!(
+                "{}",
+                power_up::power_up(&netlist, &scope, matches!(powerup, PowerUpArg::Zero))
+            )
+        }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

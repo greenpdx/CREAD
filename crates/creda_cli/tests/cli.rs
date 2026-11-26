@@ -180,12 +180,12 @@ fn unit_delay_moves_the_output_one_unit_later() {
 }
 
 #[test]
-fn zero_init_lists_no_state_for_pure_logic() {
-    let (netlist, _) = files("zero", &reference('0'));
-    let (ok, stdout, _) = creda(&["zero-init", netlist.to_str().unwrap()]);
+fn power_up_lists_no_state_for_pure_logic() {
+    let (netlist, _) = files("power", &reference('0'));
+    let (ok, stdout, _) = creda(&["power-up", netlist.to_str().unwrap(), "--powerup", "zero"]);
     assert!(ok);
     assert!(
-        stdout.contains("module zero_init;") && stdout.contains("endmodule"),
+        stdout.contains("module power_up;") && stdout.contains("endmodule"),
         "{stdout}"
     );
     assert!(!stdout.contains(".Q"), "{stdout}");

@@ -1,0 +1,30 @@
+a=0000000000000003 b=0000000000000005 amount=0
+  product=0000000000000000000000000000000f
+  left=00000000000000050000000000000003 right=00000000000000050000000000000003
+  arith=00000000000000050000000000000003 all_ones=0
+  acc=fffffffffffffffa0000000000000012 less=0 less_signed=1 parity=0 top=ff
+a=ffffffffffffffff b=ffffffffffffffff amount=1
+  product=fffffffffffffffe0000000000000001
+  left=fffffffffffffffffffffffffffffffe right=7fffffffffffffffffffffffffffffff
+  arith=ffffffffffffffffffffffffffffffff all_ones=1
+  acc=fffffffffffffff90000000000000012 less=1 less_signed=1 parity=0 top=ff
+a=123456789abcdef0 b=8000000000000001 amount=63
+  product=091a2b3c4d5e6f78123456789abcdef0
+  left=891a2b3c4d5e6f780000000000000000 right=00000000000000010000000000000002
+  arith=ffffffffffffffff0000000000000002 all_ones=1
+  acc=891a2b3c4d5e6f6f2468acf13579bdf2 less=0 less_signed=0 parity=1 top=89
+a=123456789abcdef0 b=8000000000000001 amount=64
+  product=091a2b3c4d5e6f78123456789abcdef0
+  left=123456789abcdef00000000000000000 right=00000000000000008000000000000001
+  arith=ffffffffffffffff8000000000000001 all_ones=1
+  acc=123456789abcdee548d159e26af37bd2 less=1 less_signed=0 parity=1 top=12
+a=deadbeefcafef00d b=f000000000000000 amount=100
+  product=d0c2e300ce4f010c3000000000000000
+  left=afef00d0000000000000000000000000 right=0000000000000000000000000f000000
+  arith=ffffffffffffffffffffffffff000000 all_ones=1
+  acc=f2f73979690bdff1577f18d235f26bdf less=0 less_signed=0 parity=1 top=f2
+a=0000000000000001 b=7fffffffffffffff amount=127
+  product=00000000000000007fffffffffffffff
+  left=80000000000000000000000000000000 right=00000000000000000000000000000000
+  arith=00000000000000000000000000000000 all_ones=0
+  acc=72f73979690bdff1d77f18d235f26bdf less=1 less_signed=1 parity=1 top=72

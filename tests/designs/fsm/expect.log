@@ -1,0 +1,25 @@
+bit 0=1 sync: state=0 found=0  async: state=0 found=0 count=0
+bit 1=0 sync: state=1 found=0  async: state=1 found=0 count=0
+bit 2=1 sync: state=2 found=0  async: state=2 found=0 count=0
+bit 3=1 sync: state=3 found=1  async: state=3 found=1 count=0
+bit 4=0 sync: state=1 found=0  async: state=1 found=0 count=1
+bit 5=1 sync: state=2 found=0  async: state=2 found=0 count=1
+bit 6=1 sync: state=3 found=1  async: state=3 found=1 count=1
+bit 7=0 sync: state=1 found=0  async: state=1 found=0 count=2
+bit 8=1 sync: state=2 found=0  async: state=2 found=0 count=2
+bit 9=0 sync: state=3 found=0  async: state=3 found=0 count=2
+bit 10=1 sync: state=2 found=0  async: state=2 found=0 count=2
+bit 11=1 sync: state=3 found=1  async: state=3 found=1 count=2
+bit 12=1 sync: state=1 found=0  async: state=1 found=0 count=3
+bit 13=0 sync: state=1 found=0  async: state=1 found=0 count=3
+  async reset: state=0 count=0, sync unaffected: state=1
+bit 14=1 sync: state=2 found=0  async: state=0 found=0 count=0
+bit 15=1 sync: state=3 found=1  async: state=1 found=0 count=0
+bit 16=0 sync: state=1 found=0  async: state=1 found=0 count=0
+bit 17=0 sync: state=2 found=0  async: state=2 found=0 count=0
+bit 18=1 sync: state=0 found=0  async: state=0 found=0 count=0
+bit 19=0 sync: state=1 found=0  async: state=1 found=0 count=0
+bit 20=1 sync: state=2 found=0  async: state=2 found=0 count=0
+bit 21=1 sync: state=3 found=1  async: state=3 found=1 count=0
+bit 22=0 sync: state=1 found=0  async: state=1 found=0 count=1
+bit 23=1 sync: state=2 found=0  async: state=2 found=0 count=1

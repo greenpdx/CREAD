@@ -1,0 +1,13 @@
+en=x arst_n=x d=x high=x low=x reset=x
+en=0 arst_n=1 d=3 high=x low=3 reset=x
+en=0 arst_n=1 d=4 high=x low=4 reset=x
+en=1 arst_n=1 d=4 high=4 low=4 reset=4
+en=1 arst_n=1 d=9 high=9 low=4 reset=9
+en=1 arst_n=1 d=c high=c low=4 reset=c
+en=0 arst_n=1 d=c high=c low=c reset=c
+en=0 arst_n=1 d=6 high=c low=6 reset=c
+en=0 arst_n=0 d=6 high=c low=6 reset=0
+en=1 arst_n=0 d=6 high=6 low=6 reset=0
+en=1 arst_n=1 d=6 high=6 low=6 reset=6
+en=x arst_n=1 d=6 high=6 low=6 reset=6
+en=x arst_n=1 d=1 high=6 low=6 reset=6

@@ -581,3 +581,25 @@ fn a_memory_write_is_not_a_combinational_path() {
     assert_eq!(analysis.comb_cells, 1);
     assert_eq!(analysis.depth, 1);
 }
+
+#[test]
+fn initial_values_move_from_nets_to_signals() {
+    // A flop whose output is named by two nets: `q` over all four bits
+    // gives the low two a value, and `top` names only the top bit.
+    let mut q = net("q", w(1..5));
+    q.init = Value::from_binary_str("xx10");
+    let mut top_bit = net("top", w(4..5));
+    top_bit.init = Value::from_binary_str("1");
+    let top = Module {
+        name: "top".into(),
+        wire_count: 9,
+        ports: vec![port("clk", Dir::In, w(0..1))],
+        nets: vec![q, top_bit],
+        instances: vec![flop("f", 0, 5..9, 1..5, true)],
+    };
+    let netlist = elaborate(&design(vec![top])).unwrap();
+    let output = netlist.cells[0].output("Q").unwrap();
+    assert_eq!(netlist.signal(output).init, Value::from_binary_str("1x10"));
+    // A signal no net gives a value to has none.
+    assert_eq!(netlist.signal(netlist.ports[0].signal.unwrap()).init, None);
+}

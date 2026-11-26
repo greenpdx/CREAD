@@ -1,0 +1,16 @@
+fast=1 half=1 slow=1 sample=0 slow_fast=1 gate_en=0 gated_count=0
+fast=2 half=0 slow=1 sample=0 slow_fast=1 gate_en=0 gated_count=0
+fast=3 half=1 slow=2 sample=1 slow_fast=3 gate_en=0 gated_count=0
+fast=4 half=0 slow=2 sample=1 slow_fast=3 gate_en=0 gated_count=0
+fast=5 half=1 slow=3 sample=3 slow_fast=5 gate_en=1 gated_count=0
+fast=6 half=0 slow=3 sample=3 slow_fast=5 gate_en=1 gated_count=1
+fast=7 half=1 slow=4 sample=5 slow_fast=7 gate_en=1 gated_count=2
+fast=8 half=0 slow=4 sample=5 slow_fast=7 gate_en=1 gated_count=3
+fast=9 half=1 slow=5 sample=7 slow_fast=9 gate_en=1 gated_count=4
+fast=10 half=0 slow=5 sample=7 slow_fast=9 gate_en=0 gated_count=5
+fast=11 half=1 slow=6 sample=9 slow_fast=11 gate_en=0 gated_count=5
+fast=12 half=0 slow=6 sample=9 slow_fast=11 gate_en=0 gated_count=5
+fast=13 half=1 slow=7 sample=11 slow_fast=13 gate_en=1 gated_count=5
+fast=14 half=0 slow=7 sample=11 slow_fast=13 gate_en=0 gated_count=6
+fast=15 half=1 slow=8 sample=13 slow_fast=15 gate_en=0 gated_count=6
+fast=0 half=0 slow=8 sample=13 slow_fast=15 gate_en=0 gated_count=6

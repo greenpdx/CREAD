@@ -48,6 +48,10 @@ pub enum Driver {
 pub struct Signal {
     pub width: u32,
     pub driver: Driver,
+    /// The value the design asks this signal to have at power-up, from a
+    /// declaration such as `reg q = 1;`. Bits it does not set are X. Only
+    /// a flop or latch output can honor it.
+    pub init: Option<Value>,
 }
 
 /// A cell port and the signal on it.

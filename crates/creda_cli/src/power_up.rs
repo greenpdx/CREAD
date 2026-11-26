@@ -1,10 +1,12 @@
-//! `creda zero-init`: Verilog that makes a reference simulation power up
-//! to zero.
+//! `creda power-up`: Verilog that gives a reference simulation the same
+//! power-up state as CReda.
 //!
 //! The reference simulates the Yosys netlist with flops as instances of
 //! the `simlib.v` cells, whose state is the register `Q`, and memories as
-//! Verilog arrays named after the memory. This writes a module that sets
-//! every unknown bit of those to zero just after time zero begins.
+//! Verilog arrays named after the memory. Those cells know nothing of the
+//! initial values a design declares, so this writes a module that sets
+//! them just after time zero begins, and, for a zero power-up, sets every
+//! bit that is still unknown to zero.
 
 use std::fmt::Write as _;
 
@@ -38,21 +40,29 @@ fn verilog_path(scope: &str, name: &str) -> String {
     }
 }
 
-pub fn zero_init(netlist: &Netlist, scope: &str) -> String {
+pub fn power_up(netlist: &Netlist, scope: &str, zero: bool) -> String {
     let mut declarations = String::new();
     let mut body = String::new();
     for (index, cell) in netlist.cells.iter().enumerate() {
         match cell.kind.class() {
             Class::Flop | Class::Latch => {
                 let q = format!("{}.Q", verilog_path(scope, &cell.name));
-                let width = netlist.signal(cell.outputs[0].signal).width;
-                writeln!(
-                    body,
-                    "  for (k = 0; k < {width}; k = k + 1) if ({q}[k] === 1'bx) {q}[k] = 1'b0;"
-                )
-                .unwrap();
+                let signal = netlist.signal(cell.outputs[0].signal);
+                if let Some(init) = &signal.init {
+                    for bit in (0..signal.width).filter(|&bit| init.bit(bit).is_known()) {
+                        writeln!(body, "  {q}[{bit}] = 1'b{};", init.bit(bit).to_char()).unwrap();
+                    }
+                }
+                if zero {
+                    let width = signal.width;
+                    writeln!(
+                        body,
+                        "  for (k = 0; k < {width}; k = k + 1) if ({q}[k] === 1'bx) {q}[k] = 1'b0;"
+                    )
+                    .unwrap();
+                }
             }
-            Class::Memory => {
+            Class::Memory if zero => {
                 // The array is named by MEMID, inside the cell's module.
                 let Some(Param::Str(id)) = cell.params.get("MEMID") else {
                     continue;
@@ -72,12 +82,12 @@ pub fn zero_init(netlist: &Netlist, scope: &str) -> String {
                 writeln!(body, "    {array}[i] = word{index};").unwrap();
                 writeln!(body, "  end").unwrap();
             }
-            Class::Comb => {}
+            Class::Memory | Class::Comb => {}
         }
     }
     format!(
-        "// Written by `creda zero-init`. Zeroes unknown state of {}.\n\
-         module zero_init;\n  integer i, k;\n{declarations}  initial begin\n  #0;\n{body}  end\nendmodule\n",
+        "// Written by `creda power-up`. Sets the power-up state of {}.\n\
+         module power_up;\n  integer i, k;\n{declarations}  initial begin\n  #0;\n{body}  end\nendmodule\n",
         netlist.name
     )
 }

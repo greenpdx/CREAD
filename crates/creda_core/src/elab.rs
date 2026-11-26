@@ -459,12 +459,41 @@ impl Builder {
                 src: net.src,
             })
             .collect();
+        // Initial values are given on named nets; move them onto the
+        // signals those nets are made of.
+        for net in &self.netlist.nets {
+            let Some(init) = &net.init else { continue };
+            let mut at = 0;
+            for part in &net.parts {
+                if let &Part::Signal {
+                    signal,
+                    offset,
+                    width,
+                } = part
+                {
+                    let signal = &mut self.netlist.signals[signal.index()];
+                    let value = signal
+                        .init
+                        .get_or_insert_with(|| Value::filled(signal.width, Bit::X));
+                    for bit in (0..width).filter(|bit| at + bit < init.width()) {
+                        if init.bit(at + bit).is_known() {
+                            value.set_bit(offset + bit, init.bit(at + bit));
+                        }
+                    }
+                }
+                at += part.width();
+            }
+        }
         Ok(self.netlist)
     }
 
     fn add_signal(&mut self, width: u32, driver: Driver) -> SignalId {
         let id = SignalId(self.netlist.signals.len() as u32);
-        self.netlist.signals.push(Signal { width, driver });
+        self.netlist.signals.push(Signal {
+            width,
+            driver,
+            init: None,
+        });
         id
     }
 

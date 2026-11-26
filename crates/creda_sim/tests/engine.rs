@@ -528,3 +528,59 @@ fn a_divided_clock_sees_the_settled_result_of_its_parent_edge() {
         );
     }
 }
+
+#[test]
+fn a_flop_starts_with_its_declared_value() {
+    for engine in [Engine::Event, Engine::Level] {
+        for (power_up, expected) in [(PowerUp::X, ['1', 'x']), (PowerUp::Zero, ['1', '0'])] {
+            // Two flops that hold their values; only the first is given one.
+            let design = |init: bool| {
+                let ports = vec![Port {
+                    name: "clk".into(),
+                    dir: Dir::In,
+                    bits: w(0..1),
+                }];
+                let net = |name: &str, wire: u32, init: Option<&str>| Net {
+                    name: name.into(),
+                    bits: w(wire..wire + 1),
+                    public: true,
+                    init: init.and_then(Value::from_binary_str),
+                    src: None,
+                };
+                let nets = vec![net("n1", 1, init.then_some("1")), net("n2", 2, None)];
+                let instances = vec![dff("f1", 0, 1, 1), dff("f2", 0, 2, 2)];
+                let top = Module {
+                    name: "top".into(),
+                    wire_count: 3,
+                    ports,
+                    nets,
+                    instances,
+                };
+                elaborate(&Design {
+                    modules: vec![top],
+                    top: 0,
+                })
+                .unwrap()
+            };
+            let options = Options {
+                engine,
+                power_up,
+                ..Options::default()
+            };
+            let mut bench = Bench::new(design(true), options);
+            bench.poke("clk", '0');
+            bench.settle();
+            assert_eq!(
+                [bench.wire(1), bench.wire(2)],
+                expected,
+                "{engine:?} {power_up:?}"
+            );
+            bench.clock("clk");
+            assert_eq!(
+                [bench.wire(1), bench.wire(2)],
+                expected,
+                "{engine:?} {power_up:?}"
+            );
+        }
+    }
+}

@@ -39,12 +39,25 @@ The result is that we never write a Verilog simulator.
 The supported cell list is whatever the pinned pass script can emit, so the script and the list are fixed together and checked in.
 
 - **Pass script.** `hierarchy -top <top>; proc; opt; memory_collect; opt; tribuf; setundef -zero`. Any change to it is a change to the simulator's contract.
-- **Why `setundef -zero`.** Yosys treats `'bx` in the source as a don't-care and keeps it as an X constant in the netlist. Under strict 4-state cell semantics those constants poison real state: PicoRV32 never leaves X after reset without this pass, and matches RTL cycle for cycle with it (checked in the dev container against Icarus). Flop and memory power-up X is unaffected.
+- **Why `setundef -zero`.** Yosys treats `'bx` in the source as a don't-care and keeps it as an X constant in the netlist. Under strict 4-state cell semantics those constants poison real state: PicoRV32 never leaves X after reset without this pass, and matches RTL cycle for cycle with it (checked in the dev container against Icarus). Flop and memory power-up X is unaffected. The same pass also zeroes register bits that are never written, which Yosys removes as undriven; the RTL would show X there.
 - **Tristate.** The `tribuf` pass turns `oe ? d : 'bz` into a `$tribuf` cell. It has to run before `setundef -zero`, which would otherwise zero the Z constant and leave a bus that never floats. Several drivers on one net are kept, and CReda resolves them with wire rules.
-- **Flop variants.** `opt` merges enables and resets into the flop, so the sim must model the whole family (`$dff`, `$dffe`, `$adff`, `$adffe`, `$sdff`, `$sdffe`, `$dffsr`, `$dlatch` and relatives), not only `$dff` and `$adff`. This pushes the count above 40.
+- **Flop variants.** `opt` merges enables and resets into the flop, so the sim models the whole family, not only `$dff` and `$adff`. The full set came to 61 cell types, listed below.
 - **Memories.** Without `memory_collect` Yosys leaves `$memrd_v2`, `$memwr_v2` and `$meminit_v2`. With it there is one `$mem_v2` per memory, which is the form the sim models.
 - **Unknown cells.** A cell outside the list is an elaboration error naming the cell and the block, never a silent skip.
 - **Yosys version.** The native reference (Yosys 0.52 in the dev container) and the YoWASP build should be the same release, since cell names and parameters change between versions.
+
+### The supported cell set
+
+These 61 cell types are supported, each checked against its Yosys model. Any other cell type is an error.
+
+| Kind | Cells |
+| --- | --- |
+| Logic, 45 | `$not $pos $neg $buf $and $or $xor $xnor $reduce_and $reduce_or $reduce_xor $reduce_xnor $reduce_bool $logic_not $logic_and $logic_or $shl $shr $sshl $sshr $shift $shiftx $lt $le $eq $ne $eqx $nex $ge $gt $add $sub $mul $div $mod $divfloor $modfloor $pow $slice $concat $mux $pmux $bmux $demux $tribuf` |
+| Flops, 11 | `$dff $dffe $adff $adffe $aldff $aldffe $sdff $sdffe $sdffce $dffsr $dffsre` |
+| Latches, 4 | `$sr $dlatch $adlatch $dlatchsr` |
+| Memory, 1 | `$mem_v2`, any number of read and write ports |
+
+A flop or latch starts with the value its declaration gives it, such as `reg q = 1;`, and a memory with its `INIT` contents.
 
 ### Synthesizable Verilog only
 

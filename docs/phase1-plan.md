@@ -151,6 +151,47 @@ A latch whose enable, set or clear is driven by logic that glitches within an in
 
 Only 6% fewer evaluations. On this core most logic changes every cycle, so there is little to skip, and both engines still pay for the same slow reference kernels. The level engine's real value is its fixed evaluation order, which is what M7 needs to replace the per-cell bookkeeping with a flat array of operations.
 
+## The full corpus at M5
+
+Fifteen designs. Fourteen are simulated, by both engines in both power-up modes, and match Icarus on every public signal at every instant; the fifteenth must be refused. In every one the Yosys netlist also prints what the RTL prints.
+
+| Design | What it covers | Signals | Instants |
+| --- | --- | --- | --- |
+| counter | clocked path, synchronous reset, enable | 5 | 523 |
+| hier | hierarchy, parameters, constant ports, feed-through | 20 | 9 |
+| alu | add and subtract with carry and overflow, signed and unsigned compare, shifts, rotate, widening multiply, signed divide, divide by zero | 15 | 113 |
+| muxes | case on an index, case on a one-hot select, priority chain, indexed part select | 11 | 8 |
+| memories | RAM read directly and through a register, ROM filled in an initial block, RAM with byte enables | 13 | 39 |
+| fsm | sequence detector twice, with synchronous and with asynchronous reset, reset pulled between clock edges | 13 | 58 |
+| latches | open high, open low, with asynchronous reset, unknown enable | 6 | 15 |
+| clocks | clock divided by a flop, clock gated by a latch and AND gate, a flop sampled by the clock it makes | 12 | 68 |
+| two_clocks | unrelated clocks, a request passed through a two flop synchronizer | 10 | 135 |
+| wide | 128 bit accumulator, multiply, shifts, compares and reductions | 16 | 15 |
+| initvals | registers with declared starting values and no reset, one only partly given | 6 | 13 |
+| loop_sr | a latch from two NOR gates | 4 | 11 |
+| tribus | two tristate drivers on one bus | 5 | 9 |
+| picorv32 | the reference core: a smoke test and every RV32I instruction | 170 | 68 and 2980 |
+| reject_print | `$display` in clocked code, which must be refused | | |
+
+Between them they use 37 of the 61 supported cell types. The rest, such as flops with set and clear and memories with clocked read ports, are not something `scripts/elab.ys` produces from ordinary Verilog; they are covered by conformance and by the fuzzer.
+
+### Declared initial values
+
+A declaration such as `reg [7:0] count = 8'hf0;` reaches the netlist as an `init` attribute on the net. Elaboration moves it onto the signal, and a flop or latch starts with it. Bits the design does not give stay X, or become 0 in a zero power-up.
+
+The reference needed the same. Its flops are instances of the `simlib.v` cells, which know nothing of the attribute, so `creda zero-init` became `creda power-up`: it writes Verilog that sets each flop to its declared value, and for the zero power-up also zeroes whatever is still unknown. Both reference runs now use it.
+
+### What M5 found
+
+- **`setundef -zero` also hides state that is never written.** A register bit that only ever holds its own value, with no reset and no initial value, is removed by Yosys as undriven and then zeroed. The RTL shows X there forever; the netlist shows 0. This is the same trade as for don't-cares, recorded under risks: the script trades some X for a design that can leave reset.
+- **Verilog does not look at time zero the way hardware does.** A flop model reacts to a reset edge, and a latch model to a change of an input. A value that is already there at the start, from a declaration, is neither, so Icarus leaves such a flop or latch unknown until something moves. CReda evaluates every cell at time zero, so a reset that is active from the start resets at once and an open latch shows its data, which is what hardware does. The two therefore differed at time zero in three designs. CReda's behavior is kept; the testbench rules now say how to give the reference a real edge.
+- **A flop sampled by the clock it generates gets the new value.** In `clocks`, a counter on the fast clock is sampled by a flop on the divided clock that the same edge produces. RTL, netlist and both engines all capture the count after the edge, which is the ordering rule from M4 confirmed against Icarus.
+
+### What is still unverified
+
+- **Zero power-up of memories with clocked read ports.** `scripts/elab.ys` does not run `memory_dff`, so no netlist it produces has such a port, and `creda power-up` does not know where the reference would keep one's read register. The kernel itself is covered by conformance.
+- **Unit delay** still has no outside reference.
+
 ## Scope
 
 **In.** Yosys JSON reader, hierarchical IR, elaboration to a flat netlist, 4-state values, kernels for the full word level cell set, event engine, levelized engine, hybrid of the two, zero delay and unit delay, X or zero power-up, VCD output, reference comparison, snapshot and restore, benchmark, CLI.
@@ -260,7 +301,7 @@ Both engines are one type, `Sim`, sharing the netlist, the kernels and the signa
 
 **Both.** Flops and memories are evaluated only when logic is quiet, together, on the settled values. Wiring cells are evaluated the instant an input changes.
 
-**Power-up.** Flops and memories start X or 0, chosen per run. A memory's `INIT` parameter is honored. **Not yet done:** `init` attributes that Yosys puts on nets, from declarations such as `reg q = 1;`, are read but ignored, so such a flop starts X. No corpus design has one yet; this is M5 work, with a design to prove it.
+**Power-up.** Flops and memories start X or 0, chosen per run. A memory's `INIT` parameter and the initial values declared for flops are honored in both modes.
 
 **Determinism.** Same netlist, same stimulus, same result, bit for bit, on native and WASM. Snapshot, restore and continue must equal an uninterrupted run. This is tested, because checkpoints and time travel later depend on it.
 
@@ -271,7 +312,7 @@ Both engines are one type, `Sim`, sharing the netlist, the kernels and the signa
 | `creda info <json>` | cell counts by type, signal widths, clock domains, loops, partition sizes; `--cells` prints only the counts, `--top` names the top module |
 | `creda sim <json> --ref ref.vcd --vcd out.vcd` | replays inputs from a reference VCD, writes our VCD |
 | `creda compare <json> --ref ref.vcd` | replays and reports the first mismatch, exit status nonzero on mismatch |
-| `creda zero-init <json>` | writes Verilog that makes a reference simulation power up to zero |
+| `creda power-up <json>` | writes Verilog that gives a reference simulation the design's declared initial values, and zero elsewhere with `--powerup zero` |
 | `creda bench picorv32 --hex fw.hex` | runs the core against a built in memory bus model, prints cycles per second |
 
 Common flags: `--powerup x|zero`, `--engine event|level`, `--scope tb.dut`; `sim` also takes `--delay zero|unit`.
@@ -308,7 +349,8 @@ Each milestone ends in a check that either passes or does not.
 | M2 | done Nov 26, 2026, extended to the full cell set |
 | M3 | done Nov 26, 2026 |
 | M4 | done Nov 26, 2026 |
-| M5 to M7 | not started |
+| M5 | done Nov 26, 2026 |
+| M6, M7 | not started |
 
 **M0. Workspace and oracle.** Repository, workspace, toolchain pin, `cargo xtask ci`. `xtask ref <design>` runs Yosys and Icarus and leaves `design.json` and `ref.vcd`. Install the RISC-V compiler packages.
 *Done when* `xtask ref picorv32` reproduces the store at 215 ns and trap at 265 ns from the smoke test, from a clean checkout.
@@ -352,7 +394,7 @@ Only what the profile justifies, tried in this order because each is cheaper tha
 | --- | --- |
 | A subtle `simlib.v` semantic is misread | cell conformance is automated and runs in CI, so the spec is executed, not interpreted |
 | Derived clock races | resolved at M3: flop outputs wait for logic to settle, as in Verilog, so a flop behind a gated clock captures the same data as in Icarus; unit tested, and a corpus design follows at M5 |
-| `setundef -zero` hides X a designer wrote on purpose | accepted and documented; power-up X is still modeled, which is the X that finds reset bugs |
+| `setundef -zero` hides X a designer wrote on purpose, and state that is never written | accepted and documented; power-up X of real state is still modeled, which is the X that finds reset bugs |
 | Multi-driver nets confuse `opt` | resolved at M3: `tribuf` is in the script, and the tristate bus design matches Icarus |
 | Bit level JSON makes word recovery messy | explicit `$slice` and `$concat` insertion keeps kernels simple; cost is measured at M7 |
 | Icarus is slow on long programs | long firmware is compared in windows, with full compares on the short tests |

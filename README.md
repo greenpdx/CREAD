@@ -39,6 +39,7 @@ creda sim target/ref/picorv32/design.json --ref target/ref/picorv32/ref.vcd --vc
 creda sim ... --delay unit --vcd out.vcd     every cell takes one time unit
 creda compare ... --powerup zero             against a reference that powers up to zero
 creda compare ... --engine level             the levelized engine; same results, less work
+creda power-up target/ref/initvals/design.json   Verilog that sets a reference's power-up state
 ```
 
 ## Requirements
