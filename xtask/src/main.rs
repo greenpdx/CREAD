@@ -20,10 +20,11 @@ type Result<T> = std::result::Result<T, String>;
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
-  ci               format, lint, test, WASM build, conformance, check every design
+  ci               format, lint, test, WASM build, conformance, fuzz, check every design
   ref [design]     build the references for one design, or for all of them
   check [design]   build the references, then check creda against them
   conform [cell]   check cell kernels against the Yosys models under Icarus
+  fuzz [count]     run random netlists on both engines and under Icarus
 ";
 
 fn main() -> ExitCode {
@@ -36,6 +37,8 @@ fn main() -> ExitCode {
         ["check", design] => check(design),
         ["conform"] => conform(None),
         ["conform", cell] => conform(Some(cell)),
+        ["fuzz"] => fuzz("1000"),
+        ["fuzz", count] => fuzz(count),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::from(2);
@@ -90,6 +93,7 @@ fn ci() -> Result<()> {
         run(cargo().args(step))?;
     }
     conform(None)?;
+    fuzz("1000")?;
     for_each_design(check)
 }
 
@@ -111,6 +115,27 @@ fn conform(cell: Option<&str>) -> Result<()> {
     if let Some(cell) = cell {
         command.args(["--exact", cell]);
     }
+    run(&mut command)
+}
+
+/// Runs `count` random netlists of each kind: loose ones on both engines,
+/// strict ones on both engines and under Icarus Verilog. `FUZZ_SEED` sets
+/// the first seed.
+fn fuzz(count: &str) -> Result<()> {
+    let mut command = cargo();
+    command.args([
+        "test",
+        "--quiet",
+        "--release",
+        "--package",
+        "creda_sim",
+        "--test",
+        "fuzz",
+        "--",
+    ]);
+    command
+        .args(["--include-ignored", "--nocapture"])
+        .env("FUZZ_COUNT", count);
     run(&mut command)
 }
 
@@ -416,26 +441,31 @@ fn check(name: &str) -> Result<()> {
         let label = bench.label(name);
         for (power_up, stem) in [("x", "ref"), ("zero", "ref_zero")] {
             let vcd = out.join(format!("{}.vcd", bench.stem(stem)));
-            let args: [&OsStr; 6] = [
-                "compare".as_ref(),
-                design.as_os_str(),
-                "--ref".as_ref(),
-                vcd.as_os_str(),
-                "--powerup".as_ref(),
-                power_up.as_ref(),
-            ];
-            let output = creda(&args)?;
-            if !output.status.success() {
-                return Err(format!(
-                    "{label}: power-up {power_up}: creda differs from the reference\n{}",
-                    text(&output.stderr)
-                ));
+            for engine in ["event", "level"] {
+                let args: [&OsStr; 8] = [
+                    "compare".as_ref(),
+                    design.as_os_str(),
+                    "--ref".as_ref(),
+                    vcd.as_os_str(),
+                    "--powerup".as_ref(),
+                    power_up.as_ref(),
+                    "--engine".as_ref(),
+                    engine.as_ref(),
+                ];
+                let output = creda(&args)?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "{label}: power-up {power_up}, {engine} engine: creda differs from the reference\n{}",
+                        text(&output.stderr)
+                    ));
+                }
+                // "match: ..." and the work it took.
+                let summary = text(&output.stdout);
+                let mut lines = summary.lines();
+                let matched = lines.next().unwrap_or_default();
+                let work = lines.last().unwrap_or_default().trim();
+                println!("check {label}: power-up {power_up}, {engine}: {matched}; {work}");
             }
-            let summary = text(&output.stdout);
-            println!(
-                "check {label}: power-up {power_up}: {}",
-                summary.lines().next().unwrap_or_default()
-            );
         }
     }
     println!("check {name}: ok");

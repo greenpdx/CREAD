@@ -21,8 +21,9 @@ Current work is phase 1, the cell simulation core: `docs/phase1-plan.md`.
 ## Commands
 
 ```
-cargo xtask ci              format, lint, test, WASM build, conformance, check every design
+cargo xtask ci              format, lint, test, WASM build, conformance, fuzz, check every design
 cargo xtask conform [cell]  check cell kernels against the Yosys models under Icarus
+cargo xtask fuzz [count]    run random netlists on both engines and under Icarus
 cargo xtask check <design>  build the references, then check creda against them
 cargo xtask ref <design>    build the references into target/ref/<design>
 ```
@@ -37,6 +38,7 @@ creda compare target/ref/picorv32/design.json --ref target/ref/picorv32/ref_rv32
 creda sim target/ref/picorv32/design.json --ref target/ref/picorv32/ref.vcd --vcd out.vcd
 creda sim ... --delay unit --vcd out.vcd     every cell takes one time unit
 creda compare ... --powerup zero             against a reference that powers up to zero
+creda compare ... --engine level             the levelized engine; same results, less work
 ```
 
 ## Requirements

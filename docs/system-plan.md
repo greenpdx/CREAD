@@ -390,6 +390,8 @@ The first extension pack doubles as the test of the extension API. It holds the 
 | Cell set | defined by one pinned Yosys pass script ending in `setundef -zero`, unknown cells are errors |
 | Cell semantics | Yosys `simlib.v` is the executable spec for every cell, checked by `cargo xtask conform`; the few deliberate departures are listed in `docs/phase1-plan.md` |
 | Simultaneous input changes | a cell sees all of them at once, so results do not depend on evaluation order |
+| Order within an instant | logic settles first, then every flop and memory with a changed input is evaluated on the settled values and their outputs change together, then logic again; so a flop always captures data from before its clock edge |
+| Engines | event (rounds, the reference, has unit delay) and level (dependency order, loops repeated); they differ only in how logic is settled and are fuzzed against each other |
 | RISC-V width | RV32, matching crsimriscv; XLEN stays a parameter in the extension pack and nothing in the tool assumes 32 |
 | Reference RV32I core | PicoRV32 (513 cells, 25 cell types after the pass script) |
 | Port directions | `In`, `Out`, `InOut` |

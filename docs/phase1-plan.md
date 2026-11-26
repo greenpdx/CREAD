@@ -105,13 +105,51 @@ The RV32I run takes 575,000 cell evaluations and a quarter of a second, includin
 - **A testbench must not change an input on the edge that samples it.** The first PicoRV32 testbench released reset in the same instant as a clock edge, and the comparison failed there. Verilog leaves that order open, and a VCD does not record it. The rule is in `tests/designs/README.md`, and the testbenches drive inputs 1 ns after the edge.
 - **Icarus gives a vector its own VCD code on each side of a port.** So `tb.q` and `tb.dut.q` are separate signals in the file, and the comparison reads the ones inside the design.
 
-### How the event engine orders things
+The ordering rules are under "Two engines at M4" below; the engine was reworked there.
 
-Evaluation is in rounds. Every cell due in a round sees the values from the start of the round, and the outputs take effect together at its end. Logic and latch outputs take effect at once. Flop and memory outputs wait until logic has gone quiet, as Verilog's nonblocking assignments do.
+## Two engines at M4
 
-The effect is that on a clock edge every flop captures the data from before the edge, including flops behind clock gating. That is what Verilog does, which is why derived clocks need no special treatment and are no longer listed as a risk.
+There are now two engines, chosen with `--engine event|level`. They share one model of an instant:
 
-Before time zero every input of every cell is X, as in Verilog, so a flop whose clock is tied to a constant 1 sees an edge at power-up.
+1. Logic and latches are evaluated until they go quiet.
+2. Then every flop and memory with a changed input is evaluated, all seeing the same settled values, and their outputs change together.
+3. If that changed anything, back to 1.
+
+They differ only in step 1. The event engine works in rounds and is the reference. The level engine evaluates logic once, in dependency order, and repeats only the cells that are in a loop. That makes the level engine the hybrid the plan described: there is no separate third engine. Unit delay stays with the event engine.
+
+### What agrees with what
+
+| Check | Compared | Result |
+| --- | --- | --- |
+| Corpus | event, level and Icarus, both power-up modes | all match |
+| Loose fuzz | event and level, on netlists with clocks and resets taken from anywhere | 20,000 netlists, 21 million output values, no difference |
+| Strict fuzz | event, level and Icarus, on netlists with one right answer | 20,000 netlists, 21 million output values, no difference |
+
+`cargo xtask ci` runs 1,000 of each. `cargo xtask fuzz <count>` runs more; `FUZZ_SEED` picks the starting seed, and a failure prints the seed and the netlist as Verilog. About half the compared values are fully known and a tenth change from one step to the next, and the test fails if either falls too low to mean anything.
+
+A fuzz netlist has 6 to 36 cells of every supported type except `$pow`, wired to random bits of earlier signals, with half the flop data inputs fed back from later ones, and memories with clocked writes.
+
+### What M4 found
+
+- **Flops must wait for logic.** As first built, the event engine evaluated a flop as soon as its clock changed. For a flop clocked from another flop's output, that sampled data halfway through settling, and what it captured depended on logic depth. Both engines now evaluate flops only once logic is quiet. PicoRV32 and the rest of the corpus were unaffected.
+- **Inserted wiring made glitches.** The slices and joins that elaboration inserts each took an evaluation round in the event engine. A latch whose set and clear words were assembled from a flop's bits saw, for one round, a word with some bits old and some new, and latched on it. Wiring is now evaluated the instant an input changes, so it takes no round, and no time under unit delay either. The loose fuzz found this at netlist 323.
+- **One input on two controls of a flop races inside the Yosys model.** With set and clear driven from the same input, the model's result depends on which of its internal wires updates first. CReda takes both new values at once.
+- **Icarus does not propagate a constant Z through a gate.** If a gate's input has been Z since time zero, Icarus leaves the output floating, where IEEE 1364 says X. CReda gives X.
+
+The last two are faults in the references, so strict netlists avoid them. Loose netlists keep both.
+
+### Where the engines may still differ
+
+A latch whose enable, set or clear is driven by logic that glitches within an instant. The event engine's latch can capture during the glitch; the level engine sees only settled values. Neither is wrong: real hardware would depend on delays that zero delay simulation does not have. Fuzz netlists drive latch controls from inputs and from flop outputs, which do not glitch.
+
+### What the level engine saves so far
+
+| PicoRV32, RV32I program | Event | Level |
+| --- | --- | --- |
+| Cell evaluations | 569,941 | 536,603 |
+| Rounds and passes | 15,512 | 13,684 |
+
+Only 6% fewer evaluations. On this core most logic changes every cycle, so there is little to skip, and both engines still pay for the same slow reference kernels. The level engine's real value is its fixed evaluation order, which is what M7 needs to replace the per-cell bookkeeping with a flat array of operations.
 
 ## Scope
 
@@ -212,15 +250,17 @@ Width extension and signedness (`A_SIGNED`, `A_WIDTH`, `Y_WIDTH`) are where cell
 
 ### Engines
 
-Both engines share the netlist, the arena and the kernels, and present one trait: `poke`, `peek`, `settle`, `advance`, `snapshot`, `restore`.
+This is the design as built; the reasoning is under "Two engines at M4".
 
-**Event engine, built first.** A timestamped queue with delta cycles. It handles everything: loops, latches, async resets, derived clocks, unit delay with inertial filtering. It is simple enough to trust and becomes the internal reference.
+Both engines are one type, `Sim`, sharing the netlist, the kernels and the signal values, with `poke`, `peek`, `read`, `settle` and `advance`. `snapshot` and `restore` come at M6.
 
-**Levelized engine, built second.** Combinational cells are sorted by level once. A settle is one pass in level order. A clock edge is seen when a clock signal changes after a settle; all flops in that domain compute their next value from the settled state, commit together, and the engine settles again. That loop repeats until no clock changes, which covers derived and gated clocks. Async reset is a level sensitive override on the flop.
+**Event engine.** Logic is evaluated in rounds until quiet. With unit delay, every cell's output is instead scheduled one time unit later. Loops are reported if they do not settle. It is the reference.
 
-**Hybrid.** Regions marked as loops, and any run with a delay model other than zero, use the event engine. Everything else uses the levelized engine. The split is decided at elaboration and reported.
+**Level engine.** Logic is evaluated once in dependency order, with the cells of each loop repeated until stable. Zero delay only. This is the hybrid of the original plan; a separate third engine was not needed.
 
-**Power-up.** Flops and memories start X or 0, chosen per run. `init` attributes from Yosys are honored in both modes.
+**Both.** Flops and memories are evaluated only when logic is quiet, together, on the settled values. Wiring cells are evaluated the instant an input changes.
+
+**Power-up.** Flops and memories start X or 0, chosen per run. A memory's `INIT` parameter is honored. **Not yet done:** `init` attributes that Yosys puts on nets, from declarations such as `reg q = 1;`, are read but ignored, so such a flop starts X. No corpus design has one yet; this is M5 work, with a design to prove it.
 
 **Determinism.** Same netlist, same stimulus, same result, bit for bit, on native and WASM. Snapshot, restore and continue must equal an uninterrupted run. This is tested, because checkpoints and time travel later depend on it.
 
@@ -234,7 +274,7 @@ Both engines share the netlist, the arena and the kernels, and present one trait
 | `creda zero-init <json>` | writes Verilog that makes a reference simulation power up to zero |
 | `creda bench picorv32 --hex fw.hex` | runs the core against a built in memory bus model, prints cycles per second |
 
-Common flags: `--powerup x|zero`, `--scope tb.dut`; `sim` also takes `--delay zero|unit`. `--engine event|level|hybrid` arrives with the levelized engine at M4.
+Common flags: `--powerup x|zero`, `--engine event|level`, `--scope tb.dut`; `sim` also takes `--delay zero|unit`.
 
 ## Test corpus
 
@@ -267,7 +307,8 @@ Each milestone ends in a check that either passes or does not.
 | M1 | done Nov 26, 2026 |
 | M2 | done Nov 26, 2026, extended to the full cell set |
 | M3 | done Nov 26, 2026 |
-| M4 to M7 | not started |
+| M4 | done Nov 26, 2026 |
+| M5 to M7 | not started |
 
 **M0. Workspace and oracle.** Repository, workspace, toolchain pin, `cargo xtask ci`. `xtask ref <design>` runs Yosys and Icarus and leaves `design.json` and `ref.vcd`. Install the RISC-V compiler packages.
 *Done when* `xtask ref picorv32` reproduces the store at 215 ns and trap at 265 ns from the smoke test, from a clean checkout.
@@ -284,7 +325,7 @@ Each milestone ends in a check that either passes or does not.
 **M4. Levelized engine and hybrid.** Levelizing, clock domain handling, hybrid split, engine differential test. A fuzzer builds random netlists in our IR, writes them as `simlib` instances, and checks both engines and Icarus against each other.
 *Done when* event, levelized and hybrid agree on the whole corpus and on a fuzz run of 1,000 netlists with no mismatch.
 
-**M5. Rest of the corpus.** The cell set was completed at M2 and the tristate decision made at M3. What remains is the rest of the corpus designs: arithmetic, memories with clocked reads, async reset, latches, gated and divided clocks, two clock domains, and a wide datapath.
+**M5. Rest of the corpus, and initial values.** Flop initial values from Yosys `init` attributes are honored, with a design that has them.  The cell set was completed at M2 and the tristate decision made at M3. What remains is the rest of the corpus designs: arithmetic, memories with clocked reads, async reset, latches, gated and divided clocks, two clock domains, and a wide datapath.
 *Done when* the remaining corpus designs match Icarus, and the system plan lists the final supported cell set and pass script.
 
 **M6. Snapshot and determinism.** Snapshot and restore on both engines, WASM build of the benchmark run under Node.

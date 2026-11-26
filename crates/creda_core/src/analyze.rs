@@ -179,6 +179,58 @@ pub fn analyze(netlist: &Netlist) -> Analysis {
     analysis
 }
 
+/// Cells that are evaluated together: a single cell, or a set of cells
+/// that feed back into each other.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Group {
+    pub cells: Vec<CellId>,
+    /// True if the cells form a loop and must be evaluated until stable.
+    pub looped: bool,
+}
+
+/// Logic and latches in evaluation order: every group comes after all the
+/// groups that feed it, so one pass in this order settles the logic, apart
+/// from the looped groups, which each need evaluating until stable.
+///
+/// Flops and memories are left out. Their outputs are the starting points
+/// of the order, even for a memory whose read port has no clock.
+pub fn comb_order(netlist: &Netlist) -> Vec<Group> {
+    let include: Vec<bool> = netlist
+        .cells
+        .iter()
+        .map(|cell| matches!(cell.kind.class(), Class::Comb | Class::Latch))
+        .collect();
+    let mut readers: Vec<Vec<u32>> = vec![Vec::new(); netlist.cells.len()];
+    for (reader, cell) in netlist
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(reader, _)| include[*reader])
+    {
+        for pin in &cell.inputs {
+            if let Driver::Cell { cell: driver, .. } = netlist.signal(pin.signal).driver
+                && include[driver.index()]
+            {
+                readers[driver.index()].push(reader as u32);
+            }
+        }
+    }
+    let mut groups: Vec<Group> = components(&readers, &include)
+        .into_iter()
+        .map(|mut component| {
+            component.sort_unstable();
+            let looped =
+                component.len() > 1 || readers[component[0] as usize].contains(&component[0]);
+            Group {
+                cells: component.into_iter().map(CellId).collect(),
+                looped,
+            }
+        })
+        .collect();
+    groups.reverse();
+    groups
+}
+
 /// Tarjan's strongly connected components over the cells marked in
 /// `include`, written with an explicit stack so deep logic cannot overflow
 /// the call stack. A component is listed after every component it feeds.

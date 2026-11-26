@@ -6,7 +6,7 @@ use creda_core::elab::elaborate;
 use creda_core::ir::{BitRef, Conn, Design, Dir, Instance, Module, Net, Param, Port};
 use creda_core::netlist::Netlist;
 use creda_core::{Bit, Value};
-use creda_sim::{Delay, Options, PowerUp, Sim, SimError};
+use creda_sim::{Delay, Engine, Options, PowerUp, Sim, SimError};
 
 fn w(range: std::ops::Range<u32>) -> Vec<BitRef> {
     range.map(BitRef::Wire).collect()
@@ -165,13 +165,25 @@ impl Bench {
 
 #[test]
 fn logic_follows_its_inputs() {
+    for engine in [Engine::Event, Engine::Level] {
+        logic_follows_its_inputs_on(engine);
+    }
+}
+
+fn logic_follows_its_inputs_on(engine: Engine) {
     // a -> not -> not -> not
     let netlist = build(
         &["a"],
         4,
         vec![not("n1", 0, 1), not("n2", 1, 2), not("n3", 2, 3)],
     );
-    let mut bench = Bench::new(netlist, Options::default());
+    let mut bench = Bench::new(
+        netlist,
+        Options {
+            engine,
+            ..Options::default()
+        },
+    );
     bench.settle();
     assert_eq!(
         [bench.wire(1), bench.wire(2), bench.wire(3)],
@@ -194,13 +206,25 @@ fn logic_follows_its_inputs() {
 
 #[test]
 fn flops_in_series_shift_one_stage_per_edge() {
+    for engine in [Engine::Event, Engine::Level] {
+        flops_in_series_shift_one_stage_per_edge_on(engine);
+    }
+}
+
+fn flops_in_series_shift_one_stage_per_edge_on(engine: Engine) {
     // d -> f1 -> f2 -> f3, all on one clock.
     let netlist = build(
         &["clk", "d"],
         5,
         vec![dff("f3", 0, 3, 4), dff("f1", 0, 1, 2), dff("f2", 0, 2, 3)],
     );
-    let mut bench = Bench::new(netlist, Options::default());
+    let mut bench = Bench::new(
+        netlist,
+        Options {
+            engine,
+            ..Options::default()
+        },
+    );
     bench.poke("clk", '0');
     bench.poke("d", '1');
     bench.settle();
@@ -217,6 +241,12 @@ fn flops_in_series_shift_one_stage_per_edge() {
 
 #[test]
 fn a_gated_clock_still_captures_data_from_before_the_edge() {
+    for engine in [Engine::Event, Engine::Level] {
+        a_gated_clock_still_captures_data_from_before_the_edge_on(engine);
+    }
+}
+
+fn a_gated_clock_still_captures_data_from_before_the_edge_on(engine: Engine) {
     // f1 is on clk. f2 is on (clk AND en) and takes f1's output. On one
     // edge f2 must get the value f1 held before it, as in Verilog.
     let cells = vec![
@@ -225,7 +255,13 @@ fn a_gated_clock_still_captures_data_from_before_the_edge() {
         dff("f2", 3, 4, 5),
     ];
     let netlist = build(&["clk", "en", "d"], 6, cells);
-    let mut bench = Bench::new(netlist, Options::default());
+    let mut bench = Bench::new(
+        netlist,
+        Options {
+            engine,
+            ..Options::default()
+        },
+    );
     for (port, bit) in [("clk", '0'), ("en", '1'), ("d", '1')] {
         bench.poke(port, bit);
     }
@@ -244,10 +280,22 @@ fn a_gated_clock_still_captures_data_from_before_the_edge() {
 
 #[test]
 fn power_up_is_unknown_or_zero() {
+    for engine in [Engine::Event, Engine::Level] {
+        power_up_is_unknown_or_zero_on(engine);
+    }
+}
+
+fn power_up_is_unknown_or_zero_on(engine: Engine) {
     // A toggle flop: q -> not -> d.
     let toggle = || build(&["clk"], 3, vec![not("inv", 1, 2), dff("f", 0, 2, 1)]);
 
-    let mut bench = Bench::new(toggle(), Options::default());
+    let mut bench = Bench::new(
+        toggle(),
+        Options {
+            engine,
+            ..Options::default()
+        },
+    );
     bench.poke("clk", '0');
     bench.settle();
     bench.clock("clk");
@@ -272,6 +320,12 @@ fn power_up_is_unknown_or_zero() {
 
 #[test]
 fn a_latch_from_gates_settles() {
+    for engine in [Engine::Event, Engine::Level] {
+        a_latch_from_gates_settles_on(engine);
+    }
+}
+
+fn a_latch_from_gates_settles_on(engine: Engine) {
     // q = ~(r | qn), qn = ~(s | q)
     let cells = vec![
         gate("o1", "$or", 1, 3, 4),
@@ -280,7 +334,13 @@ fn a_latch_from_gates_settles() {
         not("i2", 5, 3),
     ];
     let netlist = build(&["s", "r"], 6, cells);
-    let mut bench = Bench::new(netlist, Options::default());
+    let mut bench = Bench::new(
+        netlist,
+        Options {
+            engine,
+            ..Options::default()
+        },
+    );
     let state = |bench: &Bench| [bench.wire(2), bench.wire(3)];
     bench.poke("s", '0');
     bench.poke("r", '0');
@@ -310,13 +370,25 @@ fn tristate(name: &str, a: u32, en: u32, y: u32) -> Instance {
 
 #[test]
 fn two_drivers_share_a_wire() {
+    for engine in [Engine::Event, Engine::Level] {
+        two_drivers_share_a_wire_on(engine);
+    }
+}
+
+fn two_drivers_share_a_wire_on(engine: Engine) {
     let netlist = build(
         &["a", "b", "ea", "eb"],
         5,
         vec![tristate("da", 0, 2, 4), tristate("db", 1, 3, 4)],
     );
     assert_eq!(netlist.multi_driven_bits, 1);
-    let mut bench = Bench::new(netlist, Options::default());
+    let mut bench = Bench::new(
+        netlist,
+        Options {
+            engine,
+            ..Options::default()
+        },
+    );
     let mut bus = |a, b, ea, eb| {
         for (port, bit) in [("a", a), ("b", b), ("ea", ea), ("eb", eb)] {
             bench.poke(port, bit);
@@ -345,7 +417,19 @@ fn ring() -> Netlist {
 
 #[test]
 fn a_ring_with_no_delay_is_reported() {
-    let mut bench = Bench::new(ring(), Options::default());
+    for engine in [Engine::Event, Engine::Level] {
+        a_ring_with_no_delay_is_reported_on(engine);
+    }
+}
+
+fn a_ring_with_no_delay_is_reported_on(engine: Engine) {
+    let mut bench = Bench::new(
+        ring(),
+        Options {
+            engine,
+            ..Options::default()
+        },
+    );
     bench.poke("en", '0');
     bench.settle();
     assert_eq!(bench.wire(4), '1');
@@ -378,4 +462,69 @@ fn unit_delay_shows_depth_and_lets_a_ring_run() {
     assert_eq!(seen, "111000011110");
     assert_eq!(bench.sim.time(), 22);
     assert!(!bench.sim.is_quiet());
+}
+
+#[test]
+fn the_level_engine_has_no_delay_model() {
+    let options = Options {
+        engine: Engine::Level,
+        delay: Delay::Unit,
+        ..Options::default()
+    };
+    let error = Sim::new(&ring(), options).err().unwrap();
+    assert!(matches!(error, SimError::Unsupported(_)));
+}
+
+#[test]
+fn a_divided_clock_sees_the_settled_result_of_its_parent_edge() {
+    for engine in [Engine::Event, Engine::Level] {
+        // f1 divides clk by two. f3 is on clk and takes d. f2 is clocked
+        // by f1's output and takes f3's output through two inverters, so
+        // its data arrives through logic.
+        let cells = vec![
+            not("inv", 2, 3),
+            dff("f1", 0, 3, 2),
+            dff("f3", 0, 1, 4),
+            not("a", 4, 5),
+            not("b", 5, 6),
+            dff("f2", 2, 6, 7),
+        ];
+        let netlist = build(&["clk", "d"], 8, cells);
+        let options = Options {
+            engine,
+            power_up: PowerUp::Zero,
+            ..Options::default()
+        };
+        let mut bench = Bench::new(netlist, options);
+        bench.poke("clk", '0');
+        bench.poke("d", '1');
+        bench.settle();
+        assert_eq!(
+            [bench.wire(2), bench.wire(4), bench.wire(7)],
+            ['0', '0', '0'],
+            "{engine:?}"
+        );
+        // First edge: f1 rises, which clocks f2. f3 took d on the same
+        // edge, and f2 sees that new value once the inverters settled.
+        bench.clock("clk");
+        assert_eq!(
+            [bench.wire(2), bench.wire(4), bench.wire(7)],
+            ['1', '1', '1'],
+            "{engine:?}"
+        );
+        // Second edge: f1 falls, so f2 holds while f3 follows d.
+        bench.poke("d", '0');
+        bench.clock("clk");
+        assert_eq!(
+            [bench.wire(2), bench.wire(4), bench.wire(7)],
+            ['0', '0', '1'],
+            "{engine:?}"
+        );
+        bench.clock("clk");
+        assert_eq!(
+            [bench.wire(2), bench.wire(4), bench.wire(7)],
+            ['1', '0', '0'],
+            "{engine:?}"
+        );
+    }
 }

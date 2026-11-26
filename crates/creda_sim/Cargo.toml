@@ -10,6 +10,7 @@ publish.workspace = true
 creda_core.workspace = true
 
 [dev-dependencies]
+creda_hdl.workspace = true
 proptest.workspace = true
 
 [lints]

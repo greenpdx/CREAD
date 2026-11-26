@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use creda_core::elab::elaborate;
 use creda_core::netlist::Netlist;
-use creda_sim::{Delay, Options, PowerUp};
+use creda_sim::{Delay, Engine, Options, PowerUp};
 use creda_wave::vcd::Vcd;
 
 #[derive(Parser)]
@@ -85,6 +85,17 @@ struct Run {
     /// What flops, latches and memories hold at power-up.
     #[arg(long, value_enum, default_value = "x")]
     powerup: PowerUpArg,
+    /// How logic is evaluated. Both give the same results; `level` does
+    /// less work, and `event` is the reference and the only one with a
+    /// delay model.
+    #[arg(long, value_enum, default_value = "event")]
+    engine: EngineArg,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum EngineArg {
+    Event,
+    Level,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -163,7 +174,14 @@ fn simulate(
         netlist: &netlist,
         reference: &reference,
         scope: &run.scope,
-        options: Options { power_up, delay },
+        options: Options {
+            engine: match run.engine {
+                EngineArg::Event => Engine::Event,
+                EngineArg::Level => Engine::Level,
+            },
+            power_up,
+            delay,
+        },
         compare,
     };
     let outcome = replay::run(&job, out).map_err(|e| at(&e))?;

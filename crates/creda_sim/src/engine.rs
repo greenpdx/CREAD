@@ -1,20 +1,40 @@
-//! The event engine: a simple, general simulator that the faster engines
-//! are checked against.
+//! The simulation engines.
 //!
-//! A cell is evaluated whenever one of its inputs changes. Evaluation is in
-//! rounds: every cell due in a round sees the signal values from the start
-//! of the round, and their outputs take effect together at its end.
+//! Both engines share one model of time. Within an instant:
 //!
-//! Outputs of logic and latches take effect at once, and may cause further
-//! rounds. Outputs of flops and memories wait until logic has gone quiet,
-//! the way Verilog's nonblocking assignments do. So when a clock edge
-//! arrives, every flop it reaches, even through gating logic, captures the
-//! data from before the edge.
+//! 1. Logic and latches are evaluated until they go quiet.
+//! 2. Then every flop and memory with a changed input is evaluated, all
+//!    seeing the same settled values, and their outputs change together.
+//! 3. If that changed anything, back to 1.
+//!
+//! So on a clock edge every flop captures the data from before the edge,
+//! including flops behind clock gating, and a flop clocked from another
+//! flop's output sees the settled result of the edge that moved it.
+//!
+//! The engines differ only in step 1. The **event** engine works in
+//! rounds: every cell due in a round sees the values from the start of
+//! the round, and their outputs take effect together at its end. It is
+//! simple and is the reference. The **level** engine evaluates logic once,
+//! in an order in which every cell comes after the cells that feed it;
+//! only cells in a loop are repeated until stable. It does less work.
+//!
+//! They agree unless a latch's enable, set or clear is driven by logic
+//! that glitches within an instant, where the event engine's latch may
+//! capture during the glitch.
+//!
+//! Wiring is not logic. The slices and joins that elaboration inserts, and
+//! buffers, are evaluated the moment an input of theirs changes, so they
+//! take no round and no time, and a reader never sees a word assembled
+//! from a mix of old and new bits.
+//!
+//! With unit delay there is no settling: every cell answers one time unit
+//! after its inputs change. Only the event engine does that.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use creda_core::cell::Class;
+use creda_core::analyze::comb_order;
+use creda_core::cell::{CellKind, Class};
 use creda_core::netlist::{Driver, Netlist, Part, SignalId};
 use creda_core::{Bit, Value};
 
@@ -40,7 +60,17 @@ pub enum Delay {
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum Engine {
+    /// Evaluates logic in rounds. Handles every delay model.
+    #[default]
+    Event,
+    /// Evaluates logic once, in dependency order. Zero delay only.
+    Level,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub struct Options {
+    pub engine: Engine,
     pub power_up: PowerUp,
     pub delay: Delay,
 }
@@ -51,11 +81,14 @@ pub enum SimError {
         cell: String,
         error: KernelError,
     },
-    /// Logic that never settles, such as a ring of inverters with no delay.
+    /// A design that never settles, such as a ring of inverters with no
+    /// delay.
     Oscillation {
         time: u64,
         cells: Vec<String>,
     },
+    /// A combination of options that no engine provides.
+    Unsupported(&'static str),
 }
 
 impl fmt::Display for SimError {
@@ -67,6 +100,7 @@ impl fmt::Display for SimError {
                 "the design does not settle at time {time}; still changing: {}",
                 cells.join(", ")
             ),
+            SimError::Unsupported(what) => f.write_str(what),
         }
     }
 }
@@ -84,14 +118,18 @@ struct SimCell {
     /// Input values at the last evaluation, for edge detection.
     prev: Vec<Value>,
     output: u32,
-    /// True for flops and memories, whose outputs wait for logic to settle.
-    deferred: bool,
+    /// True for flops and memories, which wait for logic to settle.
+    stateful: bool,
+    /// True for cells that only rearrange bits.
+    wiring: bool,
 }
 
 /// Work counters, for judging performance.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub struct Stats {
+    /// Cell evaluations.
     pub evaluations: u64,
+    /// Rounds of logic, passes over the logic, and flop phases.
     pub rounds: u64,
 }
 
@@ -100,13 +138,19 @@ pub struct Sim {
     cells: Vec<SimCell>,
     /// For each signal, the cells that read it.
     readers: Vec<Vec<u32>>,
-    due: Vec<u32>,
+    /// Logic and latches waiting to be evaluated. Only the event engine
+    /// uses the list; the level engine goes by `is_due` alone.
+    due_logic: Vec<u32>,
+    /// Flops and memories waiting to be evaluated.
+    due_state: Vec<u32>,
     is_due: Vec<bool>,
-    /// Flop and memory outputs waiting for logic to settle.
-    deferred: Vec<(u32, Value)>,
+    /// The level engine's evaluation order: groups of cells, and whether
+    /// each group is a loop.
+    order: Vec<(Vec<u32>, bool)>,
     /// Output changes waiting for their time, in unit delay mode.
     scheduled: BTreeMap<u64, Vec<(u32, Value)>>,
     time: u64,
+    engine: Engine,
     delay: Delay,
     stats: Stats,
 }
@@ -115,6 +159,11 @@ impl Sim {
     /// Builds a simulator at power-up. Nothing is evaluated until the first
     /// [`Sim::settle`], so inputs can be given their starting values first.
     pub fn new(netlist: &Netlist, options: Options) -> Result<Sim, SimError> {
+        if options.engine == Engine::Level && options.delay != Delay::Zero {
+            return Err(SimError::Unsupported(
+                "the level engine has no delay model; use the event engine",
+            ));
+        }
         let mut values: Vec<Value> = netlist
             .signals
             .iter()
@@ -163,7 +212,11 @@ impl Sim {
                 .collect();
             cells.push(SimCell {
                 name: cell.name.clone(),
-                deferred: matches!(cell.kind.class(), Class::Flop | Class::Memory),
+                stateful: matches!(cell.kind.class(), Class::Flop | Class::Memory),
+                wiring: matches!(
+                    cell.kind,
+                    CellKind::Slice | CellKind::Concat | CellKind::Join | CellKind::Buf
+                ),
                 kernel,
                 state,
                 inputs,
@@ -172,19 +225,56 @@ impl Sim {
             });
         }
 
-        let count = cells.len();
-        Ok(Sim {
+        let order = match options.engine {
+            Engine::Event => Vec::new(),
+            Engine::Level => comb_order(netlist)
+                .into_iter()
+                .map(|group| {
+                    (
+                        group.cells.iter().map(|cell| cell.0).collect(),
+                        group.looped,
+                    )
+                })
+                .collect(),
+        };
+        // Everything but wiring is evaluated once at time zero. The level
+        // engine finds its logic by the `is_due` flags and keeps no list.
+        let is_due: Vec<bool> = cells.iter().map(|cell: &SimCell| !cell.wiring).collect();
+        let waiting = |stateful: bool| -> Vec<u32> {
+            let cells = cells.iter().enumerate();
+            let chosen = cells.filter(|(_, cell)| !cell.wiring && cell.stateful == stateful);
+            chosen.map(|(index, _)| index as u32).collect()
+        };
+        let due_state = waiting(true);
+        let due_logic = if options.engine == Engine::Event {
+            waiting(false)
+        } else {
+            Vec::new()
+        };
+        let wiring: Vec<u32> = (0..cells.len() as u32)
+            .filter(|&cell| cells[cell as usize].wiring)
+            .collect();
+        let mut sim = Sim {
             values,
+            is_due,
             cells,
             readers,
-            due: (0..count as u32).collect(),
-            is_due: vec![true; count],
-            deferred: Vec::new(),
+            due_logic,
+            due_state,
+            order,
             scheduled: BTreeMap::new(),
             time: 0,
+            engine: options.engine,
             delay: options.delay,
             stats: Stats::default(),
-        })
+        };
+        // Wiring is always up to date, starting now. A change passes
+        // straight on through any wiring that reads it.
+        for cell in wiring {
+            let (output, value) = sim.evaluate(cell);
+            sim.change(output, value);
+        }
+        Ok(sim)
     }
 
     pub fn time(&self) -> u64 {
@@ -226,79 +316,156 @@ impl Sim {
     }
 
     fn change(&mut self, signal: u32, value: Value) {
+        self.change_through(signal, value, 0);
+    }
+
+    /// Changes a signal and marks its readers as due. Wiring that reads it
+    /// is evaluated here and now, `depth` cells of wiring deep.
+    fn change_through(&mut self, signal: u32, value: Value, depth: u32) {
+        /// Wiring this deep is taken to be a loop, and left to the rounds.
+        const WIRING_DEPTH: u32 = 64;
         if self.values[signal as usize] == value {
             return;
         }
         self.values[signal as usize] = value;
-        for &reader in &self.readers[signal as usize] {
-            if !std::mem::replace(&mut self.is_due[reader as usize], true) {
-                self.due.push(reader);
+        for position in 0..self.readers[signal as usize].len() {
+            let reader = self.readers[signal as usize][position];
+            if self.cells[reader as usize].wiring && depth < WIRING_DEPTH {
+                let (output, value) = self.evaluate(reader);
+                self.change_through(output, value, depth + 1);
+                continue;
+            }
+            if std::mem::replace(&mut self.is_due[reader as usize], true) {
+                continue;
+            }
+            if self.cells[reader as usize].stateful {
+                self.due_state.push(reader);
+            } else if self.engine == Engine::Event {
+                self.due_logic.push(reader);
             }
         }
     }
 
+    /// Evaluates one cell and returns its output signal and value.
+    fn evaluate(&mut self, index: u32) -> (u32, Value) {
+        self.is_due[index as usize] = false;
+        self.stats.evaluations += 1;
+        let cell = &mut self.cells[index as usize];
+        let now: Vec<Value> = cell
+            .inputs
+            .iter()
+            .map(|&input| self.values[input as usize].clone())
+            .collect();
+        let output = cell.kernel.step(
+            &cell.prev.iter().collect::<Vec<_>>(),
+            &now.iter().collect::<Vec<_>>(),
+            &mut cell.state,
+        );
+        cell.prev = now;
+        (cell.output, output)
+    }
+
+    /// Evaluates a batch of cells, all seeing the values from before the
+    /// batch, then applies their outputs together.
+    fn evaluate_together(&mut self, batch: Vec<u32>) {
+        let outputs: Vec<(u32, Value)> =
+            batch.into_iter().map(|cell| self.evaluate(cell)).collect();
+        for (signal, value) in outputs {
+            self.change(signal, value);
+        }
+    }
+
+    /// Counts one more round in this instant. Fails, naming some of the
+    /// `busy` cells, if the design is not settling.
+    fn round(&mut self, rounds: &mut u32, busy: &[u32]) -> Result<(), SimError> {
+        *rounds += 1;
+        self.stats.rounds += 1;
+        if *rounds <= ROUND_LIMIT {
+            return Ok(());
+        }
+        let name = |&cell: &u32| self.cells[cell as usize].name.clone();
+        Err(SimError::Oscillation {
+            time: self.time,
+            cells: busy.iter().take(5).map(name).collect(),
+        })
+    }
+
     /// Evaluates until nothing more changes at the current time.
     pub fn settle(&mut self) -> Result<(), SimError> {
+        if self.delay == Delay::Unit {
+            // Every cell answers one unit later; nothing settles now.
+            let mut batch = std::mem::take(&mut self.due_logic);
+            batch.append(&mut self.due_state);
+            if !batch.is_empty() {
+                self.stats.rounds += 1;
+                let outputs: Vec<(u32, Value)> =
+                    batch.into_iter().map(|cell| self.evaluate(cell)).collect();
+                self.scheduled
+                    .entry(self.time + 1)
+                    .or_default()
+                    .extend(outputs);
+            }
+            return Ok(());
+        }
+
         let mut rounds = 0;
         loop {
-            while !self.due.is_empty() {
-                rounds += 1;
-                if rounds > ROUND_LIMIT {
-                    let cells = self
-                        .due
-                        .iter()
-                        .take(5)
-                        .map(|&cell| self.cells[cell as usize].name.clone());
-                    return Err(SimError::Oscillation {
-                        time: self.time,
-                        cells: cells.collect(),
-                    });
-                }
-                self.stats.rounds += 1;
-                let mut immediate = Vec::new();
-                for index in std::mem::take(&mut self.due) {
-                    self.is_due[index as usize] = false;
-                    self.stats.evaluations += 1;
-                    let cell = &mut self.cells[index as usize];
-                    let now: Vec<Value> = cell
-                        .inputs
-                        .iter()
-                        .map(|&input| self.values[input as usize].clone())
-                        .collect();
-                    let output = cell.kernel.step(
-                        &cell.prev.iter().collect::<Vec<_>>(),
-                        &now.iter().collect::<Vec<_>>(),
-                        &mut cell.state,
-                    );
-                    cell.prev = now;
-                    if cell.deferred {
-                        self.deferred.push((cell.output, output));
-                    } else {
-                        immediate.push((cell.output, output));
+            match self.engine {
+                Engine::Event => {
+                    while !self.due_logic.is_empty() {
+                        let batch = std::mem::take(&mut self.due_logic);
+                        self.round(&mut rounds, &batch)?;
+                        self.evaluate_together(batch);
                     }
                 }
-                match self.delay {
-                    Delay::Zero => {
-                        for (signal, value) in immediate {
-                            self.change(signal, value);
-                        }
-                    }
-                    Delay::Unit => {
-                        // With a delay on every cell there is nothing to
-                        // wait for: all outputs appear one unit later.
-                        let later = self.scheduled.entry(self.time + 1).or_default();
-                        later.extend(immediate);
-                        later.append(&mut self.deferred);
-                    }
-                }
+                Engine::Level => self.logic_pass(&mut rounds)?,
             }
-            if self.deferred.is_empty() {
+            if self.due_state.is_empty() {
                 return Ok(());
             }
-            for (signal, value) in std::mem::take(&mut self.deferred) {
-                self.change(signal, value);
+            let batch = std::mem::take(&mut self.due_state);
+            self.round(&mut rounds, &batch)?;
+            self.evaluate_together(batch);
+        }
+    }
+
+    /// One pass over the logic in dependency order.
+    fn logic_pass(&mut self, rounds: &mut u32) -> Result<(), SimError> {
+        let order = std::mem::take(&mut self.order);
+        let result = self.logic_pass_over(&order, rounds);
+        self.order = order;
+        result
+    }
+
+    fn logic_pass_over(
+        &mut self,
+        order: &[(Vec<u32>, bool)],
+        rounds: &mut u32,
+    ) -> Result<(), SimError> {
+        self.round(rounds, &[])?;
+        for (cells, looped) in order {
+            if !looped {
+                if self.is_due[cells[0] as usize] {
+                    let (signal, value) = self.evaluate(cells[0]);
+                    self.change(signal, value);
+                }
+                continue;
+            }
+            // A loop is evaluated in rounds until it is stable.
+            loop {
+                let batch: Vec<u32> = cells
+                    .iter()
+                    .copied()
+                    .filter(|&cell| self.is_due[cell as usize])
+                    .collect();
+                if batch.is_empty() {
+                    break;
+                }
+                self.round(rounds, &batch)?;
+                self.evaluate_together(batch);
             }
         }
+        Ok(())
     }
 
     /// Moves time forward to `time`, settling at every instant on the way
@@ -329,6 +496,6 @@ impl Sim {
 
     /// True if nothing is waiting to happen, now or later.
     pub fn is_quiet(&self) -> bool {
-        self.due.is_empty() && self.deferred.is_empty() && self.scheduled.is_empty()
+        self.due_logic.is_empty() && self.due_state.is_empty() && self.scheduled.is_empty()
     }
 }

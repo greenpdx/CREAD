@@ -15,5 +15,5 @@ mod logic;
 pub mod mem;
 pub mod state;
 
-pub use engine::{Delay, Options, PowerUp, Sim, SimError};
+pub use engine::{Delay, Engine, Options, PowerUp, Sim, SimError};
 pub use kernel::{Kernel, KernelError, State};

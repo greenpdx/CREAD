@@ -230,6 +230,7 @@ name = "creda_sim"
 version = "0.1.0"
 dependencies = [
  "creda_core",
+ "creda_hdl",
  "proptest",
 ]
 
