@@ -4,6 +4,9 @@
 //   sw   x2, 64(x0)     -> one bus write of 0x0000000c to 0x40
 //   ebreak              -> trap
 // Lines printed with $display are the expected output in expect.log.
+//
+// Inputs to the core change 1 ns after the clock edge, never on it, so
+// that the recorded waveforms can be replayed without a race.
 `timescale 1ns/1ps
 module tb;
   reg clk = 0;
@@ -40,13 +43,13 @@ module tb;
     rom[3] = 32'h00100073;
     for (i = 4; i < 16; i = i + 1) rom[i] = 32'h00000013; // nop
     repeat (4) @(posedge clk);
-    resetn = 1;
+    #1 resetn = 1;
   end
 
   always @(posedge clk) begin
-    mem_ready <= mem_valid && !mem_ready;
+    mem_ready <= #1 mem_valid && !mem_ready;
     if (mem_valid && !mem_ready) begin
-      mem_rdata <= rom[mem_addr[5:2]];
+      mem_rdata <= #1 rom[mem_addr[5:2]];
       if (|mem_wstrb)
         $display("WRITE addr=%h data=%h t=%0t", mem_addr, mem_wdata, $time);
     end

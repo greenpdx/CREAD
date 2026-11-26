@@ -1,16 +1,19 @@
 //! The `creda` command line tool.
 
-use std::collections::BTreeMap;
+mod info;
+mod replay;
+mod zero_init;
+
 use std::fs;
-use std::path::PathBuf;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
-use creda_core::analyze::{Analysis, analyze};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use creda_core::elab::elaborate;
-use creda_core::ir::Dir;
-use creda_core::netlist::{Driver, Netlist};
-use creda_sim::Kernel;
+use creda_core::netlist::Netlist;
+use creda_sim::{Delay, Options, PowerUp};
+use creda_wave::vcd::Vcd;
 
 #[derive(Parser)]
 #[command(name = "creda", version, about = "CReda digital design tool")]
@@ -23,24 +26,99 @@ struct Cli {
 enum Command {
     /// Load a Yosys JSON netlist and describe it.
     Info {
-        /// Netlist written by Yosys `write_json`.
-        netlist: PathBuf,
-        /// Top module, if the netlist does not mark one.
-        #[arg(long)]
-        top: Option<String>,
+        #[command(flatten)]
+        design: Design,
         /// Print only `<cell type> <count>` lines, for comparing with Yosys.
         #[arg(long)]
         cells: bool,
     },
+    /// Simulate, driving the inputs from a reference VCD file.
+    Sim {
+        #[command(flatten)]
+        design: Design,
+        #[command(flatten)]
+        run: Run,
+        /// Write the simulated waveforms to this VCD file.
+        #[arg(long)]
+        vcd: Option<PathBuf>,
+        /// Delay model.
+        #[arg(long, value_enum, default_value = "zero")]
+        delay: DelayArg,
+    },
+    /// Simulate as `sim` does and compare every signal with the reference.
+    /// Exits with failure at the first difference.
+    Compare {
+        #[command(flatten)]
+        design: Design,
+        #[command(flatten)]
+        run: Run,
+    },
+    /// Print a Verilog module that zeroes every unknown flop, latch and
+    /// memory bit of the design, so that a reference simulation can power
+    /// up the way `--powerup zero` does.
+    ZeroInit {
+        #[command(flatten)]
+        design: Design,
+        /// Verilog path of the design instance in the testbench.
+        #[arg(long, default_value = "tb.dut")]
+        scope: String,
+    },
+}
+
+#[derive(Args)]
+struct Design {
+    /// Netlist written by Yosys `write_json`.
+    netlist: PathBuf,
+    /// Top module, if the netlist does not mark one.
+    #[arg(long)]
+    top: Option<String>,
+}
+
+#[derive(Args)]
+struct Run {
+    /// Reference VCD file; its values for the design's inputs are replayed.
+    #[arg(long = "ref", value_name = "VCD")]
+    reference: PathBuf,
+    /// Path of the design instance inside the reference.
+    #[arg(long, default_value = "tb.dut")]
+    scope: String,
+    /// What flops, latches and memories hold at power-up.
+    #[arg(long, value_enum, default_value = "x")]
+    powerup: PowerUpArg,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum PowerUpArg {
+    X,
+    Zero,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum DelayArg {
+    Zero,
+    Unit,
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Command::Info {
-            netlist,
-            top,
-            cells,
-        } => info(&netlist, top.as_deref(), cells),
+        Command::Info { design, cells } => {
+            info::info(&design.netlist, design.top.as_deref(), cells)
+        }
+        Command::Sim {
+            design,
+            run,
+            vcd,
+            delay,
+        } => {
+            let delay = match delay {
+                DelayArg::Zero => Delay::Zero,
+                DelayArg::Unit => Delay::Unit,
+            };
+            simulate(&design, &run, delay, vcd.as_deref(), false)
+        }
+        Command::Compare { design, run } => simulate(&design, &run, Delay::Zero, None, true),
+        Command::ZeroInit { design, scope } => load(&design.netlist, design.top.as_deref())
+            .map(|netlist| print!("{}", zero_init::zero_init(&netlist, &scope))),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -51,173 +129,78 @@ fn main() -> ExitCode {
     }
 }
 
-fn info(path: &PathBuf, top: Option<&str>, cells_only: bool) -> Result<(), String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let design =
-        creda_hdl::yosys_json::read(&text, top).map_err(|e| format!("{}: {e}", path.display()))?;
-    let netlist = elaborate(&design).map_err(|e| format!("{}: {e}", path.display()))?;
-
-    // Every cell must have a kernel that accepts its parameters and widths.
-    let mut refused = 0;
-    for cell in &netlist.cells {
-        if let Err(error) = Kernel::for_cell(&netlist, cell) {
-            refused += 1;
-            let at = cell
-                .src
-                .as_ref()
-                .map(|src| format!(" ({src})"))
-                .unwrap_or_default();
-            eprintln!("creda: cell `{}`{at}: {error}", cell.name);
-        }
-    }
-    if refused > 0 {
-        return Err(format!(
-            "{refused} of {} cells cannot be simulated",
-            netlist.cells.len()
-        ));
-    }
-
-    // Cells that came from the design, as opposed to wiring that
-    // elaboration inserted.
-    let mut design_cells: BTreeMap<&str, u32> = BTreeMap::new();
-    let mut wiring: BTreeMap<&str, u32> = BTreeMap::new();
-    for cell in &netlist.cells {
-        let inserted = cell.name.starts_with("$creda$");
-        *(if inserted {
-            &mut wiring
-        } else {
-            &mut design_cells
-        })
-        .entry(cell.kind.name())
-        .or_default() += 1;
-    }
-    if cells_only {
-        for (kind, count) in &design_cells {
-            println!("{kind} {count}");
-        }
-        return Ok(());
-    }
-    print_report(&netlist, &analyze(&netlist), &design_cells, &wiring);
-
-    println!(
-        "\nkernels: all {} cells can be simulated",
-        netlist.cells.len()
-    );
-    Ok(())
+/// Reads and elaborates a netlist.
+fn load(path: &Path, top: Option<&str>) -> Result<Netlist, String> {
+    let at = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let text = fs::read_to_string(path).map_err(|e| at(&e))?;
+    let design = creda_hdl::yosys_json::read(&text, top).map_err(|e| at(&e))?;
+    elaborate(&design).map_err(|e| at(&e))
 }
 
-fn print_report(
-    netlist: &Netlist,
-    analysis: &Analysis,
-    design_cells: &BTreeMap<&str, u32>,
-    wiring: &BTreeMap<&str, u32>,
-) {
-    println!("module: {}", netlist.name);
+fn simulate(
+    design: &Design,
+    run: &Run,
+    delay: Delay,
+    vcd_out: Option<&Path>,
+    compare: bool,
+) -> Result<(), String> {
+    let netlist = load(&design.netlist, design.top.as_deref())?;
+    let at = |error: &dyn std::fmt::Display| format!("{}: {error}", run.reference.display());
+    let text = fs::read_to_string(&run.reference).map_err(|e| at(&e))?;
+    let reference = Vcd::parse(&text).map_err(|e| at(&e))?;
+    let power_up = match run.powerup {
+        PowerUpArg::X => PowerUp::X,
+        PowerUpArg::Zero => PowerUp::Zero,
+    };
+    let out = match vcd_out {
+        Some(path) => {
+            let file = fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Some(BufWriter::new(file))
+        }
+        None => None,
+    };
+    let job = replay::Job {
+        netlist: &netlist,
+        reference: &reference,
+        scope: &run.scope,
+        options: Options { power_up, delay },
+        compare,
+    };
+    let outcome = replay::run(&job, out).map_err(|e| at(&e))?;
 
-    println!("\nports: {}", netlist.ports.len());
-    for port in &netlist.ports {
-        let dir = match port.dir {
-            Dir::In => "in",
-            Dir::Out => "out",
-            Dir::InOut => "inout",
-        };
-        println!("  {dir:<5} {:>4}  {}", port.width, port.name);
-    }
-
-    println!("\ncells: {}", design_cells.values().sum::<u32>());
-    for (kind, count) in design_cells {
-        println!("  {kind:<16} {count:>6}");
-    }
-
-    println!("\nwiring inserted: {}", wiring.values().sum::<u32>());
-    for (kind, count) in wiring {
-        println!("  {kind:<16} {count:>6}");
-    }
-
-    let constants = netlist
-        .signals
-        .iter()
-        .filter(|signal| matches!(signal.driver, Driver::Const(_)))
-        .count();
-    let wide = netlist
-        .signals
-        .iter()
-        .filter(|signal| signal.width > 64)
-        .count();
-    let widest = netlist
-        .signals
-        .iter()
-        .map(|signal| signal.width)
-        .max()
-        .unwrap_or(0);
-    let bits: u64 = netlist
-        .signals
-        .iter()
-        .map(|signal| u64::from(signal.width))
-        .sum();
-    println!("\nsignals: {}", netlist.signals.len());
-    println!("  total bits: {bits}");
-    println!("  constants: {constants}");
-    println!("  wider than 64 bits: {wide}");
-    println!("  widest: {widest}");
-    println!("  named nets: {}", netlist.nets.len());
-    println!("undriven bits: {}", netlist.undriven_bits);
-    println!("multi-driven bits: {}", netlist.multi_driven_bits);
-
-    println!("\nstate:");
-    println!("  flop bits: {}", analysis.flop_bits);
-    println!("  latch bits: {}", analysis.latch_bits);
-    println!(
-        "  memories: {} ({} bits)",
-        analysis.memories, analysis.memory_bits
+    let stats = outcome.stats;
+    let work = format!(
+        "{} evaluations in {} rounds",
+        stats.evaluations, stats.rounds
     );
-
-    println!("\nclock domains: {}", analysis.domains.len());
-    for domain in &analysis.domains {
-        println!(
-            "  {} {}: {} flops, {} bits",
-            if domain.rising { "posedge" } else { "negedge" },
-            netlist.signal_name(domain.clock),
-            domain.flops,
-            domain.bits
-        );
+    match (&outcome.mismatch, compare) {
+        (Some(mismatch), _) => {
+            eprint!("{mismatch}");
+            Err(format!(
+                "differs from the reference at time {}, after {} matching instants",
+                mismatch.time, outcome.instants
+            ))
+        }
+        (None, true) => {
+            println!(
+                "match: {} signals at {} instants, to time {} {}",
+                outcome.compared, outcome.instants, outcome.last_time, reference.timescale
+            );
+            if outcome.absent > 0 {
+                println!(
+                    "  {} public nets are not in the reference and were not compared",
+                    outcome.absent
+                );
+            }
+            println!("  {work}");
+            Ok(())
+        }
+        (None, false) => {
+            println!(
+                "simulated {} instants, to time {} {}; {work}",
+                outcome.instants, outcome.last_time, reference.timescale
+            );
+            Ok(())
+        }
     }
-
-    println!("\ncombinational cells: {}", analysis.comb_cells);
-    println!("combinational depth: {}", analysis.depth);
-    println!("combinational loops: {}", analysis.loops.len());
-    for cells in &analysis.loops {
-        let names: Vec<&str> = cells
-            .iter()
-            .take(4)
-            .map(|&id| netlist.cell(id).name.as_str())
-            .collect();
-        let more = if cells.len() > names.len() {
-            ", ..."
-        } else {
-            ""
-        };
-        println!("  {} cells: {}{more}", cells.len(), names.join(", "));
-    }
-
-    let largest = analysis.partitions.first().copied().unwrap_or(0);
-    let share = if analysis.comb_cells == 0 {
-        0.0
-    } else {
-        100.0 * f64::from(largest) / f64::from(analysis.comb_cells)
-    };
-    println!("\npartitions: {}", analysis.partitions.len());
-    println!("  largest: {largest} cells ({share:.1}% of combinational cells)");
-    let sizes: Vec<String> = analysis
-        .partitions
-        .iter()
-        .take(10)
-        .map(u32::to_string)
-        .collect();
-    let more = if analysis.partitions.len() > sizes.len() {
-        " ..."
-    } else {
-        ""
-    };
-    println!("  sizes: {}{more}", sizes.join(" "));
 }

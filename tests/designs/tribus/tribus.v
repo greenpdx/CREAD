@@ -1,5 +1,5 @@
 // Two tristate drivers on one bus.
-// No testbench yet; milestone M5 decides how tristate buses are elaborated.
+// Milestone M5 decides whether the Yosys tribuf pass joins scripts/elab.ys.
 module tribus (
   input  [7:0] a,
   input  [7:0] b,

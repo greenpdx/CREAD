@@ -9,9 +9,11 @@
 
 mod big;
 pub mod comb;
+pub mod engine;
 pub mod kernel;
 mod logic;
 pub mod mem;
 pub mod state;
 
+pub use engine::{Delay, Options, PowerUp, Sim, SimError};
 pub use kernel::{Kernel, KernelError, State};

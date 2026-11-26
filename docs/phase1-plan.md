@@ -30,7 +30,7 @@ These were run in the container on Nov 26, 2026 and shape the plan. Nothing here
 | Netlist oracle | `write_verilog -noexpr -norename` plus `simlib.v` under Icarus simulates the exact cells we load |
 | X poisoning | without `setundef -zero` the PicoRV32 netlist never leaves X after reset, even with all flops and memory forced to 0 |
 | Fix | with `setundef -zero` the netlist matches RTL exactly on the smoke program (store at 215 ns, trap at 265 ns), with flops powering up X |
-| Tristate | `oe ? d : 'bz` stays a `$mux` with a Z constant; no `$tribuf` is produced |
+| Tristate | without the `tribuf` pass, `oe ? d : 'bz` stays a `$mux` with a Z constant, which `setundef -zero` then zeroes; see M3 |
 | Latch | `always @* if (en) l = a` becomes `$dlatch` |
 | RISC-V compiler | `gcc-riscv64-unknown-elf` 14.2 with picolibc, installed; builds RV32 with `-march=rv32i -mabi=ilp32` |
 | Machine | 24 cores, 62 GB RAM, 183 GB free |
@@ -84,6 +84,35 @@ Running the kernels against the references found faults in the references. Each 
 - **Memory.** One step does clocked reads of the old contents, then writes, then unclocked reads of the new contents, then read port resets. A write port with no clock wins over a clocked one at the same address. The model evaluates once at power-up, so an unclocked read port shows the initial contents from the start.
 - **Arithmetic.** Any X or Z in an operand makes the whole result X, as does division by zero.
 
+## Replay results at M3
+
+`cargo xtask check` now compares CReda with the Icarus reference on every public signal at every instant, in both power-up modes. All of it matches.
+
+| Design | Testbench | Signals | Instants |
+| --- | --- | --- | --- |
+| counter | count, hold, wrap | 5 | 523 |
+| hier | two widths of one module | 20 | 9 |
+| loop_sr | set, hold, reset on a gate latch | 4 | 11 |
+| tribus | float, drive, fight | 5 | 9 |
+| picorv32 | four instruction smoke test | 170 | 68 |
+| picorv32 | `rv32i`: every RV32I instruction, 62 checked results | 170 | 2980 |
+
+The RV32I run takes 575,000 cell evaluations and a quarter of a second, including reading a 4.5 MB reference.
+
+### What M3 found
+
+- **`setundef -zero` also zeroes Z constants.** A tristate driver written as `en ? d : 'bz` reached CReda as a mux with a 0 input, so the bus never floated and the netlist no longer behaved like the RTL. The `tribuf` pass now runs before `setundef`, turning those muxes into `$tribuf` cells. This settles the tristate question the plan had left for M5.
+- **A testbench must not change an input on the edge that samples it.** The first PicoRV32 testbench released reset in the same instant as a clock edge, and the comparison failed there. Verilog leaves that order open, and a VCD does not record it. The rule is in `tests/designs/README.md`, and the testbenches drive inputs 1 ns after the edge.
+- **Icarus gives a vector its own VCD code on each side of a port.** So `tb.q` and `tb.dut.q` are separate signals in the file, and the comparison reads the ones inside the design.
+
+### How the event engine orders things
+
+Evaluation is in rounds. Every cell due in a round sees the values from the start of the round, and the outputs take effect together at its end. Logic and latch outputs take effect at once. Flop and memory outputs wait until logic has gone quiet, as Verilog's nonblocking assignments do.
+
+The effect is that on a clock edge every flop captures the data from before the edge, including flops behind clock gating. That is what Verilog does, which is why derived clocks need no special treatment and are no longer listed as a risk.
+
+Before time zero every input of every cell is X, as in Verilog, so a flop whose clock is tied to a constant 1 sees an edge at power-up.
+
 ## Scope
 
 **In.** Yosys JSON reader, hierarchical IR, elaboration to a flat netlist, 4-state values, kernels for the full word level cell set, event engine, levelized engine, hybrid of the two, zero delay and unit delay, X or zero power-up, VCD output, reference comparison, snapshot and restore, benchmark, CLI.
@@ -106,7 +135,7 @@ The whole phase rests on having a reference that is independent of our code and 
 **Pinned pass script** (`scripts/elab.ys`, parameterized by top module):
 
 ```
-hierarchy -top <top>; proc; opt; memory_collect; opt; setundef -zero
+hierarchy -top <top>; proc; opt; memory_collect; opt; tribuf; setundef -zero
 ```
 
 **Three levels of checking.**
@@ -200,11 +229,12 @@ Both engines share the netlist, the arena and the kernels, and present one trait
 | Command | Does |
 | --- | --- |
 | `creda info <json>` | cell counts by type, signal widths, clock domains, loops, partition sizes; `--cells` prints only the counts, `--top` names the top module |
-| `creda sim <json> --replay ref.vcd --vcd out.vcd` | replays inputs from a reference VCD, writes our VCD |
+| `creda sim <json> --ref ref.vcd --vcd out.vcd` | replays inputs from a reference VCD, writes our VCD |
 | `creda compare <json> --ref ref.vcd` | replays and reports the first mismatch, exit status nonzero on mismatch |
+| `creda zero-init <json>` | writes Verilog that makes a reference simulation power up to zero |
 | `creda bench picorv32 --hex fw.hex` | runs the core against a built in memory bus model, prints cycles per second |
 
-Common flags: `--engine event|level|hybrid`, `--powerup x|zero`, `--delay zero|unit`.
+Common flags: `--powerup x|zero`, `--scope tb.dut`; `sim` also takes `--delay zero|unit`. `--engine event|level|hybrid` arrives with the levelized engine at M4.
 
 ## Test corpus
 
@@ -236,7 +266,8 @@ Each milestone ends in a check that either passes or does not.
 | M0 | done Nov 26, 2026 |
 | M1 | done Nov 26, 2026 |
 | M2 | done Nov 26, 2026, extended to the full cell set |
-| M3 to M7 | not started |
+| M3 | done Nov 26, 2026 |
+| M4 to M7 | not started |
 
 **M0. Workspace and oracle.** Repository, workspace, toolchain pin, `cargo xtask ci`. `xtask ref <design>` runs Yosys and Icarus and leaves `design.json` and `ref.vcd`. Install the RISC-V compiler packages.
 *Done when* `xtask ref picorv32` reproduces the store at 215 ns and trap at 265 ns from the smoke test, from a clean checkout.
@@ -253,7 +284,7 @@ Each milestone ends in a check that either passes or does not.
 **M4. Levelized engine and hybrid.** Levelizing, clock domain handling, hybrid split, engine differential test. A fuzzer builds random netlists in our IR, writes them as `simlib` instances, and checks both engines and Icarus against each other.
 *Done when* event, levelized and hybrid agree on the whole corpus and on a fuzz run of 1,000 netlists with no mismatch.
 
-**M5. Corpus and tristate.** The cell set was completed at M2. What remains is the tristate bus decision and the rest of the corpus designs.
+**M5. Rest of the corpus.** The cell set was completed at M2 and the tristate decision made at M3. What remains is the rest of the corpus designs: arithmetic, memories with clocked reads, async reset, latches, gated and divided clocks, two clock domains, and a wide datapath.
 *Done when* the remaining corpus designs match Icarus, and the system plan lists the final supported cell set and pass script.
 
 **M6. Snapshot and determinism.** Snapshot and restore on both engines, WASM build of the benchmark run under Node.
@@ -279,9 +310,9 @@ Only what the profile justifies, tried in this order because each is cheaper tha
 | Risk | Handling |
 | --- | --- |
 | A subtle `simlib.v` semantic is misread | cell conformance is automated and runs in CI, so the spec is executed, not interpreted |
-| Derived clock races: Verilog's ordering of a flop and a clock derived from another flop is a known race | our ordering is defined (settle, sample, commit, settle); the derived clock corpus design documents where Icarus and we may legitimately differ |
+| Derived clock races | resolved at M3: flop outputs wait for logic to settle, as in Verilog, so a flop behind a gated clock captures the same data as in Icarus; unit tested, and a corpus design follows at M5 |
 | `setundef -zero` hides X a designer wrote on purpose | accepted and documented; power-up X is still modeled, which is the X that finds reset bugs |
-| Multi-driver nets confuse `opt` | the tristate bus design decides at M5 whether `tribuf` joins the script |
+| Multi-driver nets confuse `opt` | resolved at M3: `tribuf` is in the script, and the tristate bus design matches Icarus |
 | Bit level JSON makes word recovery messy | explicit `$slice` and `$concat` insertion keeps kernels simple; cost is measured at M7 |
 | Icarus is slow on long programs | long firmware is compared in windows, with full compares on the short tests |
 | WASM is much slower than native | measured at M6, before tuning, so tuning targets the build that matters |

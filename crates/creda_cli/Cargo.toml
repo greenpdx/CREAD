@@ -11,6 +11,7 @@ clap.workspace = true
 creda_core.workspace = true
 creda_hdl.workspace = true
 creda_sim.workspace = true
+creda_wave.workspace = true
 
 [lints]
 workspace = true

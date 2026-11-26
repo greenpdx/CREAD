@@ -1,24 +1,28 @@
 //! Project automation.
 //!
 //! `cargo xtask ci` is the single definition of a green tree.
-//! `cargo xtask ref <design>` builds the reference a design is checked
-//! against: the Yosys netlist CReda loads, and the Icarus Verilog run of that
+//!
+//! `cargo xtask ref <design>` builds the references a design is checked
+//! against: the Yosys netlist CReda loads, and Icarus Verilog runs of that
 //! same netlist using Yosys's own cell models.
+//!
+//! `cargo xtask check <design>` then requires CReda to load the netlist,
+//! count the same cells as Yosys, and match the reference waveforms.
 
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Output};
 
 type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
-  ci               format, lint, test, WASM build, check every design
-  ref [design]     build the reference for one design, or for all of them
-  check [design]   build the reference, then check that creda loads it
+  ci               format, lint, test, WASM build, conformance, check every design
+  ref [design]     build the references for one design, or for all of them
+  check [design]   build the references, then check creda against them
   conform [cell]   check cell kernels against the Yosys models under Icarus
 ";
 
@@ -26,8 +30,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["ci"] => ci(),
-        ["ref"] => for_each_design(reference),
-        ["ref", design] => reference(design),
+        ["ref"] => for_each_design(|name| reference(name).map(drop)),
+        ["ref", design] => reference(design).map(drop),
         ["check"] => for_each_design(check),
         ["check", design] => check(design),
         ["conform"] => conform(None),
@@ -51,6 +55,12 @@ fn root() -> PathBuf {
         .parent()
         .expect("xtask lives one level below the workspace root")
         .to_path_buf()
+}
+
+fn cargo() -> Command {
+    let mut command = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    command.current_dir(root());
+    command
 }
 
 fn ci() -> Result<()> {
@@ -97,19 +107,11 @@ fn conform(cell: Option<&str>) -> Result<()> {
         "conform",
         "--",
     ]);
-    command.args(
-        ["--include-ignored", "--exact"]
-            .iter()
-            .take(if cell.is_some() { 2 } else { 1 }),
-    );
-    command.args(cell);
+    command.arg("--include-ignored");
+    if let Some(cell) = cell {
+        command.args(["--exact", cell]);
+    }
     run(&mut command)
-}
-
-fn cargo() -> Command {
-    let mut command = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    command.current_dir(root());
-    command
 }
 
 fn for_each_design(action: fn(&str) -> Result<()>) -> Result<()> {
@@ -126,121 +128,82 @@ fn for_each_design(action: fn(&str) -> Result<()>) -> Result<()> {
     names.iter().try_for_each(|name| action(name))
 }
 
-/// Builds the reference for a design, then checks that `creda info` loads
-/// it and counts the same cells as Yosys, or fails the way the design says
-/// it must.
-fn check(name: &str) -> Result<()> {
-    reference(name)?;
-    let root = root();
-    let dir = root.join("tests/designs").join(name);
-    let out = root.join("target/ref").join(name);
-    let info = |cells_only: bool| -> Result<std::process::Output> {
-        let mut command = cargo();
-        command.args(["run", "--quiet", "--package", "creda_cli", "--", "info"]);
-        if cells_only {
-            command.arg("--cells");
-        }
-        command.arg(out.join("design.json"));
-        command
-            .output()
-            .map_err(|e| format!("cannot run {command:?}: {e}"))
-    };
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    let squeeze = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+/// One testbench of a design and the files that go with it. `tb.v` has an
+/// empty tag; `tb_boot.v` has the tag `boot`.
+struct Bench {
+    tag: String,
+    source: PathBuf,
+}
 
-    let expect_error = dir.join("expect-load-error.txt");
-    if expect_error.is_file() {
-        let output = info(false)?;
-        if output.status.success() {
-            return Err(format!(
-                "{name}: creda loaded a design that must be refused"
-            ));
+impl Bench {
+    /// `ref`, or `ref_boot` for the tag `boot`.
+    fn stem(&self, stem: &str) -> String {
+        if self.tag.is_empty() {
+            stem.to_owned()
+        } else {
+            format!("{stem}_{}", self.tag)
         }
-        let stderr = text(&output.stderr);
-        for wanted in read(&expect_error)?.lines().filter(|line| !line.is_empty()) {
-            if !stderr.contains(wanted) {
-                return Err(format!("{name}: the load error lacks `{wanted}`\n{stderr}"));
-            }
-        }
-        println!("check {name}: ok, refused as expected");
-        return Ok(());
     }
 
-    let output = info(true)?;
-    if !output.status.success() {
-        return Err(format!(
-            "{name}: creda info failed\n{}",
-            text(&output.stderr)
-        ));
+    /// The design name, with the tag if there is one.
+    fn label(&self, design: &str) -> String {
+        if self.tag.is_empty() {
+            design.to_owned()
+        } else {
+            format!("{design} {}", self.tag)
+        }
     }
-    let ours: Vec<String> = text(&output.stdout).lines().map(squeeze).collect();
-    // Yosys prints one `<type> <count>` line per cell type after the totals.
-    let mut yosys: Vec<String> = read(&out.join("stat_flat.txt"))?
-        .lines()
-        .map(squeeze)
-        .filter(|line| {
-            let mut words = line.split(' ');
-            matches!(
-                (words.next(), words.next(), words.next()),
-                (Some(_), Some(count), None) if count.parse::<u32>().is_ok()
-            )
+}
+
+fn benches(dir: &Path) -> Result<Vec<Bench>> {
+    let mut benches: Vec<Bench> = read_dir(dir)?
+        .into_iter()
+        .filter(|source| source.extension() == Some(OsStr::new("v")))
+        .filter_map(|source| {
+            let tag = match source.file_stem()?.to_str()?.strip_prefix("tb")? {
+                "" => "",
+                rest => rest.strip_prefix('_')?,
+            };
+            Some(Bench {
+                tag: tag.to_owned(),
+                source: source.clone(),
+            })
         })
         .collect();
-    yosys.sort();
-    let mut sorted = ours.clone();
-    sorted.sort();
-    if sorted != yosys {
-        return Err(format!(
-            "{name}: cell counts differ from Yosys\n--- yosys\n{}\n--- creda\n{}",
-            yosys.join("\n"),
-            sorted.join("\n")
-        ));
-    }
-
-    let expect_info = dir.join("expect-info.txt");
-    if expect_info.is_file() {
-        let output = info(false)?;
-        let report: Vec<String> = text(&output.stdout).lines().map(squeeze).collect();
-        for wanted in read(&expect_info)?
-            .lines()
-            .map(squeeze)
-            .filter(|line| !line.is_empty())
-        {
-            if !report.contains(&wanted) {
-                return Err(format!(
-                    "{name}: creda info lacks the line `{wanted}`\n{}",
-                    report.join("\n")
-                ));
-            }
-        }
-    }
-    println!("check {name}: ok, {} cell types match Yosys", ours.len());
-    Ok(())
+    benches.sort_by(|a, b| a.tag.cmp(&b.tag));
+    Ok(benches)
 }
 
-fn read(path: &Path) -> Result<String> {
-    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Builds `target/ref/<name>/`:
+/// Builds `target/ref/<name>/` and returns the design's testbenches.
 ///
-/// - `design.json`  the netlist CReda loads
-/// - `netlist.v`    the same netlist as instances of Yosys cells
-/// - `stat.txt`     Yosys cell statistics per module
-/// - `stat_flat.txt`  the same for the flattened design
-/// - `ref.vcd`, `ref.log`  Icarus run of `netlist.v` with `simlib.v`
-/// - `rtl.vcd`, `rtl.log`  Icarus run of the original sources
+/// - `design.json`     the netlist CReda loads
+/// - `netlist.v`       the same netlist as instances of Yosys cells
+/// - `stat.txt`        Yosys cell statistics per module
+/// - `stat_flat.txt`   the same for the flattened design
+/// - `zero_init.v`     Verilog that zeroes unknown state, from `creda`
 ///
-/// A design with no `tb.v` is elaborated but not simulated. Otherwise this
-/// fails if the netlist run and the RTL run print different output, or if
-/// either differs from the design's `expect.log`.
-fn reference(name: &str) -> Result<()> {
+/// and for each testbench, with its tag in the names:
+///
+/// - `ref.vcd`, `ref.log`    Icarus run of `netlist.v` with `simlib.v`
+/// - `ref_zero.vcd`          the same, powering up to zero
+/// - `rtl.vcd`, `rtl.log`    Icarus run of the original sources
+///
+/// A testbench `tb_<tag>.v` with a program `fw/<tag>.S` gets that program
+/// built and passed as `+hex=<file>`.
+///
+/// Fails if a netlist run and its RTL run print different output, or if
+/// either differs from the testbench's `expect.log`.
+fn reference(name: &str) -> Result<Vec<Bench>> {
     let root = root();
     let dir = root.join("tests/designs").join(name);
-    let tb = dir.join("tb.v");
+    if !dir.is_dir() {
+        return Err(format!("{} not found", dir.display()));
+    }
+    let benches = benches(&dir)?;
     let mut sources: Vec<PathBuf> = read_dir(&dir)?
         .into_iter()
-        .filter(|path| path.extension() == Some(OsStr::new("v")) && *path != tb)
+        .filter(|path| path.extension() == Some(OsStr::new("v")))
+        .filter(|path| benches.iter().all(|bench| bench.source != *path))
         .collect();
     sources.sort();
     if sources.is_empty() {
@@ -266,57 +229,264 @@ fn reference(name: &str) -> Result<()> {
         out = out.display(),
     );
     run(Command::new("yosys").args(["-q", "-p", &script]))?;
-
-    if !tb.is_file() {
-        println!("ref {name}: ok, no testbench, {}", out.display());
-        return Ok(());
+    if benches.is_empty() {
+        println!("ref {name}: ok, no testbench");
+        return Ok(benches);
     }
 
-    println!("ref {name}: simulate netlist");
     let netlist = out.join("netlist.v");
     let simlib = simlib()?;
-    let netlist_log = icarus(&out, "ref", &[&tb, &netlist, &simlib])?;
-
-    println!("ref {name}: simulate rtl");
-    let mut rtl_inputs: Vec<&Path> = vec![&tb];
-    rtl_inputs.extend(sources.iter().map(PathBuf::as_path));
-    let rtl_log = icarus(&out, "rtl", &rtl_inputs)?;
-
-    if netlist_log != rtl_log {
+    let zero_init = out.join("zero_init.v");
+    let zeroed = creda(&["zero-init".as_ref(), out.join("design.json").as_os_str()])?;
+    if !zeroed.status.success() {
         return Err(format!(
-            "{name}: the netlist and the RTL behave differently\n\
-             --- netlist\n{netlist_log}--- rtl\n{rtl_log}"
+            "{name}: creda zero-init failed\n{}",
+            String::from_utf8_lossy(&zeroed.stderr)
         ));
     }
-    let expect = dir.join("expect.log");
-    if expect.is_file() {
-        let expected =
-            fs::read_to_string(&expect).map_err(|e| format!("{}: {e}", expect.display()))?;
-        if netlist_log.trim_end() != expected.trim_end() {
+    fs::write(&zero_init, &zeroed.stdout).map_err(|e| format!("{}: {e}", zero_init.display()))?;
+
+    for bench in &benches {
+        let label = bench.label(name);
+        let mut plusargs = Vec::new();
+        let program = dir.join("fw").join(format!("{}.S", bench.tag));
+        if program.is_file() {
+            println!("ref {label}: build program");
+            let hex = firmware(&program, &out)?;
+            plusargs.push(format!("+hex={}", hex.display()));
+        }
+
+        println!("ref {label}: simulate netlist");
+        let cells = [bench.source.as_path(), &netlist, &simlib];
+        let netlist_log = icarus(&out, &bench.stem("ref"), &cells, &[], &plusargs)?;
+        let zeroed = [bench.source.as_path(), &netlist, &simlib, &zero_init];
+        icarus(
+            &out,
+            &bench.stem("ref_zero"),
+            &zeroed,
+            &["zero_init"],
+            &plusargs,
+        )?;
+
+        println!("ref {label}: simulate rtl");
+        let mut rtl: Vec<&Path> = vec![&bench.source];
+        rtl.extend(sources.iter().map(PathBuf::as_path));
+        let rtl_log = icarus(&out, &bench.stem("rtl"), &rtl, &[], &plusargs)?;
+
+        if netlist_log != rtl_log {
             return Err(format!(
-                "{name}: output differs from expect.log\n\
-                 --- expected\n{expected}--- got\n{netlist_log}"
+                "{label}: the netlist and the RTL behave differently\n\
+                 --- netlist\n{netlist_log}--- rtl\n{rtl_log}"
             ));
+        }
+        let expect = dir.join(format!("{}.log", bench.stem("expect")));
+        if expect.is_file() {
+            let expected = read(&expect)?;
+            if netlist_log.trim_end() != expected.trim_end() {
+                return Err(format!(
+                    "{label}: output differs from {}\n--- expected\n{expected}--- got\n{netlist_log}",
+                    expect.display()
+                ));
+            }
         }
     }
     println!("ref {name}: ok, {}", out.display());
+    Ok(benches)
+}
+
+/// Assembles a bare metal RV32I program and writes it as one 32 bit word
+/// per line, the form `$readmemh` takes. Returns the path of that file.
+fn firmware(program: &Path, out: &Path) -> Result<PathBuf> {
+    let stem = program
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .unwrap_or("program");
+    let linker_script = program.with_file_name("link.ld");
+    let file = |extension: &str| out.join(format!("{stem}.{extension}"));
+    let (elf, binary, hex) = (file("elf"), file("bin"), file("hex"));
+    run(Command::new("riscv64-unknown-elf-gcc")
+        .args(["-march=rv32i", "-mabi=ilp32", "-nostdlib", "-nostartfiles"])
+        .arg("-Wl,--no-warn-rwx-segments")
+        .arg(format!("-Wl,-T,{}", linker_script.display()))
+        .arg("-o")
+        .arg(&elf)
+        .arg(program))?;
+    run(Command::new("riscv64-unknown-elf-objcopy")
+        .args(["-O", "binary"])
+        .arg(&elf)
+        .arg(&binary))?;
+    let bytes = fs::read(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
+    let words: String = bytes
+        .chunks(4)
+        .map(|chunk| {
+            let mut word = [0u8; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            format!("{:08x}\n", u32::from_le_bytes(word))
+        })
+        .collect();
+    fs::write(&hex, words).map_err(|e| format!("{}: {e}", hex.display()))?;
+    Ok(hex)
+}
+
+/// Checks creda against a design: it must load the netlist and count the
+/// same cells as Yosys, and match every reference waveform in both
+/// power-up modes. A design with `expect-load-error.txt` must instead be
+/// refused with that error.
+fn check(name: &str) -> Result<()> {
+    let root = root();
+    let dir = root.join("tests/designs").join(name);
+    let out = root.join("target/ref").join(name);
+    let design = out.join("design.json");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let squeeze = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    let expect_error = dir.join("expect-load-error.txt");
+    if expect_error.is_file() {
+        // No references: they need a netlist creda can load.
+        let refused = reference(name).err().unwrap_or_default();
+        let output = creda(&["info".as_ref(), design.as_os_str()])?;
+        if output.status.success() {
+            return Err(format!(
+                "{name}: creda loaded a design that must be refused"
+            ));
+        }
+        let stderr = text(&output.stderr);
+        for wanted in read(&expect_error)?.lines().filter(|line| !line.is_empty()) {
+            if !stderr.contains(wanted) {
+                return Err(format!(
+                    "{name}: the load error lacks `{wanted}`\n{stderr}\n{refused}"
+                ));
+            }
+        }
+        println!("check {name}: ok, refused as expected");
+        return Ok(());
+    }
+    let benches = reference(name)?;
+
+    let output = creda(&["info".as_ref(), "--cells".as_ref(), design.as_os_str()])?;
+    if !output.status.success() {
+        return Err(format!(
+            "{name}: creda info failed\n{}",
+            text(&output.stderr)
+        ));
+    }
+    let mut ours: Vec<String> = text(&output.stdout).lines().map(squeeze).collect();
+    ours.sort();
+    // Yosys prints one `<type> <count>` line per cell type after the totals.
+    let mut yosys: Vec<String> = read(&out.join("stat_flat.txt"))?
+        .lines()
+        .map(squeeze)
+        .filter(|line| {
+            let mut words = line.split(' ');
+            matches!(
+                (words.next(), words.next(), words.next()),
+                (Some(_), Some(count), None) if count.parse::<u32>().is_ok()
+            )
+        })
+        .collect();
+    yosys.sort();
+    if ours != yosys {
+        return Err(format!(
+            "{name}: cell counts differ from Yosys\n--- yosys\n{}\n--- creda\n{}",
+            yosys.join("\n"),
+            ours.join("\n")
+        ));
+    }
+
+    let expect_info = dir.join("expect-info.txt");
+    if expect_info.is_file() {
+        let output = creda(&["info".as_ref(), design.as_os_str()])?;
+        let report: Vec<String> = text(&output.stdout).lines().map(squeeze).collect();
+        for wanted in read(&expect_info)?
+            .lines()
+            .map(squeeze)
+            .filter(|line| !line.is_empty())
+        {
+            if !report.contains(&wanted) {
+                return Err(format!(
+                    "{name}: creda info lacks the line `{wanted}`\n{}",
+                    report.join("\n")
+                ));
+            }
+        }
+    }
+    println!("check {name}: {} cell types match Yosys", ours.len());
+
+    for bench in &benches {
+        let label = bench.label(name);
+        for (power_up, stem) in [("x", "ref"), ("zero", "ref_zero")] {
+            let vcd = out.join(format!("{}.vcd", bench.stem(stem)));
+            let args: [&OsStr; 6] = [
+                "compare".as_ref(),
+                design.as_os_str(),
+                "--ref".as_ref(),
+                vcd.as_os_str(),
+                "--powerup".as_ref(),
+                power_up.as_ref(),
+            ];
+            let output = creda(&args)?;
+            if !output.status.success() {
+                return Err(format!(
+                    "{label}: power-up {power_up}: creda differs from the reference\n{}",
+                    text(&output.stderr)
+                ));
+            }
+            let summary = text(&output.stdout);
+            println!(
+                "check {label}: power-up {power_up}: {}",
+                summary.lines().next().unwrap_or_default()
+            );
+        }
+    }
+    println!("check {name}: ok");
     Ok(())
 }
 
+/// Runs the `creda` binary, building it first if need be.
+fn creda(args: &[&OsStr]) -> Result<Output> {
+    let mut command = cargo();
+    command
+        .args([
+            "run",
+            "--quiet",
+            "--release",
+            "--package",
+            "creda_cli",
+            "--",
+        ])
+        .args(args);
+    command
+        .output()
+        .map_err(|e| format!("cannot run {command:?}: {e}"))
+}
+
 /// Compiles and runs one Icarus simulation, leaving `<stem>.vcd` and
-/// `<stem>.log` in `out`. Returns the testbench's own output lines.
-fn icarus(out: &Path, stem: &str, inputs: &[&Path]) -> Result<String> {
+/// `<stem>.log` in `out`. `tops` are top level modules besides `tb`.
+/// Returns the testbench's own output lines.
+fn icarus(
+    out: &Path,
+    stem: &str,
+    inputs: &[&Path],
+    tops: &[&str],
+    plusargs: &[String],
+) -> Result<String> {
     let vvp = out.join(format!("{stem}.vvp"));
-    run(Command::new("iverilog")
-        .args(["-g2012", "-s", "tb", "-o"])
-        .arg(&vvp)
-        .args(inputs))?;
+    let mut compile = Command::new("iverilog");
+    compile.args(["-g2012", "-s", "tb"]);
+    for top in tops {
+        compile.args(["-s", top]);
+    }
+    run(compile.arg("-o").arg(&vvp).args(inputs))?;
 
     let mut command = Command::new("vvp");
-    command.arg("-n").arg(&vvp).arg(format!(
-        "+vcd={}",
-        out.join(format!("{stem}.vcd")).display()
-    ));
+    command
+        .arg("-n")
+        .arg(&vvp)
+        .arg(format!(
+            "+vcd={}",
+            out.join(format!("{stem}.vcd")).display()
+        ))
+        .args(plusargs);
     let output = command
         .output()
         .map_err(|e| format!("cannot run {command:?}: {e}"))?;
@@ -328,9 +498,12 @@ fn icarus(out: &Path, stem: &str, inputs: &[&Path]) -> Result<String> {
         ));
     }
     // Keep only what the testbench printed, not simulator chatter.
+    let chatter = |line: &str| {
+        line.starts_with("VCD ") || line.starts_with("WARNING:") || line.contains("$finish called")
+    };
     let log: String = stdout
         .lines()
-        .filter(|line| !line.starts_with("VCD ") && !line.contains("$finish called"))
+        .filter(|line| !chatter(line))
         .map(|line| format!("{line}\n"))
         .collect();
     let path = out.join(format!("{stem}.log"));
@@ -354,6 +527,10 @@ fn simlib() -> Result<PathBuf> {
     } else {
         Err(format!("{} not found; is Yosys installed?", path.display()))
     }
+}
+
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn read_dir(dir: &Path) -> Result<Vec<PathBuf>> {

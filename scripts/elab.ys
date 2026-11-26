@@ -5,6 +5,9 @@ proc
 opt
 memory_collect
 opt
+# Turn "en ? d : 'bz" into $tribuf cells. Left as a mux with a Z constant,
+# the Z would be zeroed by setundef below and the bus would never float.
+tribuf
 # Yosys keeps 'bx don't-cares as X constants, which poison real state under
 # strict 4-state cell semantics. Flop and memory power-up X is unaffected.
 setundef -zero

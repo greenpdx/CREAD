@@ -23,12 +23,21 @@ Current work is phase 1, the cell simulation core: `docs/phase1-plan.md`.
 ```
 cargo xtask ci              format, lint, test, WASM build, conformance, check every design
 cargo xtask conform [cell]  check cell kernels against the Yosys models under Icarus
-cargo xtask check <design>  build the reference, then check that creda loads it
-cargo xtask ref <design>    build the reference into target/ref/<design>
-cargo run -p creda_cli -- info target/ref/picorv32/design.json
+cargo xtask check <design>  build the references, then check creda against them
+cargo xtask ref <design>    build the references into target/ref/<design>
 ```
 
 Leaving out `<design>` runs `check` or `ref` on every design.
+
+The `creda` binary, on a netlist and reference that `cargo xtask ref` built:
+
+```
+creda info target/ref/picorv32/design.json
+creda compare target/ref/picorv32/design.json --ref target/ref/picorv32/ref_rv32i.vcd
+creda sim target/ref/picorv32/design.json --ref target/ref/picorv32/ref.vcd --vcd out.vcd
+creda sim ... --delay unit --vcd out.vcd     every cell takes one time unit
+creda compare ... --powerup zero             against a reference that powers up to zero
+```
 
 ## Requirements
 

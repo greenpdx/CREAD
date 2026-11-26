@@ -1,0 +1,192 @@
+//! The `creda` binary end to end, on an inverter.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+const INVERTER: &str = r#"{ "modules": { "inv": {
+  "ports": {
+    "a": { "direction": "input", "bits": [ 2 ] },
+    "y": { "direction": "output", "bits": [ 3 ] }
+  },
+  "cells": { "n": {
+    "hide_name": 0, "type": "$not",
+    "parameters": { "A_SIGNED": "0", "A_WIDTH": "1", "Y_WIDTH": "1" },
+    "port_directions": { "A": "input", "Y": "output" },
+    "connections": { "A": [ 2 ], "Y": [ 3 ] }
+  } },
+  "netnames": {
+    "a": { "hide_name": 0, "bits": [ 2 ] },
+    "y": { "hide_name": 0, "bits": [ 3 ] }
+  }
+} } }"#;
+
+/// A reference in which `y` is the inverse of `a`, except that the value
+/// of `y` at time 20 is given by the caller.
+fn reference(y_at_20: char) -> String {
+    format!(
+        "$timescale 1ns $end\n\
+         $scope module tb $end\n$scope module dut $end\n\
+         $var wire 1 ! a $end\n$var wire 1 \" y $end\n\
+         $upscope $end\n$upscope $end\n$enddefinitions $end\n\
+         #0\nx!\nx\"\n#10\n0!\n1\"\n#20\n1!\n{y_at_20}\"\n#30\nz!\nx\"\n"
+    )
+}
+
+/// Writes the files for one test into their own directory.
+fn files(test: &str, vcd: &str) -> (PathBuf, PathBuf) {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    fs::create_dir_all(&dir).unwrap();
+    let (netlist, reference) = (dir.join("inv.json"), dir.join("ref.vcd"));
+    fs::write(&netlist, INVERTER).unwrap();
+    fs::write(&reference, vcd).unwrap();
+    (netlist, reference)
+}
+
+fn creda(args: &[&str]) -> (bool, String, String) {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = Command::new(env!("CARGO_BIN_EXE_creda"))
+        .args(args)
+        .output()
+        .unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (status.success(), text(stdout), text(stderr))
+}
+
+#[test]
+fn info_describes_the_design() {
+    let (netlist, _) = files("info", &reference('0'));
+    let (ok, stdout, _) = creda(&["info", netlist.to_str().unwrap()]);
+    assert!(ok);
+    assert!(stdout.contains("module: inv"), "{stdout}");
+    assert!(
+        stdout.contains("kernels: all 1 cells can be simulated"),
+        "{stdout}"
+    );
+
+    let (ok, stdout, _) = creda(&["info", "--cells", netlist.to_str().unwrap()]);
+    assert!(ok);
+    assert_eq!(stdout, "$not 1\n");
+}
+
+#[test]
+fn compare_accepts_a_matching_reference() {
+    let (netlist, reference) = files("match", &reference('0'));
+    let (ok, stdout, stderr) = creda(&[
+        "compare",
+        netlist.to_str().unwrap(),
+        "--ref",
+        reference.to_str().unwrap(),
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.starts_with("match: 2 signals at 4 instants, to time 30 1ns"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn compare_reports_the_first_difference() {
+    let (netlist, reference) = files("differ", &reference('1'));
+    let (ok, _, stderr) = creda(&[
+        "compare",
+        netlist.to_str().unwrap(),
+        "--ref",
+        reference.to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    for wanted in [
+        "at time 20, signals that differ: 1",
+        "  y\n",
+        "reference: 1'b1",
+        "creda:     1'b0",
+        "driven by: $not cell `n`",
+        "after 2 matching instants",
+    ] {
+        assert!(stderr.contains(wanted), "missing `{wanted}` in:\n{stderr}");
+    }
+}
+
+#[test]
+fn compare_explains_a_wrong_scope() {
+    let (netlist, reference) = files("scope", &reference('0'));
+    let args = [
+        "compare",
+        netlist.to_str().unwrap(),
+        "--ref",
+        reference.to_str().unwrap(),
+    ];
+    let (ok, _, stderr) = creda(&[&args[..], &["--scope", "tb.other"]].concat());
+    assert!(!ok);
+    assert!(
+        stderr.contains("no signal `tb.other.a` for input `a`; is --scope right?"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn sim_writes_waveforms_that_compare_accepts() {
+    let (netlist, reference) = files("sim", &reference('0'));
+    let waves = netlist.with_file_name("out.vcd");
+    let (ok, stdout, stderr) = creda(&[
+        "sim",
+        netlist.to_str().unwrap(),
+        "--ref",
+        reference.to_str().unwrap(),
+        "--vcd",
+        waves.to_str().unwrap(),
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.starts_with("simulated 4 instants"), "{stdout}");
+    let written = fs::read_to_string(&waves).unwrap();
+    assert!(written.contains("$scope module inv $end"), "{written}");
+
+    // What creda wrote is itself a reference creda agrees with.
+    let args = [
+        "compare",
+        netlist.to_str().unwrap(),
+        "--ref",
+        waves.to_str().unwrap(),
+        "--scope",
+        "inv",
+    ];
+    let (ok, _, stderr) = creda(&args);
+    assert!(ok, "{stderr}");
+}
+
+#[test]
+fn unit_delay_moves_the_output_one_unit_later() {
+    let (netlist, reference) = files("unit", &reference('0'));
+    let waves = netlist.with_file_name("unit.vcd");
+    let (ok, _, stderr) = creda(&[
+        "sim",
+        netlist.to_str().unwrap(),
+        "--ref",
+        reference.to_str().unwrap(),
+        "--delay",
+        "unit",
+        "--vcd",
+        waves.to_str().unwrap(),
+    ]);
+    assert!(ok, "{stderr}");
+    let written = fs::read_to_string(&waves).unwrap();
+    // The input changes at 10 and 20; the output follows at 11 and 21.
+    for time in ["#10\n", "#11\n", "#20\n", "#21\n"] {
+        assert!(written.contains(time), "missing {time:?} in:\n{written}");
+    }
+}
+
+#[test]
+fn zero_init_lists_no_state_for_pure_logic() {
+    let (netlist, _) = files("zero", &reference('0'));
+    let (ok, stdout, _) = creda(&["zero-init", netlist.to_str().unwrap()]);
+    assert!(ok);
+    assert!(
+        stdout.contains("module zero_init;") && stdout.contains("endmodule"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(".Q"), "{stdout}");
+}

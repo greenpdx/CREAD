@@ -43,6 +43,27 @@ pub enum State {
     Memory(MemState),
 }
 
+impl State {
+    /// Replaces every X with 0, for simulations that power up to zero.
+    pub fn zero_unknowns(&mut self) {
+        let zero = |value: &mut Value| {
+            for bit in 0..value.width() {
+                if value.bit(bit) == Bit::X {
+                    value.set_bit(bit, Bit::Zero);
+                }
+            }
+        };
+        match self {
+            State::None => {}
+            State::Q(q) => zero(q),
+            State::Memory(memory) => {
+                memory.words.iter_mut().for_each(zero);
+                zero(&mut memory.rd_data);
+            }
+        }
+    }
+}
+
 /// The behavior of one cell. Every cell has exactly one output.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Kernel {

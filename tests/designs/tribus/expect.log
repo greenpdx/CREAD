@@ -1,0 +1,9 @@
+a=xx b=xx oe_a=x oe_b=x bus=xxxxxxxx
+a=5a b=3c oe_a=0 oe_b=0 bus=zzzzzzzz
+a=5a b=3c oe_a=1 oe_b=0 bus=01011010
+a=5a b=3c oe_a=0 oe_b=1 bus=00111100
+a=5a b=3c oe_a=1 oe_b=1 bus=0xx11xx0
+a=5a b=5a oe_a=1 oe_b=1 bus=01011010
+a=5a b=5a oe_a=1 oe_b=x bus=xxxxxxxx
+a=5a b=5a oe_a=0 oe_b=x bus=xxxxxxxx
+a=XX b=5a oe_a=1 oe_b=0 bus=z01x10zx

@@ -38,9 +38,9 @@ The result is that we never write a Verilog simulator.
 
 The supported cell list is whatever the pinned pass script can emit, so the script and the list are fixed together and checked in.
 
-- **Pass script.** `hierarchy -top <top>; proc; opt; memory_collect; opt; setundef -zero`. Any change to it is a change to the simulator's contract.
+- **Pass script.** `hierarchy -top <top>; proc; opt; memory_collect; opt; tribuf; setundef -zero`. Any change to it is a change to the simulator's contract.
 - **Why `setundef -zero`.** Yosys treats `'bx` in the source as a don't-care and keeps it as an X constant in the netlist. Under strict 4-state cell semantics those constants poison real state: PicoRV32 never leaves X after reset without this pass, and matches RTL cycle for cycle with it (checked in the dev container against Icarus). Flop and memory power-up X is unaffected.
-- **Tristate.** With this script `oe ? d : 'bz` stays a `$mux` with a Z constant, and no `$tribuf` appears. The 4-state sim handles that directly. Whether to add the `tribuf` pass for multi-driver buses is decided in phase 1 with a bus test design.
+- **Tristate.** The `tribuf` pass turns `oe ? d : 'bz` into a `$tribuf` cell. It has to run before `setundef -zero`, which would otherwise zero the Z constant and leave a bus that never floats. Several drivers on one net are kept, and CReda resolves them with wire rules.
 - **Flop variants.** `opt` merges enables and resets into the flop, so the sim must model the whole family (`$dff`, `$dffe`, `$adff`, `$adffe`, `$sdff`, `$sdffe`, `$dffsr`, `$dlatch` and relatives), not only `$dff` and `$adff`. This pushes the count above 40.
 - **Memories.** Without `memory_collect` Yosys leaves `$memrd_v2`, `$memwr_v2` and `$meminit_v2`. With it there is one `$mem_v2` per memory, which is the form the sim models.
 - **Unknown cells.** A cell outside the list is an elaboration error naming the cell and the block, never a silent skip.

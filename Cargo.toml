@@ -12,6 +12,7 @@ publish = false
 creda_core = { path = "crates/creda_core" }
 creda_hdl = { path = "crates/creda_hdl" }
 creda_sim = { path = "crates/creda_sim" }
+creda_wave = { path = "crates/creda_wave" }
 clap = { version = "4", features = ["derive"] }
 indexmap = { version = "2", features = ["serde"] }
 proptest = "1"
