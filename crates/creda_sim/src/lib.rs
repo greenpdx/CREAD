@@ -2,3 +2,16 @@
 //!
 //! This crate does no file, clock or thread access, so it builds for
 //! `wasm32-unknown-unknown` unchanged.
+//!
+//! The kernels here are the reference implementation of every cell. They
+//! favor being obviously the same as the Yosys models over speed; fast
+//! paths are added beside them and checked against them.
+
+mod big;
+pub mod comb;
+pub mod kernel;
+mod logic;
+pub mod mem;
+pub mod state;
+
+pub use kernel::{Kernel, KernelError, State};

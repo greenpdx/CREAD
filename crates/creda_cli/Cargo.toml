@@ -10,6 +10,7 @@ publish.workspace = true
 clap.workspace = true
 creda_core.workspace = true
 creda_hdl.workspace = true
+creda_sim.workspace = true
 
 [lints]
 workspace = true

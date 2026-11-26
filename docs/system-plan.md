@@ -388,7 +388,8 @@ The first extension pack doubles as the test of the extension API. It holds the 
 | 4-state reference | Icarus Verilog running the post-Yosys cell netlist with `simlib.v`; Yosys `sim` as a second opinion; Verilator for speed only |
 | Verilog blocks | synthesizable subset only |
 | Cell set | defined by one pinned Yosys pass script ending in `setundef -zero`, unknown cells are errors |
-| Cell semantics | Yosys `simlib.v` is the executable spec for every cell |
+| Cell semantics | Yosys `simlib.v` is the executable spec for every cell, checked by `cargo xtask conform`; the few deliberate departures are listed in `docs/phase1-plan.md` |
+| Simultaneous input changes | a cell sees all of them at once, so results do not depend on evaluation order |
 | RISC-V width | RV32, matching crsimriscv; XLEN stays a parameter in the extension pack and nothing in the tool assumes 32 |
 | Reference RV32I core | PicoRV32 (513 cells, 25 cell types after the pass script) |
 | Port directions | `In`, `Out`, `InOut` |

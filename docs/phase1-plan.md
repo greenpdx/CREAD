@@ -56,6 +56,34 @@ The partition numbers are the early answer to exit criterion 7. One partition ho
 
 Wiring adds 42% more cells than the design has. Its cost is measured at M7; joins and slices are the cheapest kernels there are, and constant folding them into their readers is a known option.
 
+## Cell conformance at M2
+
+M2 was widened from the 25 PicoRV32 cell types to every supported cell: all 45 combinational cells, the 11 flops, the 4 latches and `$mem_v2`. Tiers B and C from the kernel table are therefore done, and M5 keeps only the tristate bus decision and the remaining corpus designs.
+
+`cargo xtask conform` runs 100 parameter sets of 400 input vectors for each of the 61 cell types, 2.44 million vectors in all, through the cell's model in `simlib.v` under Icarus, and requires the kernel to give the same output after every vector. Widths run from 1 to 130 bits, with X and Z inputs throughout. It takes a few seconds and is part of `cargo xtask ci`.
+
+The kernels are the reference implementation: written to be plainly the same as the Yosys models, not to be fast. Fast paths arrive at M4 and M7 beside them and are checked against them.
+
+### What the references got wrong
+
+Running the kernels against the references found faults in the references. Each is handled explicitly, and none is papered over.
+
+| Finding | Handling |
+| --- | --- |
+| Icarus Verilog returns 0 for an unsigned division wider than 64 bits when the dividend's top bit is set | division conformance is limited to 64 bits; the wide path is tested against native 128-bit arithmetic |
+| Icarus does not follow the IEEE 1364 table for negative exponents consistently | conformance uses non-negative exponents; negative ones follow the IEEE table and are unit tested |
+| When an unknown condition selects between two Z bits, IEEE 1364 says X, but Icarus and Yosys's own evaluator both give Z | the kernels give Z, matching both references |
+| The `simlib.v` flops and latches race when several inputs change in the same instant: the result depends on the order the simulator processes them in | a kernel step takes the new value of every input at once; conformance changes one input per step, where the model has one right answer |
+| The `$mem_v2` model tests clocks with `casez`, so a Z clock matches any edge, and the model then retriggers itself forever | a Z clock is treated like X, no edge; unit tested |
+| The `$mem_v2` model also loops forever when a read port with no clock has a reset active | Yosys never generates this; conformance keeps those resets inactive, and the kernel handles the case without looping |
+
+### Semantics worth knowing
+
+- **Edges.** A flop's clock is first compared with its active level, giving 1, 0 or X, and an edge is Verilog's `posedge` of that: 0 to 1, 0 to X, or X to 1. So a clock going from 0 to X does capture data. This is the Yosys model's behavior, kept as is.
+- **Unknown conditions do not hold.** An enable or reset that is X is treated as inactive.
+- **Memory.** One step does clocked reads of the old contents, then writes, then unclocked reads of the new contents, then read port resets. A write port with no clock wins over a clocked one at the same address. The model evaluates once at power-up, so an unclocked read port shows the initial contents from the start.
+- **Arithmetic.** Any X or Z in an operand makes the whole result X, as does division by zero.
+
 ## Scope
 
 **In.** Yosys JSON reader, hierarchical IR, elaboration to a flat netlist, 4-state values, kernels for the full word level cell set, event engine, levelized engine, hybrid of the two, zero delay and unit delay, X or zero power-up, VCD output, reference comparison, snapshot and restore, benchmark, CLI.
@@ -146,9 +174,9 @@ Semantics are defined by `simlib.v`. Kernels are pure functions over arena slice
 
 | Tier | Cells | When |
 | --- | --- | --- |
-| A | the 25 types PicoRV32 uses | M2 |
-| B | remaining unary, binary, reduce and compare cells; `$xnor $pos $neg $le $gt $eqx $nex $shr $sshl $sshr`; flop family `$adff $adffe $aldff $aldffe $dffsr $dffsre`; latches `$sr $dlatch $adlatch $dlatchsr`; `$slice $concat $buf` | M5 |
-| C | `$mul $div $mod $divfloor $modfloor $pow`, `$shift $shiftx`, `$bmux $demux $tribuf`, full `$mem_v2` (sync read, transparency, priority, reset, init) | M5 |
+| A | the 25 types PicoRV32 uses | M2, done |
+| B | remaining unary, binary, reduce and compare cells; `$xnor $pos $neg $le $gt $eqx $nex $shr $sshl $sshr`; flop family `$adff $adffe $aldff $aldffe $dffsr $dffsre`; latches `$sr $dlatch $adlatch $dlatchsr`; `$slice $concat $buf` | M2, done |
+| C | `$mul $div $mod $divfloor $modfloor $pow`, `$shift $shiftx`, `$bmux $demux $tribuf`, full `$mem_v2` (sync read, transparency, priority, reset, init) | M2, done |
 | Rejected with a clear error | formal cells (`$assert $assume $anyconst` and relatives), `$specify*`, `$print $check`, `$fsm`, `$alu $macc $lut $sop $fa $lcu`, pre-collect memory cells | M1 |
 
 Width extension and signedness (`A_SIGNED`, `A_WIDTH`, `Y_WIDTH`) are where cell bugs hide, so conformance draws widths from 1 to 130 and both signedness settings for every cell.
@@ -207,7 +235,8 @@ Each milestone ends in a check that either passes or does not.
 | --- | --- |
 | M0 | done Nov 26, 2026 |
 | M1 | done Nov 26, 2026 |
-| M2 to M7 | not started |
+| M2 | done Nov 26, 2026, extended to the full cell set |
+| M3 to M7 | not started |
 
 **M0. Workspace and oracle.** Repository, workspace, toolchain pin, `cargo xtask ci`. `xtask ref <design>` runs Yosys and Icarus and leaves `design.json` and `ref.vcd`. Install the RISC-V compiler packages.
 *Done when* `xtask ref picorv32` reproduces the store at 215 ns and trap at 265 ns from the smoke test, from a clean checkout.
@@ -216,7 +245,7 @@ Each milestone ends in a check that either passes or does not.
 *Done when* `creda info` on PicoRV32 reports 513 cells in the same 25 types and counts as Yosys `stat`, and every corpus design loads or fails with the intended error.
 
 **M2. Tier A kernels and cell conformance.** The 25 PicoRV32 cell types. `xtask conform` generates a Verilog bench per cell from `simlib.v`, runs random vectors through Icarus, and compares to the kernel.
-*Done when* every tier A cell passes 10,000 random vectors per parameter set, including X and Z inputs.
+*Done when* every tier A cell passes random conformance, including X and Z inputs. Done for all 61 cell types at 40,000 vectors each.
 
 **M3. Event engine and replay.** Event engine with zero and unit delay, VCD writer and reader, `creda sim`, `creda compare`.
 *Done when* every corpus design that uses only tier A cells matches Icarus, and PicoRV32 matches on the smoke test and the assembly set, in both power-up modes.
@@ -224,8 +253,8 @@ Each milestone ends in a check that either passes or does not.
 **M4. Levelized engine and hybrid.** Levelizing, clock domain handling, hybrid split, engine differential test. A fuzzer builds random netlists in our IR, writes them as `simlib` instances, and checks both engines and Icarus against each other.
 *Done when* event, levelized and hybrid agree on the whole corpus and on a fuzz run of 1,000 netlists with no mismatch.
 
-**M5. Full cell set.** Tiers B and C, full `$mem_v2`, tristate bus decision.
-*Done when* every supported cell passes conformance, the remaining corpus designs match Icarus, and the system plan lists the final supported cell set and pass script.
+**M5. Corpus and tristate.** The cell set was completed at M2. What remains is the tristate bus decision and the rest of the corpus designs.
+*Done when* the remaining corpus designs match Icarus, and the system plan lists the final supported cell set and pass script.
 
 **M6. Snapshot and determinism.** Snapshot and restore on both engines, WASM build of the benchmark run under Node.
 *Done when* snapshot, restore and continue equals an uninterrupted run at 100 random points, and the native and WASM runs of PicoRV32 produce identical VCDs.

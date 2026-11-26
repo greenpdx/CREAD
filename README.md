@@ -21,7 +21,8 @@ Current work is phase 1, the cell simulation core: `docs/phase1-plan.md`.
 ## Commands
 
 ```
-cargo xtask ci              format, lint, test, WASM build, check every design
+cargo xtask ci              format, lint, test, WASM build, conformance, check every design
+cargo xtask conform [cell]  check cell kernels against the Yosys models under Icarus
 cargo xtask check <design>  build the reference, then check that creda loads it
 cargo xtask ref <design>    build the reference into target/ref/<design>
 cargo run -p creda_cli -- info target/ref/picorv32/design.json

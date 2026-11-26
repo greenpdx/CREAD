@@ -19,6 +19,7 @@ usage: cargo xtask <command>
   ci               format, lint, test, WASM build, check every design
   ref [design]     build the reference for one design, or for all of them
   check [design]   build the reference, then check that creda loads it
+  conform [cell]   check cell kernels against the Yosys models under Icarus
 ";
 
 fn main() -> ExitCode {
@@ -29,6 +30,8 @@ fn main() -> ExitCode {
         ["ref", design] => reference(design),
         ["check"] => for_each_design(check),
         ["check", design] => check(design),
+        ["conform"] => conform(None),
+        ["conform", cell] => conform(Some(cell)),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::from(2);
@@ -76,7 +79,31 @@ fn ci() -> Result<()> {
     for step in steps {
         run(cargo().args(step))?;
     }
+    conform(None)?;
     for_each_design(check)
+}
+
+/// Runs the cell conformance tests, which need Icarus Verilog and so are
+/// not part of a plain `cargo test`. `cell` is a name such as `add` or
+/// `mem_v2`.
+fn conform(cell: Option<&str>) -> Result<()> {
+    let mut command = cargo();
+    command.args([
+        "test",
+        "--quiet",
+        "--package",
+        "creda_sim",
+        "--test",
+        "conform",
+        "--",
+    ]);
+    command.args(
+        ["--include-ignored", "--exact"]
+            .iter()
+            .take(if cell.is_some() { 2 } else { 1 }),
+    );
+    command.args(cell);
+    run(&mut command)
 }
 
 fn cargo() -> Command {

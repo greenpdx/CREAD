@@ -110,6 +110,19 @@ impl Value {
         value
     }
 
+    /// Builds a value from its two bitplanes, least significant word first.
+    /// Bits at and above `width` are cleared.
+    pub fn from_planes(width: u32, a: Vec<u64>, b: Vec<u64>) -> Value {
+        assert!(
+            a.len() == words(width) && b.len() == words(width),
+            "a {width}-bit value needs {} words per plane",
+            words(width)
+        );
+        let mut value = Value { width, a, b };
+        value.mask_top();
+        value
+    }
+
     /// Builds a value from bits given least significant first.
     pub fn from_bits(bits: impl IntoIterator<Item = Bit>) -> Value {
         let bits: Vec<Bit> = bits.into_iter().collect();
@@ -311,6 +324,17 @@ mod tests {
             prop_assert_eq!(value.width() as usize, bits.len());
             prop_assert_eq!(value.bits().collect::<Vec<_>>(), bits);
             prop_assert!(is_canonical(&value));
+        }
+
+        #[test]
+        fn planes_round_trip(bits in bits()) {
+            let value = Value::from_bits(bits);
+            let rebuilt = Value::from_planes(
+                value.width(),
+                value.a_words().to_vec(),
+                value.b_words().to_vec(),
+            );
+            prop_assert_eq!(rebuilt, value);
         }
 
         #[test]

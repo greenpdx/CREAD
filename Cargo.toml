@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 creda_core = { path = "crates/creda_core" }
 creda_hdl = { path = "crates/creda_hdl" }
+creda_sim = { path = "crates/creda_sim" }
 clap = { version = "4", features = ["derive"] }
 indexmap = { version = "2", features = ["serde"] }
 proptest = "1"

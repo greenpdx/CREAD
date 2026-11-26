@@ -10,6 +10,7 @@ use creda_core::analyze::{Analysis, analyze};
 use creda_core::elab::elaborate;
 use creda_core::ir::Dir;
 use creda_core::netlist::{Driver, Netlist};
+use creda_sim::Kernel;
 
 #[derive(Parser)]
 #[command(name = "creda", version, about = "CReda digital design tool")]
@@ -56,6 +57,26 @@ fn info(path: &PathBuf, top: Option<&str>, cells_only: bool) -> Result<(), Strin
         creda_hdl::yosys_json::read(&text, top).map_err(|e| format!("{}: {e}", path.display()))?;
     let netlist = elaborate(&design).map_err(|e| format!("{}: {e}", path.display()))?;
 
+    // Every cell must have a kernel that accepts its parameters and widths.
+    let mut refused = 0;
+    for cell in &netlist.cells {
+        if let Err(error) = Kernel::for_cell(&netlist, cell) {
+            refused += 1;
+            let at = cell
+                .src
+                .as_ref()
+                .map(|src| format!(" ({src})"))
+                .unwrap_or_default();
+            eprintln!("creda: cell `{}`{at}: {error}", cell.name);
+        }
+    }
+    if refused > 0 {
+        return Err(format!(
+            "{refused} of {} cells cannot be simulated",
+            netlist.cells.len()
+        ));
+    }
+
     // Cells that came from the design, as opposed to wiring that
     // elaboration inserted.
     let mut design_cells: BTreeMap<&str, u32> = BTreeMap::new();
@@ -77,6 +98,11 @@ fn info(path: &PathBuf, top: Option<&str>, cells_only: bool) -> Result<(), Strin
         return Ok(());
     }
     print_report(&netlist, &analyze(&netlist), &design_cells, &wiring);
+
+    println!(
+        "\nkernels: all {} cells can be simulated",
+        netlist.cells.len()
+    );
     Ok(())
 }
 
