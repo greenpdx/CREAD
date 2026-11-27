@@ -299,6 +299,10 @@ fn web() -> Result<()> {
     run(Command::new("node")
         .arg("tests/levels.mjs")
         .current_dir(&app))?;
+    println!("web: a block made in a browser");
+    run(Command::new("node")
+        .arg("tests/block.mjs")
+        .current_dir(&app))?;
     // What is drawn is what is simulated: the browser draws two designs
     // and saves them, and each must then behave as its Verilog does.
     let drawn = root.join("target/drawn");

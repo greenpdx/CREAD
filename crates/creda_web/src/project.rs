@@ -54,6 +54,9 @@ const LEVELS: [(&str, &str); 4] = [
     ),
 ];
 
+/// The key of the field that makes a block of what is selected.
+const MAKE_BLOCK: &str = "make-block";
+
 /// The key of the field of a module's properties that is its name.
 const MODULE_NAME: &str = "module-name";
 
@@ -557,6 +560,15 @@ impl Project {
                     .into();
             }
         }
+        // With blocks selected, a block can be made of them.
+        let editor = self.editor();
+        let instances = &editor.module().instances;
+        if editor
+            .selection()
+            .any(|id| instances.iter().any(|each| each.id == id))
+        {
+            fields.push(json!({"key": MAKE_BLOCK, "label": "make a block named", "value": "", "hint": "of what is selected", "choices": [], "fixed": false}));
+        }
         if properties.id.is_empty() && properties.title.starts_with("module ") {
             let name = json!({"key": MODULE_NAME, "label": "name", "value": self.work.current(), "hint": "", "choices": [], "fixed": false});
             fields.insert(0, name);
@@ -570,6 +582,15 @@ impl Project {
         if id.is_empty() && key == MODULE_NAME {
             let from = self.work.current().to_owned();
             return match self.work.rename(&from, value) {
+                Ok(()) => true,
+                Err(why) => {
+                    self.work.say(why);
+                    false
+                }
+            };
+        }
+        if key == MAKE_BLOCK {
+            return match self.work.make_block(value) {
                 Ok(()) => true,
                 Err(why) => {
                     self.work.say(why);
@@ -1457,6 +1478,54 @@ mod tests {
         assert!(project.set("p_wide", "probe", "hex"));
         assert_eq!(json(&project.probes())[0]["of"], "p_wide");
         assert!(project.file("creda.toml").unwrap().contains("format = 2"));
+    }
+
+    #[test]
+    fn a_block_is_made_from_the_properties_of_what_is_selected() {
+        let mut project = sample();
+        let offered = |project: &Project| {
+            let properties = json(&project.properties());
+            let fields = properties["fields"].as_array().unwrap().clone();
+            fields.iter().any(|field| field["key"] == "make-block")
+        };
+        // Offered when a block is among what is selected, and only then.
+        assert!(!offered(&project));
+        project.work.edit(|editor| editor.select("w_q"));
+        assert!(!offered(&project));
+        project.work.edit(|editor| editor.select("u_inc"));
+        assert!(offered(&project));
+        project.work.edit(|editor| editor.select_also("u_one"));
+        assert_eq!(json(&project.properties())["title"], "2 selected");
+        assert!(offered(&project));
+
+        assert!(!project.set("", "make-block", "counter"));
+        assert_eq!(
+            json(&project.status())["message"],
+            "there is already a module `counter`"
+        );
+        assert!(project.set("", "make-block", "incr"));
+        let status = json(&project.status());
+        assert_eq!(
+            (
+                &status["instances"],
+                status["selection"].as_array().unwrap().len()
+            ),
+            (&json!(3), 1)
+        );
+        // One file more, and the counter's own changed.
+        assert_eq!(
+            project.changed_files(),
+            ["modules/counter.ron", "modules/incr.ron"]
+        );
+        assert!(
+            project
+                .file("modules/incr.ron")
+                .unwrap()
+                .contains("made from part of `counter`")
+        );
+        assert_eq!(json(&project.tree())[0]["of"], "incr");
+        project.undo();
+        assert!(!project.dirty());
     }
 
     #[test]

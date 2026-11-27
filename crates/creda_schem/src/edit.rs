@@ -137,6 +137,12 @@ pub enum Command {
         instance: Id,
         of: String,
     },
+    /// Makes the module this one, whole: for a change that is worked
+    /// out all at once, as making a block of part of it is. It is
+    /// undone by the module it was.
+    Become {
+        module: Box<Module>,
+    },
     /// Adds a probe at `index` in the order of the waveform's rows.
     AddProbe {
         index: usize,
@@ -629,6 +635,14 @@ impl Module {
             Command::SetModuleName { name } => {
                 let before = std::mem::replace(&mut self.name, name.clone());
                 Ok(Command::SetModuleName { name: before })
+            }
+            Command::Become { module } => {
+                let mut next = (**module).clone();
+                next.normalize();
+                let before = std::mem::replace(self, next);
+                Ok(Command::Become {
+                    module: Box::new(before),
+                })
             }
             Command::SetOf { instance, of } => {
                 let found = instance_mut(self, instance)?;

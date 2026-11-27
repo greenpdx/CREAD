@@ -1,6 +1,6 @@
 # CReda Phase 4 Plan: Hierarchy
 
-Agreed Nov 27, 2026. H0 to H4 are done.
+Agreed Nov 27, 2026. H0 to H5 are done.
 
 ## Outcome
 
@@ -316,6 +316,67 @@ Deliberate breaks: 22. 18 were caught at first.
 - A probe whose signal has gone in a file opened from outside is shown as gone but not offered for removal other than by its row.
 - When the top is changed to another module, the probes of the old top stay in its file and are not shown.
 
+## Make block at H5
+
+### What it does
+
+Select some blocks, and the properties offer "make a block named". Given a name, one step:
+
+- a new module of that name holds the selected instances;
+- an instance of it stands in the module they were in, where they were, and is what is then selected;
+- the circuit is the same.
+
+One undo takes all of it back: the new module, the module the selection was in, and the top's probes where they were moved.
+
+### What the ports are
+
+The nets say. For each port or net of the module that a selected pin is on:
+
+| The net | Becomes |
+| --- | --- |
+| Only selected instances are on it, and it is not a port of the module | a net of the new module, with the ID and name it had |
+| Something that stays is on it too, or it is a port of the module | a port of the new module, with its name and width: an output if a selected pin drives it, both ways if one of them is both ways, and an input otherwise |
+
+Inputs come first among the ports, in the order of the drawing, then outputs. Nothing is asked but the name.
+
+The new module has the parameters of the one it was made from, so every width and value means in it what it meant, and the instance gives each the value it has outside. A module with a `WIDTH` makes blocks with a `WIDTH`.
+
+### The drawing
+
+It follows as far as it plainly can, and what it cannot do it leaves for a hand, listed among the problems as anything not yet drawn is.
+
+- **Inside.** The selected instances are where they were. Wires of nets that came whole come with them, and so do wires of a crossing net that ran from one selected pin to another. The ports are put down either side of them, inputs left and outputs right, and each is joined to a pin of its net by a wire with one bend, either way round, if that touches nothing it should not.
+- **Outside.** The new instance goes where the top left of the selection was, or a little lower if something is in the way, or under everything. A wire that reached a selected pin is led to the pin that stands for it: as much of the wire as can be kept, and one bend from there. A wire that cannot be led is left out.
+- Nothing is ever drawn that shows a connection the netlist does not have. That is checked for every wire added, and a wire that would is not added.
+
+### Probes
+
+A probe of the top on a net that went inside, or on something inside one of the selected instances, is led there: the new instance becomes a step on its way. That holds whether the block was made at the top or in a module below it, through every instance of that module. The rows keep their order. The run starts again, as it does for any change to the circuit.
+
+### Checks
+
+| What | Result |
+| --- | --- |
+| A block made of a random selection, 210 times: in the counter, the small ALU, each of the three modules of `levels`, a made grid of 12 gates and made registers | 195 made and 15 refused (nothing selected, or everything in a module with no ports). Every one made: the flat netlist is the same but for the block's name as a step in the names; the new module holds exactly what was selected; nothing is wrong between any drawing and its netlist that was not before; one undo and the project is as it was, and that was the only step; redo and it is as made |
+| Of those, how many had every connection outside still drawn | 62. Before a wire was tried more than one way, 34 |
+| The adder and constant of the counter | ports `q` in and `next` out, both `WIDTH` wide; the net `one` inside; the instance given `WIDTH`; nothing left undrawn outside or inside; entered, the width is 8 |
+| Nothing selected; a wire selected; a name taken, a block's name, not a name | refused with why, and nothing changes |
+| Probes on a net that goes inside and one that stays, at the top | `one` becomes `incr.one`; `next` stays |
+| A block made inside `acc`, of its step and register, with probes of the top through both instances | `big.calc.sum` becomes `big.core.calc.sum`, likewise through `little`, and `big.next`, which went inside, `big.core.next`; undone, they are where they were |
+| In a browser (`web/tests/block.mjs`): the counter counts to five; its adder and constant are selected by press and Shift press and made a block; it counts to five; the block is gone into and left; Ctrl+Z | the same count; inside are the two and their wire, with nothing undrawn; after the undo there is one module and no file differs from what is kept |
+
+Deliberate breaks: 18. 16 were caught at first, and a test now holds each of the other two.
+
+- A wire of a crossing net that ran from one selected pin to another was left outside, on nothing. No test design had such a wire; a module written for the purpose has.
+- A probe was led wherever a step of its way had the ID of a selected instance, whichever module that step was in. An instance has the ID its own module gives it, so one way may have the same ID twice; a design written so shows the difference.
+
+### Left for later
+
+- The other way, a block dissolved into the module that holds it, as planned.
+- The new instance is put where the selection began, not turned or shaped to suit its wires. With many nets crossing, some are left to draw by hand.
+- A crossing net keeps its name as the port's name. Two nets cannot have one name, so that is always free; but it may be a poor name for a port.
+- The block gets all of the parent's parameters, used or not.
+
 ## Decisions this plan makes
 
 Each is a suggestion until the plan is agreed.
@@ -428,7 +489,7 @@ H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. 
 | H2 | done Nov 27, 2026 |
 | H3 | done Nov 27, 2026 |
 | H4 | done Nov 27, 2026 |
-| H5 | not started |
+| H5 | done Nov 27, 2026 |
 | H6 | not started |
 | H7 | not started |
 | H8 | not started |

@@ -4,6 +4,7 @@
 //! This crate reads no files and knows no browser. It takes and gives
 //! text, so everything in it is tested natively.
 
+pub mod block;
 pub mod draw;
 pub mod edit;
 pub mod editor;

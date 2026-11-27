@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::block;
 use crate::draw::Values;
 use crate::edit::Command;
 use crate::editor::{Editor, RADIXES, radix_name};
@@ -905,6 +906,86 @@ impl Workspace {
             );
         }
         self.step_with(changes, groups)
+    }
+
+    /// Makes a block of the instances selected in the module on screen:
+    /// a new module of this name holds them, with a port for each net
+    /// that something outside is on too, and an instance of it stands
+    /// where they were. The circuit is the same. Probes on what went
+    /// inside are led there. One step, taken back as one.
+    pub fn make_block(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if let Some(why) = self.bad_name(name) {
+            return Err(why);
+        }
+        let parent = self.current.clone();
+        let editor = self.editor();
+        let selection: std::collections::BTreeSet<Id> =
+            editor.selection().map(str::to_owned).collect();
+        let mut seed = self.seed;
+        let made = block::make(editor.module(), &selection, name, editor.parts(), &mut seed)?;
+        self.seed = seed;
+
+        // The probes of the top that are on what went inside, or go
+        // through it.
+        let project = self.project();
+        let mut top = match self.top == parent {
+            true => made.parent.clone(),
+            false => project.modules[&self.top].clone(),
+        };
+        let mut led_any = false;
+        for probe in &mut top.probes {
+            // The module at each step of the way, as it was.
+            let mut way = vec![self.top.as_str()];
+            let mut at = project.modules.get(&self.top);
+            for step in &probe.via {
+                let instance =
+                    at.and_then(|module| module.instances.iter().find(|each| each.id == *step));
+                at = instance.and_then(|instance| project.modules.get(&instance.of));
+                match instance {
+                    Some(instance) => way.push(instance.of.as_str()),
+                    None => break,
+                }
+            }
+            if way.len() != probe.via.len() + 1 {
+                continue;
+            }
+            let led = block::lead(probe, &way, &parent, &selection, &made);
+            led_any |= led != *probe;
+            *probe = led;
+        }
+
+        let child_seed = self.next_seed();
+        let child = Editor::open(
+            made.child.clone(),
+            Parts::library(),
+            self.size.0,
+            self.size.1,
+            child_seed,
+        )?;
+        let mut changes = vec![
+            Change::Module(name.to_owned(), Some(Box::new(child))),
+            Change::Edit(parent.clone()),
+        ];
+        let mut groups = Vec::new();
+        if self.top == parent {
+            groups.push(vec![Command::Become {
+                module: Box::new(top),
+            }]);
+        } else {
+            groups.push(vec![Command::Become {
+                module: Box::new(made.parent.clone()),
+            }]);
+            if led_any {
+                changes.push(Change::Edit(self.top.clone()));
+                groups.push(vec![Command::Become {
+                    module: Box::new(top),
+                }]);
+            }
+        }
+        self.step_with(changes, groups)?;
+        self.edit(|editor| editor.select(&made.instance));
+        Ok(())
     }
 
     // ---- steps ----

@@ -358,6 +358,13 @@ impl Editor {
         }
     }
 
+    /// Adds one thing to what is selected, by its ID, if it is there.
+    pub fn select_also(&mut self, id: &str) {
+        if self.document.module().ids().any(|each| each == id) {
+            self.selection.insert(id.to_owned());
+        }
+    }
+
     /// True while a wire is being drawn.
     pub fn wiring(&self) -> bool {
         matches!(self.state, State::Wiring { .. })

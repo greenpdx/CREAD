@@ -214,6 +214,12 @@ impl Parts {
         self
     }
 
+    /// Adds a module, or takes the place of the one of its name.
+    pub fn add(&mut self, module: &Module) {
+        self.modules
+            .insert(module.name.clone(), Part::of_module(module));
+    }
+
     /// Why a module may not be placed, if it may not.
     pub fn refused(&self, of: &str) -> Option<&str> {
         self.refused.get(of).map(String::as_str)
