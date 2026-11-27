@@ -1,0 +1,208 @@
+# CReda Phase 3: Live Simulation and Waveforms
+
+Nov 27, 2026 · detailed plan for phase 3 of `system-plan.md` · **draft, nothing here is confirmed yet**
+
+## Outcome
+
+What is drawn can be run where it is drawn. An input is flipped and the logic after it changes at once, with no clock. A clock is stepped an edge at a time, or run. Values are shown on the wires, and the signals that are probed are drawn as waveforms under the schematic, with the two views tied together.
+
+Phase 3 is done when all of these hold:
+
+1. In the browser, an input of the small ALU is changed with no clock anywhere, and its outputs on the schematic show the new values by the next frame. This is the fifth row of the ChipInventor table.
+2. The counter's clock is stepped one edge at a time from the page, and `q` goes up by one on each rising edge, on the schematic and in the waveform.
+3. The counter is driven from the page through the sequence of `tests/designs/counter/tb.v`, the history is exported as a VCD, and it matches the Icarus reference on every port at every instant.
+4. The same stimulus, saved as a file and given to `creda sim` on the command line, writes the same VCD as the browser, byte for byte.
+5. A probe added after a run shows the whole of that run, not only what comes after.
+6. Probes are saved with the design; a project saved, closed and reopened shows the same rows in the same order.
+7. Selecting a row of the waveform marks its wire on the schematic, and selecting a wire marks its row. Moving the time cursor shows on the schematic the values of that instant.
+8. While the simulator runs flat out, the page keeps a steady frame rate, and a waveform of a million clock cycles pans and zooms at a steady frame rate. Both measured and recorded.
+9. Every edit made while a simulation is open has a defined result, with a test: the drawing alone changed, or the circuit changed.
+10. `cargo xtask ci` runs a browser test of all of the above.
+
+Values inside the blocks of a hierarchy are phase 4. Switches, LEDs and clock sources as blocks on the sheet are phase 5. Checkpoints, compressed history and FST are phase 8.
+
+## What phase 3 starts from
+
+Already there, from phases 1 and 2:
+
+| Piece | State |
+| --- | --- |
+| The simulator | `creda_sim::Sim`: `poke`, `settle`, `advance`, `peek`, `snapshot` and `restore`, three engines that agree, 4-state values, power-up as X or zero. The fast engine runs PicoRV32 at 217,000 cycles a second as WebAssembly. |
+| A design that never settles | reported as an error naming the cells still changing, not a hang |
+| From drawing to simulator | `creda_schem::lower` then `creda_core::elab::elaborate`; a drawn counter and ALU match Icarus in CI |
+| VCD | `creda_wave` reads and writes it, and replays a reference against a design |
+| The page | cross-origin isolated since N0, so a worker may share memory if that is ever wanted |
+| The display list | plain data made in Rust and tested natively; the canvas backend is a loop over it |
+
+Not there: anything that keeps history, anything that maps a net of the drawing to a signal of the simulator, a worker, and any way to hold stimulus.
+
+## To confirm before P0 is called done
+
+The phase 2 plan began with checks run in `rustvue`. These are the ones phase 3 depends on; none has been run yet.
+
+| Question | Why it matters |
+| --- | --- |
+| Does Vite 8 bundle a module worker that loads the same `creda_web` package as the page? | one package instantiated twice is the simplest arrangement; two packages is the fallback |
+| How long does a message with a few kilobytes of values take from worker to page in headless Chromium? | live values go that way every frame |
+| How many bytes does a million cycles of the counter's history take as plain change lists? | decides whether a memory cap is enough for phase 3 or blocks are needed now |
+| Does lowering keep every net of the drawing as a named, public signal after elaboration, or are some merged or dropped? | the map from drawing to simulator rests on it |
+| Do timers in a worker keep running when the tab is in the background? | a run should not stall silently |
+
+## Decisions this plan makes
+
+Each is a proposal until confirmed.
+
+| Question | Decision | Why |
+| --- | --- | --- |
+| Where the simulator runs | in a Web Worker, with its own instance of the WebAssembly package | the page must never wait for it; the system plan says so |
+| How values and history reach the page | messages, with buffers handed over and not copied; no shared memory yet | the system plan's choice (b): it stays on stable Rust, and the viewer needs only a few values per pixel column |
+| Where the logic lives | a session in Rust with no browser in it, as the editor is; the worker is a thin shell round it | so stepping, history and stimulus are tested natively and with property tests |
+| What a session simulates | the project's top module, lowered and elaborated, on the fast engine with zero delay | the engine that runs designs; unit delay and the other engines stay on the command line for now |
+| Which module shows values | the top module only | which instance of a lower module is meant is a phase 4 question |
+| Stimulus | the inputs of the top module. Each is a value the person sets, or a clock with a period. Kept in a file of the project, `bench.ron` | the I/O blocks of the system plan are phase 5; inputs are already there and already drawn |
+| Time | whole units, zero delay. A clock's period is in units, 10 unless set. A change made by hand happens now, and time then moves on one unit so that the next is a separate instant | every change must be somewhere in the waveform |
+| What is recorded | every port and net of the top module, always; probes only choose what is displayed | the system plan's rule: a probe added later still shows everything |
+| How history is kept | per signal, a list of times and values, in the worker. A cap on memory; past it, the oldest history is dropped and the page says so | compression and checkpoints are phase 8, and the measurement above says whether the cap is enough |
+| What the page asks history for | a window of time and a number of pixel columns; it gets, per signal and column, the value and whether it changed within the column | the page never holds the history, only what it draws |
+| Probes | records in the module's file, in display order, each naming a port or net and how its value is written; drawn as a small mark on the net | saved with the design and travelling with it, as the system plan asks. Placing a probe as an object with its own position is left until it is wanted |
+| File format | version 2, since version 1 readers refuse fields they do not know. Version 1 files open unchanged | the version in `creda.toml` was put there for this |
+| The waveform canvas | a display list made in Rust, drawn by the same Canvas2D backend | tested without a browser, as the schematic is |
+| An edit while a simulation is open | if only the drawing changed, nothing happens to the run. If the circuit changed, the session is rebuilt, the inputs keep their values, time returns to zero and history is cleared, and the page says so | keeping state across a changed circuit is a research problem; a clear rule is not |
+| A design that is not a circuit, or does not settle | no session; the reason is in the problems list, which already shows the first | nothing new to invent |
+| Step sizes | one clock edge, one cycle, N cycles, run and pause | delta cycles, single events and run until a condition come later; they need the event engine in the session |
+
+## Design
+
+### The session
+
+A new crate, `creda_live`, with no browser in it. A session is built from a project and holds the simulator, the map from the drawing to it, the stimulus and the history.
+
+- **The map.** For each port and net of the top module, by ID, the simulator's signal. Built during lowering, which already names every net; lowering gains a table of what it named.
+- **Stimulus.** For each input: a value, or a clock with a period and a phase. Setting a value pokes it and settles. A clock is not free running: it moves only when the session is told to step or run.
+- **Stepping.** One edge moves time to the next change of any clock, applies it and settles. A cycle is two edges of the fastest clock. Run does edges until told to stop or until a count is reached, in slices short enough that the worker can answer a message between them.
+- **The log.** Every change made by hand is kept with its time. The log and the clocks together are the whole stimulus of a run; saved, they replay it exactly, natively or in the browser.
+- **Reset.** Back to time zero with power-up as X or as zero, inputs kept, history cleared.
+
+### History
+
+Per recorded signal, the times at which it changed and the values it took. Three questions are asked of it:
+
+- the value of a signal at a time, by binary search;
+- the values of every recorded signal at a time, for coloring the schematic under the cursor;
+- a window drawn into N columns: per column, the value at its start and whether anything changed inside it. A column where something changed is drawn as a filled band, which is what makes a million cycles drawable.
+
+Export writes a VCD through the writer `creda_wave` has.
+
+### The worker and its protocol
+
+The worker owns one session. The page sends it small messages and it answers; nothing blocks.
+
+| Page to worker | Worker to page |
+| --- | --- |
+| open these project files | opened, or why not |
+| set an input, make it a clock | the values of every recorded signal now, and the time |
+| step an edge, a cycle, N cycles; run; pause; reset | the same, at most once a frame while running, with cycles a second |
+| a window of history, for these signals and this many columns | the columns |
+| the values at a time | the values |
+| export | the VCD, and the stimulus log |
+
+The page holds only the latest values, the latest window and the run state. Vue holds the run state, the time and the cursor, as the system plan says.
+
+### Values on the schematic
+
+The scene takes an optional set of values and draws with them:
+
+- a one bit wire is colored by its value: green 1, dark 0, red X, blue Z, as the system plan fixes;
+- a bus keeps its color and gets its value written beside the pin that drives it, in hex unless its probe says otherwise;
+- an input port of the top module can be pressed: one bit toggles, a bus opens a field to type in;
+- an input made a clock is marked as one.
+
+With no session there are no values and the schematic draws as it does now. The golden display lists of phase 2 do not change.
+
+### The waveform view
+
+A second canvas under the schematic, with a divider to drag. One row per probe, in the file's order.
+
+- One bit signals as a line at two levels, with X and Z drawn so they cannot be mistaken for either.
+- Buses as a band with the value written where there is room, in hex, binary, decimal or signed.
+- A bus opens into its bits.
+- The wheel zooms time about the pointer; a drag moves it. A time axis along the top.
+- A cursor that follows a press, and a second marker with the time between them.
+- Rows are reordered by dragging and removed with Delete; both are edits to the module, undone like any other.
+
+Names for values, such as an ALU's operations, wait for the blocks that give them in phase 5.
+
+### Cross-probing
+
+- A press on a row selects its net: the wires of that net are drawn selected on the schematic.
+- A wire selected on the schematic marks its row, if it has one. A key or a button adds a probe for what is selected.
+- While the cursor is anywhere but the present, the schematic shows the values of the cursor's instant and says so, since it is no longer live.
+
+## Crates
+
+```
+crates/
+  creda_live/      new: the session, stimulus, the log, history and its
+                   queries. Depends on creda_schem, creda_core, creda_sim
+                   and creda_wave. No browser.
+  creda_schem/     lowering gains the table from the drawing's IDs to
+                   signal names; the scene takes values; probes in the
+                   model and the file; the waveform display list
+  creda_web/       gains the worker's entry points and the waveform
+                   bindings
+  creda_cli/       `creda sim <project> --bench <file>` replays a
+                   stimulus log
+web/               a worker, run controls, the waveform canvas
+```
+
+## Milestones
+
+Each ends in a check that either passes or does not.
+
+**P0. A worker.** The simulator loaded in a Web Worker by the page, a message there and back. The questions under "To confirm" answered and written into this document.
+*Done when* `cargo xtask ci` runs a browser test in which the worker simulates the counter of `tests/projects` for a thousand cycles and the page shows the value of `q` it reports.
+
+**P1. The session.** `creda_live` with the map, stimulus, stepping, the log and reset. `creda sim` on a project with a bench file.
+*Done when* a native test drives the counter through the sequence of its testbench and matches the Icarus reference on every port at every instant; the same for the small ALU; and a log saved and replayed gives the same values at every instant.
+
+**P2. History.** Recording, the three queries, the memory cap, VCD export.
+*Done when* a property test finds the windowed query equal to a plain scan for random histories and windows; the VCD a session exports equals the one `creda sim` writes, byte for byte; and a million cycles of the counter are recorded inside the cap, with the size written here.
+
+**P3. Live values.** The worker protocol for opening, setting inputs and reading values. Values in the scene. Inputs that can be pressed.
+*Done when* a browser test changes the inputs of the small ALU with no clock and reads the new result from the pixels and labels of the schematic by the next frame, and a native test shows the scene's colors for 0, 1, X and Z.
+
+**P4. Clocks and running.** An input made a clock. Step an edge, a cycle, N cycles. Run, pause, reset, power-up as X or zero. The rule for edits during a run.
+*Done when* a browser test steps the counter and sees `q` count; runs it while panning the schematic with no late frame, measured; pauses and finds the time the worker reports; and makes one edit of each kind and sees the run kept or restarted as the rule says.
+
+**P5. Probes and the waveform.** Probes in the model, the file at version 2, the waveform display list, rows, radix, zoom and pan in time, the cursor.
+*Done when* golden display lists match for a known history at several zooms; version 1 projects open unchanged; a probe added after a run shows all of it; and a project saved and reopened has the same rows.
+
+**P6. Cross-probing.** Row to wire, wire to row, the cursor to the schematic.
+*Done when* a browser test does each and reads the result from the pixels of the other view.
+
+**P7. End to end.** The counter driven from the page through its testbench's sequence, exported, and compared with Icarus and with the command line. Measurements: cycles a second in the worker on the counter and on a generated design of 2,000 instances with registers; frames while running; frames panning a waveform of a million cycles; memory.
+*Done when* exit criteria 3, 4 and 8 hold and the numbers are in this document.
+
+P1 and P2 need no browser and can go before or beside P0. P3 needs P0 and P1. P5 needs P2. P6 needs P3 and P5.
+
+## Risks
+
+| Risk | What limits it |
+| --- | --- |
+| Lowering or elaboration merges or drops nets, so some wires have no signal | asked before P0; if so, the table maps a wire to whatever signal carries its value, and a test checks every net of every test project has one |
+| History of a long run fills memory | the cap, and the measurement at P2; blocks and compression are already planned for phase 8 and can come forward |
+| Messages every frame are too slow | only the values of one module are sent, a few kilobytes; measured at P0. Shared memory is the fallback, and the page is already isolated for it |
+| Restarting on every circuit edit is annoying | it is at least predictable; the inputs and the probes survive, and a replay of the log to the old time can be added if wanted |
+| A run started and forgotten burns a core | a run has a limit in cycles unless the person lifts it, and stops when the tab is hidden |
+| Format version 2 | version 1 still reads; `creda fmt` rewrites a project in the new form only when asked |
+| The fast engine has no unit delay | glitches are not shown in phase 3; the event engine can be put behind the same session later |
+
+## Not in phase 3
+
+- Stepping by delta cycle or by event, and running until a condition.
+- Unit and cell delays in the page.
+- Values inside the blocks of a hierarchy, and probes on them.
+- Named sets of probes.
+- Names for values, disassembly, decoders.
+- Checkpoints, rerunning to recover what was not recorded, compressed blocks, FST.
+- Switch, LED, display and clock blocks on the sheet.
