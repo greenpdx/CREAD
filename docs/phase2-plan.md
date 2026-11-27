@@ -1,0 +1,189 @@
+# CReda Phase 2: Editor Basics
+
+Nov 27, 2026 · detailed plan for phase 2 of `system-plan.md`
+
+## Outcome
+
+A schematic editor in the browser that fixes the five ChipInventor problems the system plan names, saves designs as text files that diff and merge like source code, and hands what is drawn to the phase 1 simulator.
+
+Phase 2 is done when all of these hold:
+
+1. A counter and a small ALU are drawn in the browser from the starter library, saved, closed and reopened unchanged.
+2. `creda sim` on the saved counter matches the Icarus reference of `tests/designs/counter` on every port at every instant. What is drawn is what is simulated.
+3. Saving twice gives byte identical files, and any single edit changes only the lines for the thing edited.
+4. Every edit can be undone and redone, and a random sequence of edits undone to the start gives the starting files, byte for byte.
+5. Each row of the ChipInventor table below has a test that shows its fix.
+6. A generated schematic of 2,000 instances pans and zooms at a steady frame rate, measured and recorded.
+7. `cargo xtask ci` builds the web app and runs a headless browser test of it.
+
+Live values on the schematic, probes and waveforms are phase 3. Hierarchy beyond opening a module is phase 4. The full block library is phase 5. Auto routing is phase 6.
+
+## Confirmed in rustvue
+
+Run in the container on Nov 27, 2026.
+
+| Check | Result |
+| --- | --- |
+| The RON sample from the system plan | parses as written with `ron` 0.12 and `serde`, including a width that is either a number or an expression in quotes |
+| Round trip | load, save, load gives equal values; a second save is byte identical |
+| Comments | **lost on save**: `ron` reads them and does not keep them |
+| Layout | `ron`'s own writer puts every field on its own line, 60 lines for the 20 line sample, or collapses whole subtrees onto one line; it has no "one record per line" |
+| Errors | carry line and column and name the alternatives: `10:37-10:45: Unexpected variant named Sideways in enum Dir, expected one of In, Out, or InOut` |
+| Canvas from Rust | `web-sys` Canvas2D bindings build for `wasm32-unknown-unknown` in 12 seconds |
+| Web libraries | Vue 3.5, Vite 8.4, TypeScript 7.0, Vitest 5.1, Playwright 1.65, all current on npm with Node 24 |
+| Browser for tests | none installed; `chromium-headless-shell` 156 is a Debian package |
+
+## Decisions this plan makes
+
+These settle the open questions the system plan left for phase 2, and a few that the checks above raised. Each is a proposal until confirmed.
+
+| Question | Decision | Why |
+| --- | --- | --- |
+| Where the editor's logic lives | all of it in Rust, in a crate with no browser in it | so every behavior is tested natively, quickly, and with property tests, as phase 1 was |
+| Rendering | the editor produces a display list; a small Canvas2D backend draws it | the list is plain data, so drawing is tested without a browser, and the backend can be swapped |
+| ID scheme | short random IDs with a kind prefix, such as `u_k3f9` | two branches adding an instance each must merge without a collision |
+| Writing files | our own writer, one record per line, in a fixed order; `ron` only for reading | a rename then changes one line, which the stock writer cannot give |
+| Comments | a `note` field on modules, instances and nets; free comments in the file are not kept, and the editor says so when it opens a file that has them | the tool rewrites the file on save and `ron` drops comments |
+| Connectivity | the netlist is the truth and geometry is a view of it, as the system plan says; every wiring edit changes both in one command | so simulation never depends on how a wire happens to be drawn |
+| Project storage in the browser | the File System Access API, working on a real folder, with import and export of a zip as the fallback | a folder of text files under git is the point of the format; only Chromium browsers have that API |
+| Test browser | install `chromium-headless-shell` in `rustvue` and drive it with Playwright | one smoke test of the real page; everything else is native |
+
+## The ChipInventor problems
+
+| Problem | Fix | Shown by |
+| --- | --- | --- |
+| Components huge compared to the workspace | symbols sized by pin count on a fixed grid; a bus is one line | a symbol with N pins a side is N + 1 grid units tall, tested for every starter block |
+| Zoomed out, wire connections miss | snap radius in screen pixels; pins highlight before release; dangling ends drawn red | at 10% zoom, a release 8 pixels from a pin connects to it; 20 pixels away it does not and the end is marked dangling |
+| No way to adjust a wire or bus path | orthogonal polylines with draggable segments, bends added and removed, rubber banding | dragging a segment moves it and stretches its neighbors; the net's connections are unchanged |
+| Wires overlay other wires | not solved by routing until phase 6; in phase 2 the editor refuses to leave two nets collinear on top of each other, and marks it | drawing a wire along another net's segment is flagged, never silently accepted |
+| Simulation needs the clock running | phase 3; nothing in phase 2 stands in its way | |
+
+## Crates
+
+```
+crates/
+  creda_schem/     the schematic: model, file format, lowering to the IR,
+                   editing commands, undo, hit testing, the editor state
+                   machine, the display list. No browser, no file access.
+  creda_web/       gains the canvas backend and the editor's bindings
+  creda_cli/       gains `check` and reads project folders
+web/               the Vue 3 application
+```
+
+`creda_schem` depends on `creda_core` only. It builds for WebAssembly and natively, and its tests run natively.
+
+## Design
+
+### The model
+
+A project is a set of modules. A module has three parts, kept apart in memory as in the file:
+
+- **Interface.** Ports with name, direction and width; parameters with defaults.
+- **Netlist.** Instances, each of a library cell or another module, with parameter values and a net for each pin; nets with name and width.
+- **Geometry.** A place and rotation for each instance and port; wires as orthogonal paths on the integer grid, each belonging to a net; junctions; labels.
+
+Widths and parameter values are expressions over the module's parameters, with the grammar the system plan fixes: integers, names, `+ - * /`, parentheses and `clog2()`.
+
+### Lowering
+
+A module lowers to the bit level IR of `creda_core`, where a net of width W is W wires, and from there phase 1 takes over unchanged: elaboration, the three engines, VCD. A starter block lowers to one or a few Yosys cells with their parameters filled in. Lowering is where width mismatches and unconnected pins become errors that name the instance and pin.
+
+### Files
+
+```
+myproj/
+  creda.toml             project name, top module, format version
+  modules/counter.ron    one file per module
+```
+
+One record per line: a port, an instance, a net, a placement, a wire. Records are written in a fixed order, by ID within each list, so the same design always gives the same bytes. A format version in `creda.toml` lets later phases change the format and still read old projects.
+
+### Editing
+
+Every change to a module is a **command** that knows how to undo itself: place, move, rotate, delete, set a parameter, rename, add a wire, move a segment, add a bend. The user's gestures become commands, never direct edits. Undo and redo are a list of commands.
+
+Commands keep three things true, and a property test applies thousands of random commands and checks them after each:
+
+- every wire is orthogonal and lies on the grid;
+- every wire end touches a pin or a junction of its own net, or is recorded as dangling;
+- the geometry and the netlist agree about what is connected to what.
+
+### The editor
+
+A state machine. It takes input events in screen coordinates, pointer down, move and up, wheel, key, and the size of the view. It gives back a display list and a short description of state for the shell: the selection, the tool, what is under the pointer.
+
+Tools: select and move, place, wire, pan. The view has a pan and a zoom; the document is on an integer grid; the snap radius is in screen pixels, so it does not shrink as the view zooms out.
+
+Because it is plain Rust taking events and returning data, a test can play a gesture, press here, drag there, release, and examine the result, with no browser.
+
+### Drawing
+
+A display list of lines, rectangles, text and markers, each with a style name the shell maps to colors. The editor leaves out what is off screen. The Canvas2D backend in `creda_web` is a loop over the list.
+
+A grid index over instances and wire segments answers "what is near this point" and "what is in this rectangle" without visiting everything.
+
+### The shell
+
+Vue 3 and TypeScript, built with Vite. It owns the page around the canvas and nothing about the design: a toolbar, the library palette, a module list, a properties panel for the selection, and a list of problems. It forwards pointer and key events to the editor and repaints when the display list changes. Pinia holds the little state it has. The development server sends the COOP and COEP headers phase 3 will need, so they are in place from the start.
+
+### The starter library
+
+Enough to draw a counter and a small ALU, each block a thin layer over cells phase 1 already has. The full library is phase 5.
+
+| Block | Lowers to |
+| --- | --- |
+| input port, output port, constant | ports and constants |
+| NOT, AND, OR, XOR, any width | `$not $and $or $xor` |
+| adder, subtractor | `$add $sub` |
+| equal, less than | `$eq $lt` |
+| 2 to 1 mux | `$mux` |
+| register with optional enable and synchronous reset | `$dff $dffe $sdff $sdffe` |
+| slice, join | wiring |
+
+## Milestones
+
+Each ends in a check that either passes or does not.
+
+**N0. Web toolchain.** The Vue application in `web/`, loading `creda_web` and drawing a test pattern on a canvas. `cargo xtask web` builds it. Chromium and Playwright installed; a smoke test opens the page and finds the canvas drawn. COOP and COEP headers on the development server.
+*Done when* `cargo xtask ci` builds the application and the smoke test passes from a clean checkout.
+
+**N1. Model, files, lowering.** `creda_schem` with the model, parameter expressions, the reader and writer, `creda.toml`, IDs, and lowering to the IR. `creda check <project>`, and `creda info`, `sim` and `compare` accepting a project folder.
+*Done when* a counter written by hand as `counter.ron` matches the existing Icarus reference of `tests/designs/counter` on every port, and a property test shows that save, load, save gives identical bytes for random modules.
+
+**N2. Commands and undo.** Every editing command with its inverse, the three invariants, undo and redo.
+*Done when* the property test of random command sequences holds the invariants after every command, and undoing a whole sequence gives back the starting files byte for byte.
+
+**N3. View and drawing.** The display list, symbols sized by pin count, the grid, pan and zoom, culling, the grid index, and the Canvas2D backend.
+*Done when* golden display lists match for the starter blocks at several zooms, and the first ChipInventor row has its test.
+
+**N4. Placing and wiring.** The editor state machine: place from the palette, select, move, rotate, delete; draw an orthogonal wire with a preview; snapping by screen pixels, pins that highlight, junctions, dangling ends, and the collinear overlap check.
+*Done when* gesture tests cover each of those, and the second and fourth ChipInventor rows have their tests.
+
+**N5. Wire editing.** Drag a segment with its neighbors stretching, add and remove bends, rubber banding when an instance moves.
+*Done when* gesture tests cover each, the invariants hold under random gestures, and the third ChipInventor row has its test.
+
+**N6. The shell.** Palette, properties panel, module list, problems list, open and save through the File System Access API with the zip fallback, keyboard shortcuts.
+*Done when* the Playwright test places two blocks, wires them, saves, reloads the page, reopens, and finds the same design.
+
+**N7. End to end.** Draw the counter and a small ALU in the browser. Measure pan and zoom on a generated 2,000 instance schematic. Go through the editor against the ChipInventor table by hand.
+*Done when* exit criteria 1, 2 and 6 hold and the numbers are in this document.
+
+N1 and N0 are independent. N3 can start once N1's model exists. N2 comes before N4 and N5, which use its commands.
+
+## Risks
+
+| Risk | Handling |
+| --- | --- |
+| The editor feels wrong in ways tests do not catch | N7 is a hands on pass; expect a round of changes after it, and plan for you to try it at N4 and N6, not only at the end |
+| Keeping geometry and netlist in step is where editors go wrong | one command changes both; the property test of N2 checks agreement after every command |
+| Rubber banding has many cases | start with the simple rule, keep the wire's end on the pin and re-bend the last segment, and let phase 6's router improve it |
+| Canvas2D is too slow for large schematics | measured at N7; the display list makes a WebGL backend a contained change |
+| The File System Access API is Chromium only | the zip fallback works everywhere; the desktop build planned later has real files |
+| The file format changes in later phases | a version in `creda.toml` from the first file written |
+| A drawn design simulates differently from what it shows | exit criterion 2 compares a drawn counter with the Icarus reference of the Verilog one |
+
+## What phase 2 needs that is not there yet
+
+- `chromium-headless-shell` in `rustvue`, and Playwright from npm.
+- A decision on the proposals in "Decisions this plan makes".
+- The GitHub repository still does not exist; a web application is a good reason to create it, since reviewing changes to one is easier with a diff viewer.

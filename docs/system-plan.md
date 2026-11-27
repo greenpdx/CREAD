@@ -306,14 +306,14 @@ A nightly toolchain with `rust-src` is added only if WASM threads are chosen. Th
 
 Each phase leaves a usable tool, and auto routing comes after hierarchy because good manual editing matters more and the router is easier to tune on real schematics.
 
-1. **Cell sim core.** Yosys style cell models, 4-state logic, levelized clocked path, event queue. A Yosys JSON netlist reader, so test designs come from Verilog through native Yosys before any editor exists. Tested from the CLI against Icarus Verilog running the same cell netlist with Yosys `simlib.v`, with Verilator used only as a speed baseline because it is 2-state. The detailed plan is in `docs/phase1-plan.md`. Sets the speed target and reports partition sizes on a reference RV32I core.
-2. **Editor basics.** Compact symbols, pixel based snapping, magnetic pins, orthogonal wires, segment dragging, rubber banding, undo, text file format with one file per module.
+1. **Cell sim core, done.** Yosys style cell models, 4-state logic, levelized clocked path, event queue. A Yosys JSON netlist reader, so test designs come from Verilog through native Yosys before any editor exists. Tested from the CLI against Icarus Verilog running the same cell netlist with Yosys `simlib.v`, with Verilator used only as a speed baseline because it is 2-state. The detailed plan is in `docs/phase1-plan.md`. Sets the speed target and reports partition sizes on a reference RV32I core.
+2. **Editor basics.** Compact symbols, pixel based snapping, magnetic pins, orthogonal wires, segment dragging, rubber banding, undo, text file format with one file per module. The detailed plan is in `docs/phase2-plan.md`.
 3. **Live sim and waveform.** Clockless combinational updates, step controls, probes, cross-probing.
 4. **Hierarchy.** Blocks, make block from selection, push and pop, parameters, buses with taps.
 5. **RTL library.** Full block set including the ALU and the FSM state diagram editor, with equivalence tests between native models and lowered cells.
 6. **Auto routing.** A\* with the cost rules, L route fallback, wire locking.
 7. **Verilog.** Structural RTL export, Verilog blocks through YoWASP (reusing the phase 1 JSON reader), Verilog pane.
-8. **RISC-V scale.** ELF memory init, checkpoints, compressed history, performance work beyond the phase 1 target, crsimriscv co-simulation.
+8. **RISC-V scale.** ELF memory init, checkpoints, compressed history, performance work beyond the phase 1 target, crsimriscv co-simulation. A trial on XiangShan, a design thousands of times larger than PicoRV32, is sketched in `docs/xiangshan-notes.md`.
 
 ## Feature ideas
 
