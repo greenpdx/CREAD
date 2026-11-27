@@ -1482,16 +1482,37 @@ impl Editor {
     // ---- probes ----
 
     /// The port or net that the one thing selected is, or is a wire of.
-    fn selected_signal(&self) -> Option<Id> {
+    /// The port or net that what is selected is: one wire or port, or
+    /// several wires of one net, with its port if it is a port's.
+    pub fn selected_signal(&self) -> Option<Id> {
         let module = self.document.module();
-        let mut selected = self.selection.iter();
-        let (Some(id), None) = (selected.next(), selected.next()) else {
-            return None;
+        let signal_of = |id: &Id| {
+            let wire = module.geometry.wires.iter().find(|wire| wire.id == *id);
+            let port = module.ports.iter().find(|port| port.id == *id);
+            wire.map(|wire| wire.net.clone())
+                .or(port.map(|port| port.id.clone()))
         };
-        let wire = module.geometry.wires.iter().find(|wire| wire.id == *id);
-        let port = module.ports.iter().find(|port| port.id == *id);
-        wire.map(|wire| wire.net.clone())
-            .or(port.map(|port| port.id.clone()))
+        let mut signals = self.selection.iter().map(signal_of);
+        let first = signals.next()??;
+        signals
+            .all(|signal| signal.as_ref() == Some(&first))
+            .then_some(first)
+    }
+
+    /// Selects a port or net: every wire of it, and the port if it is
+    /// one. This is how a row of the waveform shows on the sheet.
+    pub fn select_signal(&mut self, signal: &str) {
+        let module = self.document.module();
+        let wires = module.geometry.wires.iter();
+        let mut selection: BTreeSet<Id> = wires
+            .filter(|wire| wire.net == signal)
+            .map(|wire| wire.id.clone())
+            .collect();
+        if module.ports.iter().any(|port| port.id == signal) {
+            selection.insert(signal.to_owned());
+        }
+        self.set_tool(Tool::Select);
+        self.selection = selection;
     }
 
     /// Puts a probe on the port or net selected, or takes it off.
@@ -1588,6 +1609,10 @@ impl Editor {
 
         let mut selected = self.selection.iter();
         let (Some(id), None) = (selected.next(), selected.next()) else {
+            // Several wires of one net are that net.
+            if let Some(id) = self.selected_signal() {
+                return signal(&id);
+            }
             if !self.selection.is_empty() {
                 return Properties {
                     title: format!("{} selected", self.selection.len()),

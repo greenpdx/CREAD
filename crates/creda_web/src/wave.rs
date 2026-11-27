@@ -82,6 +82,7 @@ impl Wave {
             "from": from,
             "scale": scale,
             "cursor": self.view.cursor(),
+            "end": self.view.end(),
             "marker": self.view.marker(),
             "selected": self.view.selected(),
             "rows": rows,
@@ -144,6 +145,11 @@ impl Wave {
     /// Shows the whole run, and keeps up with it.
     pub fn fit(&mut self) {
         self.view.fit();
+    }
+
+    /// Takes the cursor and the marker away: the sheet is live again.
+    pub fn clear_cursor(&mut self) {
+        self.view.set_cursor(None);
     }
 
     /// Selects the row of a probe, or none.

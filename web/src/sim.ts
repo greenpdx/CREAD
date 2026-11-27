@@ -98,6 +98,12 @@ export class Simulator {
     return (await this.ask({ kind: "set", input, value })) as SimState;
   }
 
+  /// What every port and net carried at a time: the bits of each by
+  /// its ID. A run in hand goes on.
+  async at(time: number): Promise<Record<string, string>> {
+    return JSON.parse((await this.ask({ kind: "at", time })) as string) as Record<string, string>;
+  }
+
   /// Any other request: each answers with the state after it.
   async ask_for(body: { kind: "clock"; input: string; period: number } | { kind: "edges" | "cycles"; count: number } | { kind: "reset"; zero: boolean } | { kind: "run"; rate: number } | { kind: "pause" }): Promise<SimState> {
     return (await this.ask(body)) as SimState;

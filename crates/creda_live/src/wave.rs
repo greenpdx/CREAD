@@ -270,6 +270,20 @@ impl Wave {
         self.selected = probe.map(str::to_owned);
     }
 
+    /// Puts the cursor at a time, or takes it away, and the marker
+    /// with it.
+    pub fn set_cursor(&mut self, time: Option<u64>) {
+        self.cursor = time.map(|time| time.min(self.end));
+        if time.is_none() {
+            self.marker = None;
+        }
+    }
+
+    /// The time the run had reached when the wave last heard.
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
     /// The time at the left edge of the plot, and pixels to a time unit.
     pub fn view(&self) -> (f64, f64) {
         (self.from, self.scale)
@@ -540,6 +554,15 @@ impl Wave {
             }
             let (high, low, middle) = (top + PAD, top + ROW - PAD, top + ROW / 2.0);
             let selected = self.selected.as_ref() == Some(&row.probe);
+            // The row selected has a bar down the edge, which is seen
+            // from across the page.
+            if selected && bit.is_none() {
+                items.push(Item::Line {
+                    from: (1.0, top + 2.0),
+                    to: (1.0, top + ROW - 2.0),
+                    style: Style::Selected,
+                });
+            }
             let name_style = if selected {
                 Style::Selected
             } else {

@@ -648,6 +648,26 @@ impl Project {
         }
     }
 
+    /// Selects a port or net of the top module on its sheet: every wire
+    /// of it. This is how a row of the waveform shows there.
+    pub fn select_signal(&mut self, signal: &str) {
+        if let Some(editor) = self.editors.get_mut(&self.top) {
+            editor.select_signal(signal);
+        }
+    }
+
+    /// The probe on the port or net that is selected on the top
+    /// module's sheet, if it has one.
+    pub fn selected_probe(&self) -> Option<String> {
+        let editor = self.editors.get(&self.top)?;
+        let signal = editor.selected_signal()?;
+        let probes = &editor.module().probes;
+        probes
+            .iter()
+            .find(|probe| probe.of == signal)
+            .map(|probe| probe.id.clone())
+    }
+
     /// Gives the top module what its ports and nets carry, to draw on
     /// its wires: JSON, the bits of each by its ID.
     pub fn set_values(&mut self, values: &str) -> Result<(), JsError> {
@@ -999,6 +1019,17 @@ mod tests {
                 .unwrap()
                 .ends_with("format = 2\n")
         );
+        // What is selected on the sheet has a probe, or has not; and a
+        // signal is selected whole from outside, as a row does it.
+        assert_eq!(project.selected_probe(), None);
+        project.select_signal("p_q");
+        assert_eq!(
+            json(&project.status())["selection"],
+            json!(["p_q", "w_q", "w_qall", "w_qfb"])
+        );
+        assert_eq!(project.selected_probe().as_deref(), Some(ids[0].as_str()));
+        project.select_signal("p_clk");
+        assert_eq!(project.selected_probe(), None, "clk has no probe");
         // From the waveform: moved, written another way, removed.
         assert!(project.move_probe(&ids[1], 0));
         assert!(project.set_radix(&ids[0], "binary"));

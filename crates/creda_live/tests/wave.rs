@@ -267,22 +267,45 @@ fn the_pointer_moves_the_view_and_the_rows() {
     wave.pointer_up(799.0, 80.0);
     assert_eq!(wave.cursor(), Some(2610));
 
+    // The cursor is set from outside too, and taken away with the
+    // marker.
+    wave.set_cursor(Some(9_999));
+    assert_eq!((wave.cursor(), wave.end()), (Some(2610), 2610));
+    wave.pointer_down(GUTTER + 50.0, 80.0, true);
+    wave.pointer_up(GUTTER + 50.0, 80.0);
+    assert!(wave.marker().is_some());
+    wave.set_cursor(None);
+    assert_eq!((wave.cursor(), wave.marker()), (None, None));
+
     // A press on a name selects its row.
     let row = |number: f64| AXIS + ROW * (number + 0.5);
     wave.pointer_down(40.0, row(2.0), false);
     assert_eq!(wave.pointer_up(40.0, row(2.0)), None);
     assert_eq!(wave.selected(), Some("b_q"));
-    assert_eq!(count(&wave.items(), Style::Selected), 1);
+    assert_eq!(
+        count(&wave.items(), Style::Selected),
+        2,
+        "its name, and a bar at the edge"
+    );
+    assert!(wave.items().contains(&Item::Line {
+        from: (1.0, AXIS + ROW * 2.0 + 2.0),
+        to: (1.0, AXIS + ROW * 3.0 - 2.0),
+        style: Style::Selected,
+    }));
     // A press on the mark of a bus opens it: eight more rows, each a
     // bit, named so, and a press again shuts it.
-    let rows =
-        |wave: &Wave| count(&wave.items(), Style::WaveName) + count(&wave.items(), Style::Selected);
+    let rows = |wave: &Wave| count(&wave.items(), Style::WaveName) + 1;
     assert_eq!(rows(&wave), 5);
     let before = wave.items().len();
     wave.pointer_down(6.0, row(2.0), false);
     wave.pointer_up(6.0, row(2.0));
     assert!(wave.rows()[2].open);
     let open = wave.items();
+    assert_eq!(
+        count(&open, Style::Selected),
+        2,
+        "the bar is on the row, not on each of its bits"
+    );
     assert!(
         open.len() >= before + 6,
         "a name for each bit that fits, at least"

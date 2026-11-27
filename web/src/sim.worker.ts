@@ -24,6 +24,9 @@ export type Request =
   /// What a waveform needs to draw itself, as JSON. It reads the
   /// history and ends nothing: a run in hand goes on.
   | { id: number; kind: "window"; request: string }
+  /// What every port and net carried at a time, as JSON. A run in hand
+  /// goes on.
+  | { id: number; kind: "at"; time: number }
   | { id: number; kind: "close" };
 
 export type Answer =
@@ -109,11 +112,11 @@ self.onmessage = async (event: MessageEvent<Request>) => {
   const request = event.data;
   try {
     await ready;
-    if (request.kind === "window") {
+    if (request.kind === "window" || request.kind === "at") {
       if (!live) {
         throw new Error("nothing is being simulated");
       }
-      post({ id: request.id, window: live.window(request.request) });
+      post({ id: request.id, window: request.kind === "at" ? live.values_at(request.time) : live.window(request.request) });
       return;
     }
     // Whatever else is asked, a run in hand ends first.

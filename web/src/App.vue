@@ -161,6 +161,9 @@ function paint() {
     // The rows of the waveform are the probes of the top module.
     if (wave) {
       wave.set_probes(project.probes());
+      // What is selected on the sheet is selected in the waveform, if
+      // it has a row there.
+      wave.select(project.selected_probe());
       void refreshWave();
     }
     // The circuit changed under a simulation: it starts again.
@@ -368,12 +371,54 @@ let asked = 0;
 
 function show(state: SimState | null) {
   sim.value = state;
-  if (state) {
-    project?.set_values(JSON.stringify(state.values));
-  } else {
+  if (!state) {
     project?.clear_values();
+    sheetTime.value = null;
+  }
+  void showValues();
+  repaint();
+  void refreshWave();
+}
+
+// The time whose values are on the sheet, when that is not now: the
+// waveform's cursor, where it is anywhere but the present.
+const sheetTime = ref<number | null>(null);
+let showing = 0;
+
+/// Puts values on the sheet: what the signals carry now, or, with the
+/// waveform's cursor in the past, what they carried then.
+async function showValues() {
+  const state = sim.value;
+  if (!state || !project || !simulator) {
+    return;
+  }
+  const mine = ++showing;
+  const cursor = waveStatus.value?.cursor ?? null;
+  if (cursor === null || cursor >= state.time) {
+    sheetTime.value = null;
+    project.set_values(JSON.stringify(state.values));
+  } else {
+    let then: Record<string, string>;
+    try {
+      then = await simulator.at(cursor);
+    } catch {
+      return;
+    }
+    // Something newer was asked for while this was on its way.
+    if (mine !== showing || !project) {
+      return;
+    }
+    sheetTime.value = cursor;
+    project.set_values(JSON.stringify(then));
   }
   repaint();
+}
+
+/// Back to the present: the cursor goes, and the sheet is live.
+function backToNow() {
+  wave?.clear_cursor();
+  paintWave();
+  void showValues();
   void refreshWave();
 }
 
@@ -576,7 +621,13 @@ function paintWave() {
     return;
   }
   waveItems.value = wave.draw(context, window.devicePixelRatio);
-  waveStatus.value = JSON.parse(wave.status()) as WaveStatus;
+  const before = waveStatus.value;
+  const now = JSON.parse(wave.status()) as WaveStatus;
+  waveStatus.value = now;
+  // The cursor moved: the sheet shows that instant.
+  if (now.cursor !== (before?.cursor ?? null)) {
+    void showValues();
+  }
 }
 
 /// Asks the worker for what the wave now shows, and draws the answer.
@@ -660,6 +711,16 @@ function waveMove(event: PointerEvent) {
 
 function waveUp(event: PointerEvent) {
   const moved = wave?.pointer_up(event.offsetX, event.offsetY);
+  // A press on a row's name selects its net on the sheet: every wire of
+  // it. The gutter the names are in is 130 pixels wide.
+  if (wave && project && event.offsetX < 130) {
+    const now = JSON.parse(wave.status()) as WaveStatus;
+    const row = now.rows.find((each) => each.probe === now.selected);
+    if (row) {
+      project.select_signal(row.of);
+      repaint();
+    }
+  }
   if (moved && project) {
     const { probe, index } = JSON.parse(moved) as { probe: string; index: number };
     project.move_probe(probe, index);
@@ -979,6 +1040,10 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="simError" id="sim-error">{{ simError }}</p>
         <p v-else-if="sim && status?.module !== project?.top()" class="note">values are on the top module</p>
+        <p v-if="sheetTime !== null" id="sim-then">
+          the sheet shows time {{ sheetTime }}, where the cursor is
+          <button id="sim-now" type="button" title="Take the cursor away: the sheet shows the present" @click="backToNow">Now</button>
+        </p>
         <template v-if="sim && !simError">
           <label v-for="input in sim.inputs" :key="input.id" :data-input="input.name">
             <span>{{ input.name }}</span>
@@ -1413,6 +1478,14 @@ footer {
 #sim p {
   margin: 0 0 0.4rem;
   color: #8b949e;
+}
+#sim #sim-then {
+  color: #f0b72f;
+}
+#sim #sim-then button {
+  margin-left: 0.3rem;
+  padding: 0 0.4rem;
+  font-size: 0.8rem;
 }
 #sim #sim-error {
   color: #f85149;

@@ -365,6 +365,40 @@ The history is the worker's. The wave says what it needs: these signals, this sp
 - The waveform asks the worker again on every change of view. Measured at P7.
 - There are no named sets of probes.
 
+## Cross-probing at P6
+
+The sheet and the waveform are two views of one thing, and each shows what is chosen in the other.
+
+| From | To | What happens |
+| --- | --- | --- |
+| A press on a row's name | the sheet | the row's net is selected there: every wire of it, and its port if it is a port's. The properties panel is then about that net |
+| A wire or port selected on the sheet | the waveform | its row is selected, if it has one: the name in the selection's color and a bar down the edge of the row. A wire with no probe, or nothing selected, selects no row |
+| The cursor, anywhere but the present | the sheet | the sheet shows what every signal carried at the cursor's time, wires and written values alike. The simulation panel says so, with the time, and its own values stay those of the present |
+| Now, in the panel | both | the cursor goes and the sheet is live again |
+
+Several wires of one net, selected together, count as that net: the properties are the net's and `P` puts a probe on it. Wires of two nets do not.
+
+The sheet's past comes from the worker, which is asked for every signal at a time; that does not end a run. So a run can go on while the sheet stays at the cursor. A cursor put at the very end of the run is the present.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Row to sheet, in the browser | the name of `next` pressed: its wire is in the selection's color on the sheet, by its pixels, and the panel is about net next. The name of `q`: its port and all three of its wires |
+| Sheet to row, in the browser | the clock's wire pressed on the sheet: the bar at the edge of the row `clk` is in the selection's color, by its pixels, and no other row's is. A wire with no probe: no bar |
+| Cursor to sheet, in the browser | now, at 80, the wires of `clk` and `rst` are dim. With the cursor at 17 the clock's wire is bright; at 8 so is `rst`, which was held then. The panel says which time the sheet shows, and still reads time 80 and `q` 07 itself |
+| A step while looking at the past | the run goes on to 90 and `q` to 08; the sheet stays at 8 |
+| Now | both wires dim again, the note gone, no cursor |
+| The cursor at the end | is the present: no note |
+| Natively | a signal selected whole; what a selection is, for one wire, several of one net, wires of two nets, a wire and an instance; values at a time, past the end, at the instant of a change |
+| Nine deliberate breaks | eight caught at first. The ninth drew the bar on every bit of an open bus as well as on its row; a test now holds that it is on the row only |
+
+### Left for later
+
+- A row's name pressed leaves whatever tool was in hand for Select.
+- The sheet is not scrolled to bring the selected net into view.
+- While the sheet shows the past, a press on an input still changes it now, which the sheet does not then show.
+
 ## Design
 
 ### The session
@@ -461,7 +495,8 @@ Each ends in a check that either passes or does not.
 | P3 | done Nov 27, 2026 |
 | P4 | done Nov 27, 2026 |
 | P5 | done Nov 27, 2026 |
-| P6 to P7 | not started |
+| P6 | done Nov 27, 2026 |
+| P7 | not started |
 
 **P0. A worker.** The simulator loaded in a Web Worker by the page, a message there and back. The questions under "To confirm" answered and written into this document.
 *Done when* `cargo xtask ci` runs a browser test in which the worker simulates the counter of `tests/projects` for a thousand cycles and the page shows the value of `q` it reports.

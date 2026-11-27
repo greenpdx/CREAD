@@ -91,6 +91,16 @@ impl Live {
         self.session.reset(power_up)
     }
 
+    /// What every port and net carried at a time, by its ID.
+    pub fn values_at_json(&self, time: u64) -> Json {
+        let values = self.session.history().values_at(time);
+        let signals = self.session.signals().iter().zip(values);
+        let bits: serde_json::Map<String, Json> = signals
+            .filter_map(|(signal, value)| Some((signal.id.clone(), Json::from(value?.to_string()))))
+            .collect();
+        Json::from(bits)
+    }
+
     /// Answers a waveform's request, both as JSON.
     pub fn window_json(&self, request: &str) -> Result<String, String> {
         let request: creda_live::wave::Request =
@@ -228,6 +238,13 @@ impl Live {
     pub fn window(&self, request: &str) -> Result<String, JsError> {
         self.window_json(request)
             .map_err(|error| JsError::new(&error))
+    }
+
+    /// What every port and net of the top module carried at a time, as
+    /// JSON: the bits of each by its ID. One the history does not have
+    /// at that time is left out.
+    pub fn values_at(&self, time: f64) -> String {
+        self.values_at_json(time as u64).to_string()
     }
 
     /// The state for the page, as JSON.
@@ -399,6 +416,29 @@ mod tests {
         assert_eq!(again.state_json()["inputs"][0]["clock"], 10);
         again.cycles(2).unwrap();
         assert_eq!(q(&again), "02", "the clock runs and en is still 1");
+
+        // What was, at a time: the history, as the sheet shows it under
+        // the cursor.
+        let then = again.values_at_json(15);
+        let now = again.state_json()["values"].clone();
+        let clk = again.state_json()["inputs"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let q = again.state_json()["outputs"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!((&then[&clk], &then[&q]), (&json!("1"), &json!("00000010")));
+        assert_eq!((&now[&clk], &now[&q]), (&json!("0"), &json!("00000010")));
+        assert_eq!(again.values_at_json(4)[&q], "00000000");
+        assert_eq!(again.values_at_json(5)[&q], "00000001");
+        assert_eq!(
+            again.values_at_json(1_000_000),
+            now,
+            "past the end is the end"
+        );
+        assert_eq!(then.as_object().unwrap().len(), 7);
 
         // A clock given a value stops.
         again.set("clk", "0").unwrap();

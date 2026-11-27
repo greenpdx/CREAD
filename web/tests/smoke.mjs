@@ -453,6 +453,74 @@ try {
   await page.waitForFunction(() => JSON.parse(document.querySelector("#waveform").dataset.status).rows.length === 3, null, { timeout: 5000 }).catch(() => {});
   expect("both back", [await rowNames(), await simTime()], [["clk", "next", "q"], 80]);
 
+  // ---- Cross-probing ----
+
+  // The rows are clk, next, q. A press on the name of `next` selects
+  // its net on the sheet: its wire is drawn selected there.
+  const edgeOfRow = (row) => page.evaluate((y) => Array.from(document.querySelector("#waveform").getContext("2d").getImageData(1, y, 1, 1).data.slice(0, 3)), Math.round(22 + 22 * (row + 0.5)));
+  await page.mouse.click(waveBox.x + 40, waveBox.y + 22 + 22 * 1.5);
+  await settled();
+  await settled();
+  expect("a row pressed: its wire is selected on the sheet", [(await status()).selection, await pixel(17.5, 7), await page.textContent("#properties h2")], [["w_next"], SELECTED, "net next"]);
+  expect("and its row is marked at the edge", [await edgeOfRow(1), await edgeOfRow(0)], [SELECTED, BACKGROUND]);
+  // The row of `q`, a net of three wires and a port: all of them.
+  await page.mouse.click(waveBox.x + 40, waveBox.y + 22 + 22 * 2.5);
+  await settled();
+  await settled();
+  expect("a net of several wires is selected whole", [(await status()).selection, await pixel(33.5, 8), await page.textContent("#properties h2")], [["p_q", "w_q", "w_qall", "w_qfb"], SELECTED, "port q"]);
+
+  // The other way: a press on the clock's wire on the sheet marks the
+  // row of `clk` in the waveform, by the bar at its edge.
+  await press(10.5, 10);
+  await page.waitForFunction(() => { const now = JSON.parse(document.querySelector("#waveform").dataset.status); return now.rows[0].probe === now.selected; }, null, { timeout: 5000 }).catch(() => {});
+  await settled();
+  expect("a wire pressed: its row is selected in the waveform", [await page.textContent("#wave-selected"), await edgeOfRow(0), await edgeOfRow(2)], ["clk", SELECTED, BACKGROUND]);
+  // A wire with no probe selects no row; nothing selected, none.
+  await press(10.5, 12);
+  await settled();
+  await settled();
+  expect("a wire with no probe: no row", [(await wave()).selected, await edgeOfRow(0)], [null, BACKGROUND]);
+  await press(33.5, 12.5);
+  await settled();
+
+  // The cursor in the past puts that instant on the sheet. Now, at 80,
+  // the clock has just fallen and rst is long let go: both wires dim.
+  // At 17 the clock is high; at 8 rst is still held.
+  // The cursor was left at 45 above, where the clock is high: that is
+  // what the sheet has been showing. Now takes the cursor away.
+  expect("the cursor left at 45 is on the sheet", [await pixel(10.5, 10), (await page.textContent("#sim-then")).includes("time 45")], [ONE, true]);
+  await page.click("#sim-now");
+  await settled();
+  await settled();
+  expect("now: clk and rst low, and the sheet is live", [await pixel(10.5, 10), await pixel(10.5, 14), await texts("#sim-then")], [ZERO, ZERO, []]);
+  await cursorTo(17);
+  await page.waitForSelector("#sim-then", { timeout: 5000 }).catch(() => {});
+  await settled();
+  expect("the cursor at 17: the clock's wire is high on the sheet", [await pixel(10.5, 10), await pixel(10.5, 14)], [ONE, ZERO]);
+  expect("and the panel says what the sheet shows", (await page.textContent("#sim-then")).trim().replace(/\s+/g, " "), "the sheet shows time 17, where the cursor is Now");
+  expect("the panel itself is of the present", [await simTime(), await q()], [80, "07"]);
+  await cursorTo(8);
+  await settled();
+  await settled();
+  expect("the cursor at 8: rst is held", [await pixel(10.5, 10), await pixel(10.5, 14)], [ONE, ONE]);
+  // Stepping on while looking at the past: the run moves, the sheet
+  // stays at the cursor.
+  await page.click("#sim-cycle");
+  expect("a cycle on", await when(90), [90, "08"]);
+  expect("the sheet is still at 8", [await pixel(10.5, 14), (await page.textContent("#sim-then")).includes("time 8")], [ONE, true]);
+  // Now: the cursor goes, and the sheet is the present again.
+  await page.click("#sim-now");
+  await settled();
+  await settled();
+  expect("back to now", [await pixel(10.5, 10), await pixel(10.5, 14), await texts("#sim-then"), (await wave()).cursor], [ZERO, ZERO, [], null]);
+  // The cursor put at the very end is the present, not the past.
+  await page.click("#wave-fit");
+  await settled();
+  await cursorTo(90);
+  await settled();
+  expect("the cursor at the end is now", [await texts("#sim-then"), await pixel(10.5, 10)], [[], ZERO]);
+  await page.click("#sim-now").catch(() => {});
+
   // A bus opened by its mark shows its bits under it.
   const itemsBefore = Number(await page.getAttribute("#waveform", "data-items"));
   await page.mouse.click(waveBox.x + 6, waveBox.y + 22 + 22 * 2.5);

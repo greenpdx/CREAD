@@ -676,6 +676,56 @@ fn probes_are_put_on_and_kept_in_the_file() {
 }
 
 #[test]
+fn a_signal_is_selected_whole() {
+    let mut editor = counter();
+    let chosen = |editor: &Editor| editor.selection().map(str::to_owned).collect::<Vec<_>>();
+    // A net: every wire of it. `q` is a port with three wires.
+    editor.select_signal("p_q");
+    assert_eq!(chosen(&editor), ["p_q", "w_q", "w_qall", "w_qfb"]);
+    assert_eq!(editor.selected_signal().as_deref(), Some("p_q"));
+    assert_eq!(
+        editor.properties().title,
+        "port q",
+        "several wires of one net are that net"
+    );
+    editor.select_signal("n_next");
+    assert_eq!(chosen(&editor), ["w_next"]);
+    assert_eq!(editor.selected_signal().as_deref(), Some("n_next"));
+    // The tool in hand is given up for it.
+    editor.set_tool(Tool::Wire);
+    editor.select_signal("p_clk");
+    assert_eq!(
+        (editor.status().tool.as_str(), chosen(&editor)),
+        ("select", vec!["p_clk".to_owned(), "w_clk".to_owned()])
+    );
+    // What is not there selects nothing.
+    editor.select_signal("n_gone");
+    assert!(chosen(&editor).is_empty());
+    assert_eq!(editor.selected_signal(), None);
+
+    // By hand: one wire, or a port, is its signal; wires of two nets,
+    // or a wire and an instance, are none.
+    click(&mut editor, 18.0, 8.0);
+    assert_eq!(editor.selected_signal().as_deref(), Some("n_next"));
+    editor.pointer_down(10.0 * 16.0, 8.0 * 16.0, Button::Left, true);
+    editor.pointer_up(10.0 * 16.0, 8.0 * 16.0);
+    assert_eq!(chosen(&editor), ["w_next", "w_one"]);
+    assert_eq!(editor.selected_signal(), None);
+    assert_eq!(editor.properties().title, "2 selected");
+    click(&mut editor, 24.0, 9.5);
+    assert_eq!(editor.selected_signal(), None);
+    // Two wires of one net, picked one by one.
+    click(&mut editor, 33.5, 8.0);
+    editor.pointer_down(28.0 * 16.0, 12.0 * 16.0, Button::Left, true);
+    editor.pointer_up(28.0 * 16.0, 12.0 * 16.0);
+    assert_eq!(chosen(&editor), ["w_q", "w_qall"]);
+    assert_eq!(editor.selected_signal().as_deref(), Some("p_q"));
+    // And a probe put on them is on the net.
+    assert!(editor.key("p", false, false));
+    assert_eq!(editor.module().probes[0].of, "p_q");
+}
+
+#[test]
 fn a_probe_follows_its_net_and_goes_with_its_port() {
     let mut editor = counter();
     assert!(editor.set("n_one", "probe", "decimal"));
