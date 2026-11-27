@@ -253,7 +253,7 @@ mod tests {
         );
         assert_eq!(
             error(&crossed),
-            "a wire of `next` reaches step.Y at (8, 8), which is connected to `one`"
+            "a wire of `next` reaches inc.B at (12, 8), which is connected to `one`"
         );
     }
 }

@@ -271,15 +271,59 @@ This is a fourth rule of agreement between drawing and netlist, checked by the d
 - The toolbar is a row of buttons that runs out of room for the last block. The palette proper is N6.
 - Each change rebuilds the whole scene, and each pointer move in the wire tool looks at every wire. Measured at N7.
 
+## Wire editing at N5
+
+### What the hand can do to a wire
+
+| Gesture | Result |
+| --- | --- |
+| Drag a segment of a wire that alone is selected | the segment moves sideways and the segments on either side stretch; what is dragged along the segment is ignored |
+| The same on a segment at an end of the wire | the end stays on its pin, and a new piece joins it to the moved segment |
+| `B` with the pointer on a wire | a point is added there; each half can then be dragged by itself, which makes a step |
+| `B` with the pointer on a bend | the bend and the one beside it become one corner, or none if what is on either side lines up |
+| Move or turn an instance or port | the wires on its pins follow: the segment at the pin keeps its direction and the next one stretches; a straight wire gets a step in the middle |
+| Move two things with a wire between them | the wire goes along whole |
+
+A wire that alone is selected shows its points. A drag shows the whole wire as it would be before the button comes up. Whatever is left with corners that are not corners, points twice over, or a spike out and back is tidied, so a segment dragged away and back leaves the wire as it was. An instance now turns about its middle and not its corner.
+
+The shape changes are plain functions on paths in `reshape.rs`, tested by themselves: 20,000 random wires, each dragged, moved by an end and unbent, always give an orthogonal wire with the ends it should have.
+
+### When the wires cannot follow
+
+Following is by a simple rule, as the plan said it would be, and it does not look at other wires. Where the result would break a rule of the drawing, most often two wires that would come to lie along each other, the move is still made, the wires are left where they were with loose ends marked red, and the message says why. If even that cannot be, because a pin would land on a wire of another net, the move is refused. The router of phase 6 is the remedy; until then the loose ends are plain to see and one undo away.
+
+### A rule made whole
+
+Until now a pin had to be of a wire's net only where the wire had a corner or an end on it. Dragging segments about makes it easy to lay a wire straight over a pin, where it looks connected. The rule now holds for the whole length of the wire: a wire that passes over a pin connects it, and is refused if the pin is of another net. A pin a wire passes over counts as routed.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| ChipInventor row 3 | the top of the bus that carries `q` back is dragged up and a side of it sideways; the path is exactly as expected, every instance is connected as before, and nothing dangles or is unrouted |
+| End segments, and back again | the ends stay on their pins; dragged back, the file is as it began |
+| Bends | added, used to make a step, removed; the three ways it cannot be done each say so |
+| Wires that follow | along the wire, across it with a sliding corner, a straight wire, a port, a turn, two things together; and the case where they cannot, with its message |
+| Random gestures, now with segment drags and `B` | 40 runs of 400: 2,247 edits, the module sound after each, all undone to the starting file |
+| In the browser | a segment dragged with the mouse is drawn where it went and not where it was; Ctrl+Z puts it back |
+| Twelve deliberate breaks | eleven caught, two of them only after a test was added for a wire passing over a pin; the twelfth removes a check that can never matter in a sound module |
+
+### Left for later
+
+- A wire that ends on the middle of another does not follow when that other wire is reshaped.
+- Following wires is decided a wire at a time. Phase 6 routes them properly.
+- `B` is a key only. The page gets a way to do it with the pointer at N6.
+
 ## Crates
 
 ```
 crates/
   creda_schem/     the schematic: model, file format, lowering to the IR
                    (all there since N1), then editing commands, undo, hit
-                   testing, the wire editing of N5. The view, the grid
+                   testing, hit testing. The view, the grid
                    index and the display list since N3, the
-                   editor state machine since N4.
+                   editor state machine since N4, wire
+                   reshaping since N5.
                    No browser, no file access.
   creda_web/       gains the canvas backend and the editor's bindings
   creda_cli/       gains `check` and reads project folders
@@ -368,7 +412,8 @@ Each ends in a check that either passes or does not.
 | N2 | done Nov 27, 2026 |
 | N3 | done Nov 27, 2026 |
 | N4 | done Nov 27, 2026 |
-| N5 to N7 | not started |
+| N5 | done Nov 27, 2026 |
+| N6 to N7 | not started |
 
 **N0. Web toolchain.** The Vue application in `web/`, loading `creda_web` and drawing a test pattern on a canvas. `cargo xtask web` builds it. Chromium and Playwright installed; a smoke test opens the page and finds the canvas drawn. COOP and COEP headers on the development server.
 *Done when* `cargo xtask ci` builds the application and the smoke test passes from a clean checkout.

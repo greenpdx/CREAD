@@ -103,8 +103,8 @@ fn a_press_selects() {
     assert_eq!(selection(&editor), ["w_clk"]);
     assert_eq!(
         count(&editor.items(), Style::Selected),
-        3,
-        "its three segments"
+        7,
+        "its three segments and four points"
     );
     click(&mut editor, (at(10.0, 10.0).0, at(10.0, 10.0).1 + 10.0));
     assert_eq!(selection(&editor), [] as [&str; 0]);
@@ -137,10 +137,25 @@ fn a_drag_moves_what_is_selected() {
     editor.pointer_move(from.0 + 2.0, from.1);
     assert_eq!(count(&editor.items(), Style::Preview), 0, "not yet a drag");
     editor.pointer_move(to.0 - 3.0, to.1 + 2.0);
-    assert_eq!(
-        count(&editor.items(), Style::Preview),
-        1,
-        "where it would go"
+    let outlines = |editor: &Editor| {
+        editor
+            .items()
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    Item::Rect {
+                        style: Style::Preview,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(outlines(&editor), 1, "where it would go");
+    assert!(
+        count(&editor.items(), Style::Preview) > 1,
+        "and where its wires would"
     );
     assert_eq!(
         place_of(&editor, "u_reg"),
@@ -154,10 +169,6 @@ fn a_drag_moves_what_is_selected() {
         "to the nearest grid point"
     );
     assert_eq!(selection(&editor), ["u_reg"]);
-    // Its wires stay where they were, and now end in the open.
-    assert_eq!(dangling_ends(editor.module(), &LibrarySymbols).len(), 5);
-    assert_eq!(count(&editor.items(), Style::Dangling), 5);
-    assert!(count(&editor.items(), Style::Unrouted) > 0);
     // One step back.
     assert!(editor.key("z", true, false));
     assert_eq!(write_module(editor.module()), start);
@@ -202,12 +213,36 @@ fn keys_turn_and_delete() {
     let start = write_module(editor.module());
     click(&mut editor, at(32.0, 16.0));
     assert_eq!(selection(&editor), ["u_all"]);
+    // It turns about its middle, and each turn is a step.
     assert!(editor.key("r", false, false));
-    assert_eq!(place_of(&editor, "u_all"), Some((30, 15, 90)));
+    assert_eq!(place_of(&editor, "u_all"), Some((33, 14, 90)));
     editor.key("r", false, false);
-    editor.key("r", false, false);
-    editor.key("r", false, false);
-    assert_eq!(place_of(&editor, "u_all"), Some((30, 15, 0)));
+    assert_eq!(place_of(&editor, "u_all"), Some((34, 17, 180)));
+    while editor.undo() {}
+    // Four turns bring a thing round to where it was.
+    editor.set_tool(Tool::Place("mux2".into()));
+    click(&mut editor, at(40.0, 25.0));
+    editor.set_tool(Tool::Select);
+    click(&mut editor, at(40.0, 26.0));
+    let new = selection(&editor)[0].to_owned();
+    let mut seen = vec![place_of(&editor, &new).unwrap()];
+    for _ in 0..4 {
+        editor.key("r", false, false);
+        assert_eq!(editor.message(), None);
+        seen.push(place_of(&editor, &new).unwrap());
+    }
+    assert_eq!(
+        seen,
+        [
+            (38, 24, 0),
+            (42, 24, 90),
+            (42, 28, 180),
+            (38, 28, 270),
+            (38, 24, 0)
+        ]
+    );
+    while editor.undo() {}
+    assert_eq!(write_module(editor.module()), start);
 
     // An instance goes with its connections. Its net and wires stay.
     click(&mut editor, at(6.0, 8.2));
@@ -248,9 +283,7 @@ fn keys_turn_and_delete() {
         editor.message(),
         Some("`p_clk` is still connected to instance `count`")
     );
-    for _ in 0..4 {
-        editor.undo();
-    }
+    while editor.undo() {}
     assert_eq!(write_module(editor.module()), start);
 }
 
@@ -734,6 +767,265 @@ fn a_wire_may_not_run_along_another_net() {
     assert_eq!(write_module(editor.module()), before);
 }
 
+fn path_of<'a>(editor: &'a Editor, id: &str) -> &'a [(i32, i32)] {
+    &editor
+        .module()
+        .geometry
+        .wires
+        .iter()
+        .find(|wire| wire.id == id)
+        .unwrap()
+        .path
+}
+
+fn connections(editor: &Editor) -> Vec<(String, BTreeMap<String, String>)> {
+    editor
+        .module()
+        .instances
+        .iter()
+        .map(|instance| (instance.id.clone(), instance.conn.clone()))
+        .collect()
+}
+
+/// The third of the ChipInventor problems: no way to adjust a wire or
+/// bus path. A segment is dragged sideways, its neighbors stretch, and
+/// what the wire connects is as it was.
+#[test]
+fn a_dragged_segment_moves_and_its_neighbors_stretch() {
+    let mut editor = counter();
+    let before = connections(&editor);
+    assert_eq!(
+        path_of(&editor, "w_qfb"),
+        [(28, 8), (28, 4), (10, 4), (10, 7), (12, 7)]
+    );
+
+    // The top of the bus that carries `q` back to the adder, two up.
+    editor.pointer_down(at(20.0, 4.0).0, at(20.0, 4.0).1, Button::Left, false);
+    assert_eq!(selection(&editor), ["w_qfb"]);
+    editor.pointer_move(at(21.0, 3.0).0, at(21.0, 3.0).1);
+    let preview: Vec<Item> = editor
+        .items()
+        .into_iter()
+        .filter(|item| {
+            matches!(
+                item,
+                Item::Line {
+                    style: Style::Preview,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(preview.len(), 4, "the whole wire as it would be");
+    assert_eq!(
+        preview[1],
+        Item::Line {
+            from: at(28.0, 3.0),
+            to: at(10.0, 3.0),
+            style: Style::Preview
+        }
+    );
+    assert_eq!(
+        path_of(&editor, "w_qfb")[1],
+        (28, 4),
+        "nothing moves until the button comes up"
+    );
+    editor.pointer_up(at(23.0, 2.2).0, at(23.0, 2.2).1);
+    assert_eq!(editor.message(), None);
+    // Only across the segment: the three units along it are ignored.
+    assert_eq!(
+        path_of(&editor, "w_qfb"),
+        [(28, 8), (28, 2), (10, 2), (10, 7), (12, 7)]
+    );
+    // An upright one, sideways.
+    drag(&mut editor, at(10.0, 5.0), at(8.0, 5.5));
+    assert_eq!(
+        path_of(&editor, "w_qfb"),
+        [(28, 8), (28, 2), (8, 2), (8, 7), (12, 7)]
+    );
+
+    // The net is connected as it was, and drawn whole.
+    assert_eq!(connections(&editor), before);
+    assert_eq!(dangling_ends(editor.module(), &LibrarySymbols), []);
+    assert_eq!(unrouted(editor.module(), &LibrarySymbols), []);
+    assert_eq!(
+        disagreements(editor.module(), &LibrarySymbols),
+        Vec::<String>::new()
+    );
+
+    // The segment at an end of a wire: the end stays on its pin, and a
+    // new piece joins it to the segment.
+    drag(&mut editor, at(37.0, 16.0), at(37.0, 18.0));
+    assert_eq!(
+        path_of(&editor, "w_wrap"),
+        [(34, 16), (34, 18), (40, 18), (40, 16)]
+    );
+    assert_eq!(dangling_ends(editor.module(), &LibrarySymbols), []);
+    // Dragged back, the wire is as it was, with no corners left over.
+    drag(&mut editor, at(37.0, 18.0), at(37.0, 16.0));
+    assert_eq!(path_of(&editor, "w_wrap"), [(34, 16), (40, 16)]);
+
+    // Each drag is a step.
+    for _ in 0..4 {
+        assert!(editor.undo());
+    }
+    assert_eq!(write_module(editor.module()), COUNTER);
+
+    // A drag that would lay the wire over a pin of another net, or
+    // along another net, is refused.
+    drag(&mut editor, at(10.0, 8.0), at(10.0, 7.0));
+    assert_eq!(
+        editor.message(),
+        Some("a wire of `one` reaches inc.A at (12, 7), which is connected to `q`")
+    );
+    drag(&mut editor, at(10.0, 8.0), at(10.0, 10.0));
+    assert_eq!(
+        editor.message(),
+        Some("a wire of `clk` runs along a wire of `one` from (8, 10) to (12, 10)")
+    );
+    assert_eq!(write_module(editor.module()), COUNTER);
+}
+
+#[test]
+fn bends_are_added_and_removed() {
+    let mut editor = counter();
+    // B on a straight wire adds a point to it, which shows when the
+    // wire is selected.
+    editor.pointer_move(at(37.2, 16.3).0, at(37.2, 16.3).1);
+    assert!(editor.key("b", false, false));
+    assert_eq!(path_of(&editor, "w_wrap"), [(34, 16), (37, 16), (40, 16)]);
+    assert_eq!(selection(&editor), ["w_wrap"]);
+    let points = editor
+        .items()
+        .into_iter()
+        .filter(|item| {
+            matches!(
+                item,
+                Item::Marker {
+                    style: Style::Selected,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(points, 3);
+    // Each half can now be dragged by itself: a step in the wire.
+    drag(&mut editor, at(38.5, 16.0), at(38.5, 18.0));
+    assert_eq!(
+        path_of(&editor, "w_wrap"),
+        [(34, 16), (37, 16), (37, 18), (40, 18), (40, 16)]
+    );
+    assert_eq!(dangling_ends(editor.module(), &LibrarySymbols), []);
+
+    // B on a bend takes it out, with the one beside it.
+    editor.pointer_move(at(37.0, 18.0).0, at(37.0, 18.0).1);
+    editor.key("b", false, false);
+    assert_eq!(editor.message(), None);
+    assert_eq!(path_of(&editor, "w_wrap"), [(34, 16), (40, 16)]);
+    for _ in 0..3 {
+        editor.undo();
+    }
+    assert_eq!(write_module(editor.module()), COUNTER);
+
+    // What cannot be: the only bend between two ends, an end, nothing.
+    for (spot, reason) in [
+        (
+            (28.0, 16.0),
+            "this bend cannot be removed: both ends of the wire are held",
+        ),
+        ((40.0, 16.0), "the end of a wire is not a bend"),
+        ((45.0, 25.0), "there is no wire here to bend"),
+    ] {
+        editor.pointer_move(at(spot.0, spot.1).0, at(spot.0, spot.1).1);
+        editor.key("b", false, false);
+        assert_eq!(editor.message(), Some(reason), "{spot:?}");
+    }
+    assert_eq!(write_module(editor.module()), COUNTER);
+}
+
+#[test]
+fn wires_follow_what_moves() {
+    let mut editor = counter();
+    let before = connections(&editor);
+    let whole = |editor: &Editor| {
+        assert_eq!(dangling_ends(editor.module(), &LibrarySymbols), []);
+        assert_eq!(unrouted(editor.module(), &LibrarySymbols), []);
+    };
+    // The register two to the right: its wires get longer or shorter.
+    drag(&mut editor, at(24.0, 9.5), at(26.0, 9.5));
+    assert_eq!(editor.message(), None);
+    assert_eq!(place_of(&editor, "u_reg"), Some((24, 7, 0)));
+    assert_eq!(
+        path_of(&editor, "w_clk"),
+        [(2, 10), (19, 10), (19, 8), (24, 8)]
+    );
+    assert_eq!(path_of(&editor, "w_q"), [(28, 8), (40, 8)]);
+    whole(&editor);
+    editor.undo();
+
+    // `all_ones` three down. The wire into it has a corner that slides;
+    // the one out of it is straight, and gets a step in the middle.
+    drag(&mut editor, at(32.0, 16.5), at(32.0, 19.5));
+    assert_eq!(editor.message(), None);
+    assert_eq!(path_of(&editor, "w_qall"), [(28, 8), (28, 19), (30, 19)]);
+    assert_eq!(
+        path_of(&editor, "w_wrap"),
+        [(34, 19), (37, 19), (37, 16), (40, 16)]
+    );
+    whole(&editor);
+    // A port moves the same way.
+    drag(&mut editor, at(41.2, 16.0), at(43.2, 14.0));
+    assert_eq!(place_of(&editor, "p_wrap"), Some((42, 14, 0)));
+    assert_eq!(
+        path_of(&editor, "w_wrap"),
+        [(34, 19), (37, 19), (37, 14), (42, 14)]
+    );
+    whole(&editor);
+    // Turned, its pins go to other sides and the wires go with them.
+    click(&mut editor, at(32.0, 19.5));
+    editor.key("r", false, false);
+    assert_eq!(editor.message(), None);
+    whole(&editor);
+    assert_eq!(connections(&editor), before);
+    // Each was one step, wires and all.
+    for _ in 0..3 {
+        assert!(editor.undo());
+    }
+    assert_eq!(write_module(editor.module()), COUNTER);
+
+    // Two things moved together take the wire between them along whole.
+    click(&mut editor, at(6.0, 8.2));
+    editor.pointer_down(at(14.0, 7.5).0, at(14.0, 7.5).1, Button::Left, true);
+    editor.pointer_up(at(14.0, 7.5).0, at(14.0, 7.5).1);
+    assert_eq!(selection(&editor), ["u_inc", "u_one"]);
+    drag(&mut editor, at(14.0, 7.5), at(14.0, 5.5));
+    assert_eq!(editor.message(), None);
+    assert_eq!(path_of(&editor, "w_one"), [(8, 6), (12, 6)]);
+    whole(&editor);
+    editor.undo();
+
+    // Where the wires cannot follow by this simple rule, the move is
+    // still made, the wires are left with loose ends, and the message
+    // says so. Here two of the register's wires would lie on each other.
+    drag(&mut editor, at(24.0, 9.5), at(26.0, 10.5));
+    assert_eq!(
+        editor.message(),
+        Some(
+            "the wires were left behind: a wire of `clk` runs along a wire of `next` from (18, 10) to (19, 10)"
+        )
+    );
+    assert_eq!(place_of(&editor, "u_reg"), Some((24, 8, 0)));
+    assert_eq!(
+        path_of(&editor, "w_clk"),
+        [(2, 10), (19, 10), (19, 8), (22, 8)]
+    );
+    assert_eq!(dangling_ends(editor.module(), &LibrarySymbols).len(), 5);
+    assert_eq!(count(&editor.items(), Style::Dangling), 5);
+    assert_eq!(connections(&editor), before, "the netlist is as it was");
+    editor.undo();
+    assert_eq!(write_module(editor.module()), COUNTER);
+}
+
 #[test]
 fn the_view_moves_under_any_tool() {
     let mut editor = counter();
@@ -817,7 +1109,7 @@ fn random_gestures_keep_the_module_sound() {
                 5..=7 => editor.pointer_move(spot.0, spot.1),
                 8..=10 => editor.pointer_up(spot.0, spot.1),
                 11 => {
-                    let key = ["r", "Delete", "Enter", "Escape", "w", "s"][rng.below(6)];
+                    let key = ["r", "Delete", "Enter", "Escape", "w", "s", "b", "b"][rng.below(8)];
                     editor.key(key, false, false);
                 }
                 12 => {
@@ -877,5 +1169,59 @@ fn random_gestures_keep_the_module_sound() {
     assert!(
         edits > 2000 && refused > 200 && most_wires > 12,
         "{edits} {refused} {most_wires}"
+    );
+}
+
+/// A wire that passes straight over a pin looks connected to it, so it
+/// must be: the rule holds for the whole wire, not only its corners.
+#[test]
+fn a_wire_may_not_pass_over_a_pin_of_another_net() {
+    // Straight down past both inputs of the adder, with no corner on
+    // either.
+    let mut module = read_module(COUNTER).unwrap();
+    let wire = Wire {
+        id: "w_over".into(),
+        net: "n_next".into(),
+        path: vec![(12, 5), (12, 9)],
+        hand: true,
+    };
+    let mut document = Document::new(module.clone(), &LibrarySymbols).unwrap();
+    assert!(
+        document
+            .apply(&[Command::AddWire { wire: wire.clone() }], &LibrarySymbols)
+            .is_err()
+    );
+    module.geometry.wires.push(wire);
+    let found = disagreements(&module, &LibrarySymbols);
+    for expected in [
+        "a wire of `next` reaches inc.A at (12, 7), which is connected to `q`",
+        "a wire of `next` reaches inc.B at (12, 8), which is connected to `one`",
+    ] {
+        assert!(
+            found.iter().any(|problem| problem == expected),
+            "{expected}: {found:?}"
+        );
+    }
+
+    // Over a pin of its own net it is connected there, corner or not.
+    let mut module = read_module(COUNTER).unwrap();
+    module.geometry.wires.retain(|wire| wire.id != "w_clk");
+    assert_eq!(unrouted(&module, &LibrarySymbols).len(), 1);
+    let through = Wire {
+        id: "w_clk".into(),
+        net: "p_clk".into(),
+        path: vec![(0, 10), (19, 10), (19, 8), (25, 8)],
+        hand: true,
+    };
+    module.geometry.wires.push(through);
+    module.normalize();
+    assert_eq!(
+        disagreements(&module, &LibrarySymbols),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        unrouted(&module, &LibrarySymbols),
+        [],
+        "the port and the pin are both on the wire"
     );
 }

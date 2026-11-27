@@ -22,7 +22,8 @@ use crate::expr::Expr;
 use crate::geometry::runs_along;
 use crate::library;
 use crate::model::{Id, Instance, Module, Net, Wire, fresh_id};
-use crate::symbol::{LibrarySymbols, Symbols, placed};
+use crate::reshape;
+use crate::symbol::{LibrarySymbols, Symbols, pin_points, placed};
 use crate::view::View;
 
 /// How near the pointer must be to a pin or a wire to snap to it, and to
@@ -67,8 +68,17 @@ struct Anchor {
 enum State {
     Idle,
     /// The button is down on something selected and has not moved far.
+    /// If it is on a wire, which wire and segment.
     Pressed {
         at: (f64, f64),
+        segment: Option<(Id, usize)>,
+    },
+    /// A segment of a wire is being dragged sideways.
+    Reshaping {
+        wire: Id,
+        segment: usize,
+        from: (f64, f64),
+        by: Point,
     },
     /// What is selected is being dragged, by this many grid units so far.
     Moving {
@@ -390,8 +400,16 @@ impl Editor {
         ]);
     }
 
-    /// Moves everything selected by a number of grid units.
-    fn move_selection(&mut self, by: Point) {
+    /// The commands that put the selected instances and ports where
+    /// `to` says, move the selected wires by `by`, and take with them the
+    /// ends of the other wires that are on their pins. With `follow`
+    /// false those wires are left where they are.
+    fn relocate(
+        &self,
+        to: &dyn Fn(&crate::model::Place) -> (i32, i32, u16),
+        by: Point,
+        follow: bool,
+    ) -> Vec<Command> {
         let module = self.document.module();
         let mut group = Vec::new();
         for place in module
@@ -400,14 +418,96 @@ impl Editor {
             .iter()
             .filter(|place| self.selection.contains(&place.of))
         {
-            group.push(Command::SetPlace {
-                of: place.of.clone(),
-                place: Some((place.x + by.0, place.y + by.1, place.rot)),
-            });
+            let new = to(place);
+            if new != (place.x, place.y, place.rot) {
+                group.push(Command::SetPlace {
+                    of: place.of.clone(),
+                    place: Some(new),
+                });
+            }
         }
+        if !follow || group.is_empty() {
+            self.shift_wires(by, &mut group);
+            return group;
+        }
+        // Where each pin is before and after.
+        let mut after = module.clone();
+        for command in &group {
+            let _ = after.apply(command);
+        }
+        let (old, new) = (
+            pin_points(module, &LibrarySymbols),
+            pin_points(&after, &LibrarySymbols),
+        );
+        let moves: Vec<(Point, Point, &str)> = old
+            .iter()
+            .zip(&new)
+            .filter(|(old, new)| old.at != new.at)
+            .filter_map(|(old, new)| Some((old.at, new.at, old.signal?)))
+            .collect();
+        self.shift_wires(by, &mut group);
         for wire in module
             .geometry
             .wires
+            .iter()
+            .filter(|wire| !self.selection.contains(&wire.id) && wire.path.len() > 1)
+        {
+            let target = |end: Point| {
+                moves
+                    .iter()
+                    .find(|(from, _, signal)| *from == end && *signal == wire.net)
+                    .map(|(_, to, _)| *to)
+            };
+            let (first, last) = (wire.path[0], wire.path[wire.path.len() - 1]);
+            let (first_to, last_to) = (target(first), target(last));
+            // Corners that must stay: where pins of the net will be.
+            let fixed = |point: Point| {
+                new.iter()
+                    .any(|pin| pin.at == point && pin.signal == Some(wire.net.as_str()))
+            };
+            let path = match (first_to, last_to) {
+                (None, None) => continue,
+                // Both ends go the same way: the whole wire goes.
+                (Some(a), Some(b))
+                    if (a.0 - first.0, a.1 - first.1) == (b.0 - last.0, b.1 - last.1) =>
+                {
+                    wire.path
+                        .iter()
+                        .map(|point| (point.0 + a.0 - first.0, point.1 + a.1 - first.1))
+                        .collect()
+                }
+                _ => {
+                    let mut path = wire.path.clone();
+                    if let Some(to) = first_to {
+                        path = reshape::move_end(&path, true, to, &fixed);
+                    }
+                    if let (Some(to), true) = (last_to, path.len() > 1) {
+                        path = reshape::move_end(&path, false, to, &fixed);
+                    }
+                    path
+                }
+            };
+            group.push(match path.len() {
+                0 | 1 => Command::RemoveWire {
+                    id: wire.id.clone(),
+                },
+                _ => Command::SetPath {
+                    id: wire.id.clone(),
+                    path,
+                    hand: wire.hand,
+                },
+            });
+        }
+        group
+    }
+
+    /// Adds the commands that move each selected wire by `by`.
+    fn shift_wires(&self, by: Point, group: &mut Vec<Command>) {
+        if by == (0, 0) {
+            return;
+        }
+        let wires = &self.document.module().geometry.wires;
+        for wire in wires
             .iter()
             .filter(|wire| self.selection.contains(&wire.id))
         {
@@ -422,26 +522,153 @@ impl Editor {
                 hand: wire.hand,
             });
         }
-        self.apply(&group);
+    }
+
+    /// Moves or turns what is selected, taking wires along. If the wires
+    /// cannot follow, they are left behind with loose ends, and the
+    /// message says why.
+    fn relocate_selection(
+        &mut self,
+        to: &dyn Fn(&crate::model::Place) -> (i32, i32, u16),
+        by: Point,
+    ) {
+        let group = self.relocate(to, by, true);
+        if self.apply(&group) {
+            return;
+        }
+        let plain = self.relocate(to, by, false);
+        if plain == group {
+            return;
+        }
+        let reason = self.message.take().unwrap_or_default();
+        if self.apply(&plain) {
+            self.message = Some(format!("the wires were left behind: {reason}"));
+        }
+    }
+
+    /// Moves everything selected by a number of grid units.
+    fn move_selection(&mut self, by: Point) {
+        self.relocate_selection(&|place| (place.x + by.0, place.y + by.1, place.rot), by);
     }
 
     /// Turns each selected instance a quarter turn.
     fn turn_selection(&mut self) {
+        // About the middle of the symbol, so that it turns where it is.
         let module = self.document.module();
-        let turned = |place: &&crate::model::Place| {
-            self.selection.contains(&place.of) && place.of.starts_with('u')
+        let turn = |place: &crate::model::Place| {
+            let of = module
+                .instances
+                .iter()
+                .find(|instance| instance.id == place.of)
+                .map(|instance| instance.of.as_str());
+            let symbol = of.and_then(|of| LibrarySymbols.symbol(of))?;
+            let turned = crate::model::Place {
+                rot: (place.rot + 90) % 360,
+                ..place.clone()
+            };
+            let middle = (symbol.width / 2, symbol.height / 2);
+            let (was, is) = (
+                placed(place, middle.0, middle.1),
+                placed(&turned, middle.0, middle.1),
+            );
+            Some((
+                place.of.clone(),
+                (place.x + was.0 - is.0, place.y + was.1 - is.1, turned.rot),
+            ))
         };
-        let group: Vec<Command> = module
+        let turned: BTreeMap<Id, (i32, i32, u16)> =
+            module.geometry.places.iter().filter_map(turn).collect();
+        let to = |place: &crate::model::Place| {
+            turned
+                .get(&place.of)
+                .copied()
+                .unwrap_or((place.x, place.y, place.rot))
+        };
+        self.relocate_selection(&to, (0, 0));
+    }
+
+    /// Which points of a wire of this net must stay corners: where its
+    /// pins are.
+    fn held(&self, net: &str) -> impl Fn(Point) -> bool + '_ {
+        let net = net.to_owned();
+        move |point| {
+            self.scene
+                .pins()
+                .iter()
+                .any(|pin| pin.at == point && pin.signal.as_deref() == Some(net.as_str()))
+        }
+    }
+
+    /// The path a wire would have with a segment dragged, if the wire
+    /// is there.
+    fn reshaped(&self, wire: &str, segment: usize, by: Point) -> Option<(&Wire, Vec<Point>)> {
+        let wire = self
+            .document
+            .module()
             .geometry
-            .places
+            .wires
             .iter()
-            .filter(turned)
-            .map(|place| Command::SetPlace {
-                of: place.of.clone(),
-                place: Some((place.x, place.y, (place.rot + 90) % 360)),
-            })
-            .collect();
-        self.apply(&group);
+            .find(|each| each.id == wire)?;
+        if segment + 1 >= wire.path.len() {
+            return None;
+        }
+        Some((
+            wire,
+            reshape::drag_segment(&wire.path, segment, by, &self.held(&wire.net)),
+        ))
+    }
+
+    /// Sets the path of a wire, or removes the wire if nothing is left
+    /// of it.
+    fn set_path(&mut self, wire: &Wire, path: Vec<Point>) {
+        if path == wire.path {
+            return;
+        }
+        let id = wire.id.clone();
+        let command = if path.len() < 2 {
+            Command::RemoveWire { id }
+        } else {
+            Command::SetPath {
+                id,
+                path,
+                hand: true,
+            }
+        };
+        self.apply(&[command]);
+    }
+
+    /// At the pointer, on a wire: adds a point to drag by, or if there
+    /// is a bend there already, takes it out.
+    fn bend(&mut self) {
+        let sheet = self.view.to_sheet(self.pointer);
+        let Some((id, segment, at)) = self.scene.segment_near(sheet, SNAP / self.view.zoom) else {
+            self.message = Some("there is no wire here to bend".to_owned());
+            return;
+        };
+        let id = id.to_owned();
+        let Some(wire) = self
+            .document
+            .module()
+            .geometry
+            .wires
+            .iter()
+            .find(|wire| wire.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let path = match wire.path.iter().position(|point| *point == at) {
+            Some(corner) => reshape::remove_bend(&wire.path, corner, &self.held(&wire.net)),
+            None => reshape::add_bend(&wire.path, segment, at)
+                .ok_or_else(|| "there is no wire here to bend".to_owned()),
+        };
+        match path {
+            Ok(path) => {
+                self.selection = BTreeSet::from([wire.id.clone()]);
+                self.set_path(&wire, path);
+            }
+            Err(reason) => self.message = Some(reason),
+        }
     }
 
     /// Removes everything selected. An instance goes with its
@@ -679,7 +906,15 @@ impl Editor {
                         if !self.selection.contains(target.id()) {
                             self.selection = BTreeSet::from([target.id().to_owned()]);
                         }
-                        self.state = State::Pressed { at: (x, y) };
+                        let sheet = self.view.to_sheet((x, y));
+                        let near = self.scene.segment_near(sheet, PICK / self.view.zoom);
+                        let segment = near
+                            .filter(|(wire, ..)| *wire == target.id())
+                            .map(|(wire, segment, _)| (wire.to_owned(), segment));
+                        self.state = State::Pressed {
+                            at: (x, y),
+                            segment,
+                        };
                     }
                     None => {
                         if !shift {
@@ -713,21 +948,45 @@ impl Editor {
         self.pointer = (x, y);
         let far = |from: (f64, f64)| (x - from.0).hypot(y - from.1) > DRAG;
         match &self.state {
-            State::Pressed { at } if far(*at) => {
-                self.state = State::Moving {
-                    from: *at,
-                    by: (0, 0),
+            // A drag on a wire that alone is selected moves the segment
+            // under the pointer. Any other drag moves the selection.
+            State::Pressed { at, segment } if far(*at) => {
+                self.state = match segment {
+                    Some((wire, segment)) if self.selection.len() == 1 => State::Reshaping {
+                        wire: wire.clone(),
+                        segment: *segment,
+                        from: *at,
+                        by: (0, 0),
+                    },
+                    _ => State::Moving {
+                        from: *at,
+                        by: (0, 0),
+                    },
                 }
             }
             _ => {}
         }
-        if let State::Moving { from, .. } = &self.state {
-            let (start, now) = (self.view.to_sheet(*from), self.view.to_sheet((x, y)));
-            let by = (
+        let dragged = |from: (f64, f64)| {
+            let (start, now) = (self.view.to_sheet(from), self.view.to_sheet((x, y)));
+            (
                 (now.0 - start.0).round() as i32,
                 (now.1 - start.1).round() as i32,
-            );
-            self.state = State::Moving { from: *from, by };
+            )
+        };
+        match &mut self.state {
+            State::Moving { from, .. } => {
+                self.state = State::Moving {
+                    from: *from,
+                    by: dragged(*from),
+                }
+            }
+            State::Reshaping { from, .. } => {
+                let now = dragged(*from);
+                if let State::Reshaping { by, .. } = &mut self.state {
+                    *by = now;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -738,6 +997,14 @@ impl Editor {
             State::Moving { by, .. } => {
                 if by != (0, 0) {
                     self.move_selection(by);
+                }
+            }
+            State::Reshaping {
+                wire, segment, by, ..
+            } => {
+                if let Some((wire, path)) = self.reshaped(&wire, segment, by) {
+                    let wire = wire.clone();
+                    self.set_path(&wire, path);
                 }
             }
             // A wire started with a press and a drag ends where the
@@ -766,6 +1033,7 @@ impl Editor {
     /// A key. Returns whether it meant anything here.
     pub fn key(&mut self, key: &str, ctrl: bool, shift: bool) -> bool {
         let wiring = matches!(self.state, State::Wiring { .. });
+        self.message = None;
         match (key, ctrl) {
             ("z", true) | ("Z", true) if !shift => {
                 self.undo();
@@ -803,6 +1071,7 @@ impl Editor {
                 Tool::Place(_) => self.turn = (self.turn + 90) % 360,
                 _ => self.turn_selection(),
             },
+            ("b" | "B", _) => self.bend(),
             ("w" | "W", _) => self.set_tool(Tool::Wire),
             ("s" | "S" | "v" | "V", _) => self.set_tool(Tool::Select),
             ("f" | "F", _) => self.fit(),
@@ -846,9 +1115,53 @@ impl Editor {
             .outline(view, &selected, (0, 0), Style::Selected, &mut items);
         let screen = |point: Point| view.to_screen((f64::from(point.0), f64::from(point.1)));
 
-        if let State::Moving { by, .. } = &self.state {
-            self.scene
-                .outline(view, &selected, *by, Style::Preview, &mut items);
+        let preview = |items: &mut Vec<Item>, path: &[Point]| {
+            for pair in path.windows(2) {
+                items.push(Item::Line {
+                    from: screen(pair[0]),
+                    to: screen(pair[1]),
+                    style: Style::Preview,
+                });
+            }
+        };
+        match &self.state {
+            // Where the selection would go, and the wires that follow.
+            State::Moving { by, .. } => {
+                self.scene
+                    .outline(view, &selected, *by, Style::Preview, &mut items);
+                let to = |place: &crate::model::Place| (place.x + by.0, place.y + by.1, place.rot);
+                for command in self.relocate(&to, (0, 0), true) {
+                    if let Command::SetPath { path, .. } = command {
+                        preview(&mut items, &path);
+                    }
+                }
+            }
+            State::Reshaping {
+                wire, segment, by, ..
+            } => {
+                if let Some((_, path)) = self.reshaped(wire, *segment, *by) {
+                    preview(&mut items, &path);
+                }
+            }
+            _ => {}
+        }
+        // A wire that alone is selected shows its points, to drag by.
+        if let (Some(id), 1) = (self.selection.first(), self.selection.len())
+            && let Some(wire) = self
+                .document
+                .module()
+                .geometry
+                .wires
+                .iter()
+                .find(|wire| wire.id == *id)
+        {
+            for point in &wire.path {
+                items.push(Item::Marker {
+                    at: screen(*point),
+                    radius: 3.0,
+                    style: Style::Selected,
+                });
+            }
         }
         match &self.tool {
             Tool::Place(block) => {

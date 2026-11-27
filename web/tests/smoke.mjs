@@ -30,6 +30,7 @@ const BACKGROUND = [0x10, 0x14, 0x18];
 const BODY = [0x18, 0x21, 0x2b];
 const BUS = [0x58, 0xa6, 0xff];
 const WIRE = [0x3f, 0xb9, 0x50];
+const SELECTED = [0xf0, 0xb7, 0x2f];
 
 const server = await preview({ preview: { port: 0, host: "127.0.0.1" }, logLevel: "error" });
 const address = server.httpServer.address();
@@ -152,6 +153,23 @@ try {
   await settled();
   expect("after Ctrl+Z", [(await status()).instances, (await status()).canRedo], [4, true]);
   await looksRight("undone");
+
+  // Drag a segment of the wire to `wrap` two down: the wire keeps its
+  // ends and goes round.
+  await page.mouse.move(...(await point(37, 16)));
+  await page.mouse.down();
+  await page.mouse.move(...(await point(37, 17)), { steps: 3 });
+  await page.mouse.move(...(await point(37, 18)), { steps: 3 });
+  await page.mouse.up();
+  await settled();
+  expect("after dragging a segment", [(await status()).selection, (await status()).message], [["w_wrap"], null]);
+  // The wire is selected, and drawn so.
+  expect("where the segment is now", await pixel(37.5, 18), SELECTED);
+  expect("where it was", await pixel(37.5, 16), BACKGROUND);
+  await page.keyboard.press("Control+z");
+  await settled();
+  expect("the segment back", await pixel(37.5, 16), SELECTED);
+  expect("and gone from where it went", await pixel(37.5, 18), BACKGROUND);
 
   // Place an inverter from the palette.
   await page.click('#tools [data-tool="not"]');

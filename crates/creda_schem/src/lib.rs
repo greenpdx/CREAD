@@ -14,6 +14,7 @@ pub mod index;
 pub mod library;
 pub mod lower;
 pub mod model;
+pub mod reshape;
 pub mod symbol;
 pub mod view;
 

@@ -40,6 +40,9 @@ const hint = computed(() => {
   if (now.tool !== "select") {
     return `press to place ${now.tool}; R turns it`;
   }
+  if (now.selection.length === 1 && now.selection[0].startsWith("w_")) {
+    return "drag a segment to move it; B at the pointer adds a point, or on a bend removes it; Delete removes the wire";
+  }
   return now.selection.length > 0 ? `${now.selection.length} selected: drag to move, R turns, Delete removes` : "";
 });
 

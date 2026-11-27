@@ -3,8 +3,8 @@
 //! The netlist is the truth about what is connected. The drawing must
 //! never show a connection the netlist does not have:
 //!
-//! - where a wire has a corner or an end on a pin, that pin is connected
-//!   to the wire's net;
+//! - where a wire passes over a pin, or has a corner or an end on it,
+//!   that pin is connected to the wire's net;
 //! - where a wire ends on another wire, both are of the same net;
 //! - two pins on the same spot are connected to the same net;
 //! - wires of two nets never run along each other, one on top of the
@@ -105,8 +105,9 @@ pub fn disagreements(module: &Module, symbols: &dyn Symbols) -> Vec<String> {
     let mut problems = Vec::new();
 
     for wire in wires {
-        for &corner in &wire.path {
-            for pin in pins.iter().filter(|pin| pin.at == corner) {
+        {
+            for pin in pins.iter().filter(|pin| on_wire(pin.at, wire)) {
+                let corner = pin.at;
                 if pin.signal != Some(wire.net.as_str()) {
                     let on = match pin.signal {
                         Some(signal) => format!("is connected to `{}`", name(signal)),
@@ -248,7 +249,7 @@ pub fn unrouted(module: &Module, symbols: &dyn Symbols) -> Vec<Unrouted> {
         };
         for (w, wire) in wires.iter().enumerate() {
             for (p, pin) in pins.iter().enumerate() {
-                if wire.path.contains(&pin.at) {
+                if on_wire(pin.at, wire) {
                     join(p, pins.len() + w, &mut group);
                 }
             }

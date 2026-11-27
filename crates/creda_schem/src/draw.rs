@@ -168,6 +168,8 @@ enum Thing {
     },
     Segment {
         wire: Id,
+        /// Which segment of the wire it is, the first being 0.
+        segment: usize,
         net: Id,
         from: Point,
         to: Point,
@@ -301,9 +303,10 @@ impl Scene {
         };
         for wire in wires {
             let bus = is_bus(&wire.net);
-            for pair in wire.path.windows(2) {
+            for (segment, pair) in wire.path.windows(2).enumerate() {
                 things.push(Thing::Segment {
                     wire: wire.id.clone(),
+                    segment,
                     net: wire.net.clone(),
                     from: pair[0],
                     to: pair[1],
@@ -448,6 +451,31 @@ impl Scene {
             }
         }
         best.map(|(_, at, net)| (at, net))
+    }
+
+    /// The wire segment nearest a point of the sheet and within `radius`
+    /// of it: the wire, which of its segments, and the grid point of the
+    /// segment nearest the point.
+    pub fn segment_near(
+        &self,
+        point: (f64, f64),
+        radius: f64,
+    ) -> Option<(&str, usize, (i32, i32))> {
+        let far = |number: &usize| distance(point, self.index.bounds(*number));
+        let near = self.index.near(point, radius);
+        let segments = near
+            .iter()
+            .filter(|number| matches!(self.things[**number], Thing::Segment { .. }));
+        let number = segments.min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        let Thing::Segment { wire, segment, .. } = &self.things[*number] else {
+            return None;
+        };
+        let bounds = self.index.bounds(*number);
+        let on = (
+            point.0.clamp(bounds.x0, bounds.x1),
+            point.1.clamp(bounds.y0, bounds.y1),
+        );
+        Some((wire, *segment, (on.0.round() as i32, on.1.round() as i32)))
     }
 
     /// What a press at a point of the sheet would select: the nearest
