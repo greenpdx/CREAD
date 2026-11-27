@@ -1,0 +1,18 @@
+[package]
+name = "creda_live"
+description = "A simulation of a drawn project that can be driven by hand: stimulus, stepping, and the log of a run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+creda_core.workspace = true
+creda_schem.workspace = true
+creda_sim.workspace = true
+creda_wave.workspace = true
+ron.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

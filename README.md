@@ -18,6 +18,7 @@ design in `docs/xiangshan-notes.md`.
 | `crates/creda_wave` | signal history, VCD |
 | `crates/creda_schem` | schematics: the model, its text files, lowering to the netlist |
 | `crates/creda_cli` | the `creda` binary |
+| `crates/creda_live` | a simulation driven by hand: stimulus, stepping, the log of a run |
 | `crates/creda_web` | WebAssembly bindings |
 | `web` | the Vue application |
 | `xtask` | automation |

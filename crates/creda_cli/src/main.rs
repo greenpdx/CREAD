@@ -54,6 +54,17 @@ enum Command {
         #[command(flatten)]
         run: Run,
     },
+    /// Simulate a project, playing a bench file: what was done to each
+    /// input of the top module, and when.
+    Play {
+        /// The project folder, which holds `creda.toml`.
+        project: PathBuf,
+        /// The bench file, as the editor saves it.
+        bench: PathBuf,
+        /// Write the waveforms of the top module to this VCD file.
+        #[arg(long)]
+        vcd: Option<PathBuf>,
+    },
     /// Check a project: that every module is well formed and that the
     /// project makes a circuit the simulator can run.
     Check {
@@ -171,6 +182,11 @@ fn main() -> ExitCode {
             simulate(&design, &run, delay, vcd.as_deref(), false)
         }
         Command::Compare { design, run } => simulate(&design, &run, Delay::Zero, None, true),
+        Command::Play {
+            project,
+            bench,
+            vcd,
+        } => project::play(&project, &bench, vcd.as_deref()),
         Command::Check { project } => project::check(&project),
         Command::Fmt { project, check } => project::fmt(&project, check),
         Command::Bench {

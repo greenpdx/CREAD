@@ -65,8 +65,8 @@ Each is a proposal until confirmed.
 | Where the logic lives | a session in Rust with no browser in it, as the editor is; the worker is a thin shell round it | so stepping, history and stimulus are tested natively and with property tests |
 | What a session simulates | the project's top module, lowered and elaborated, on the fast engine with zero delay | the engine that runs designs; unit delay and the other engines stay on the command line for now |
 | Which module shows values | the top module only | which instance of a lower module is meant is a phase 4 question |
-| Stimulus | the inputs of the top module. Each is a value the person sets, or a clock with a period. Kept in a file of the project, `bench.ron` | the I/O blocks of the system plan are phase 5; inputs are already there and already drawn |
-| Time | whole units, zero delay. A clock's period is in units, 10 unless set. A change made by hand happens now, and time then moves on one unit so that the next is a separate instant | every change must be somewhere in the waveform |
+| Stimulus | the inputs of the top module. Each is a value the person sets, or a clock with a period. Kept in a file of the project, `bench.ron`, which is the log of a run: each thing done to an input, and when | the I/O blocks of the system plan are phase 5; inputs are already there and already drawn. One file is both the settings and the run, since settings are steps at time zero |
+| Time | whole units, zero delay. A clock's period is in units, 10 unless set. A change made by hand happens now, and does not move time: only stepping, running and waiting do. Where no input is a clock, the page moves time on one unit after each change, so that the next is a separate instant (changed at P1) | every change must be somewhere in the waveform; and a testbench that sets two inputs in one instant could not be played if each set moved time |
 | What is recorded | every port and net of the top module, always; probes only choose what is displayed | the system plan's rule: a probe added later still shows everything |
 | How history is kept | per signal, a list of times and values, in the worker; a time as its distance from the one before, and a clock not at all, since its period gives every edge. A cap on memory; past it, the oldest history is dropped and the page says so | compression and checkpoints are phase 8. Measured at P0: without these two savings a million cycles of the counter would be 64 MB |
 | What the page asks history for | a window of time and a number of pixel columns; it gets, per signal and column, the value and whether it changed within the column | the page never holds the history, only what it draws |
@@ -76,6 +76,61 @@ Each is a proposal until confirmed.
 | An edit while a simulation is open | if only the drawing changed, nothing happens to the run. If the circuit changed, the session is rebuilt, the inputs keep their values, time returns to zero and history is cleared, and the page says so | keeping state across a changed circuit is a research problem; a clear rule is not |
 | A design that is not a circuit, or does not settle | no session; the reason is in the problems list, which already shows the first | nothing new to invent |
 | Step sizes | one clock edge, one cycle, N cycles, run and pause | delta cycles, single events and run until a condition come later; they need the event engine in the session |
+
+## The session at P1
+
+`creda_live` holds a project's top module in the simulator, what drives each input, and the log of what was done.
+
+| What | How |
+| --- | --- |
+| An input | zero until set. Set to a value, of 0, 1, X and Z bits, from text: `12`, `0x1f`, `0b1x0z`, `x`. Or made a clock |
+| A clock | one bit, with an even period in time units. Low when it is made one, rising half a period later. Set to a value, it stops |
+| Time | moves by waiting a number of units, by stepping to the next edge of any clock, or by running cycles of the fastest clock. Every clock edge on the way is applied in order |
+| Reset | time zero, registers powered up as X or as zero, inputs keeping what drives them |
+| The map | every port and net of the top module, by its ID in the drawing, to its value. Found by name: lowering keeps each name, and a test holds that. No table from lowering was needed |
+| The log | each set and each clock, with its time. Written as `bench.ron`, one step to a line |
+| Replay | a log played on the same project, natively or in the browser |
+
+`creda play <project> <bench> [--vcd <file>]` plays a bench from the command line, prints the final values, and writes a VCD of the top module if asked. The plan had this as an option of `creda sim`; that command needs a reference VCD to drive from, so a command of its own is cleaner.
+
+A bench file, in full:
+
+```ron
+Bench(
+  power_up: X,
+  until: 2610,
+  steps: [
+    Step(at: 0, input: "clk", clock: 10),
+    Step(at: 0, input: "rst", value: "1"),
+    Step(at: 0, input: "en", value: "0"),
+    Step(at: 20, input: "rst", value: "0"),
+    Step(at: 20, input: "en", value: "1"),
+    Step(at: 70, input: "en", value: "0"),
+    Step(at: 100, input: "en", value: "1"),
+  ],
+)
+```
+
+This is the sequence of `tests/designs/counter/tb.v`, kept as `tests/projects/counter/bench.ron`.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| The counter driven a step at a time as its testbench drives it | matches the Icarus reference on all 5 ports at all 523 instants, with power-up as X and as zero |
+| The small ALU the same way, 400 sets of inputs, starting from X | matches on all 5 ports at all 801 instants, both power-ups. The project is the one the browser drew at N7, now kept as `tests/projects/mini_alu` |
+| A log written to its file, read, and played | the same values at every instant as the run it came from, for both designs and both power-ups; and the replay's own log is the same file |
+| The kept bench played to a VCD | the VCD reads back as what Icarus has; written twice it is the same bytes; it holds only what changed |
+| Stepping | an edge at a time the count goes on at each rising edge and not at the falling; cycles; time between edges; a clock stopped and started with another period; reset |
+| What cannot be done | an input that is not there, a value too wide, a clock of several bits or of an odd period, a bench for another design, a project that is not a circuit: each refused with its reason, nothing changed and nothing logged |
+| `creda play` | run on the kept bench by `cargo xtask project`, so in CI |
+| Sixteen deliberate breaks | fourteen caught. The other two change nothing that can be seen: the simulator's own clock, which zero delay never reads, and a guard that another already makes |
+
+### Left for later
+
+- An input that is both in and out cannot be driven.
+- A clock has no phase of its own; it starts low when it is made one.
+- A design that stops settling leaves the session where it failed. The page will have to say so and offer a reset, at P4.
 
 ## Design
 
@@ -168,7 +223,8 @@ Each ends in a check that either passes or does not.
 | Milestone | Status |
 | --- | --- |
 | P0 | done Nov 27, 2026 |
-| P1 to P7 | not started |
+| P1 | done Nov 27, 2026 |
+| P2 to P7 | not started |
 
 **P0. A worker.** The simulator loaded in a Web Worker by the page, a message there and back. The questions under "To confirm" answered and written into this document.
 *Done when* `cargo xtask ci` runs a browser test in which the worker simulates the counter of `tests/projects` for a thousand cycles and the page shows the value of `q` it reports.

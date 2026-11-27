@@ -625,6 +625,19 @@ fn project_in(dir: &Path, name: &str) -> Result<()> {
         summary.lines().next().unwrap_or_default()
     );
 
+    // A bench kept with the project must play, from the command line.
+    let bench = dir.join("bench.ron");
+    if bench.is_file() {
+        let played = must(
+            "play",
+            &["play".as_ref(), dir.as_os_str(), bench.as_os_str()],
+        )?;
+        println!(
+            "project {name}: {}",
+            played.lines().next().unwrap_or_default()
+        );
+    }
+
     let design = root.join("tests/designs").join(name);
     if !design.is_dir() {
         println!("project {name}: ok, no design of that name to compare with");

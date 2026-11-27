@@ -53,6 +53,32 @@ pub fn netlist(dir: &Path, top: Option<&str>) -> Result<Netlist, String> {
     elaborate(&design).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
+/// Plays a bench file on a project, and writes the waveforms if asked.
+pub fn play(dir: &Path, bench: &Path, vcd: Option<&Path>) -> Result<(), String> {
+    let (_, project) = read(dir)?;
+    let at = |error: String| format!("{}: {error}", bench.display());
+    let text = fs::read_to_string(bench).map_err(|error| at(error.to_string()))?;
+    let bench = creda_live::bench::read(&text).map_err(at)?;
+    let session = match vcd {
+        Some(path) => {
+            let named = |error: std::io::Error| format!("{}: {error}", path.display());
+            let file = fs::File::create(path).map_err(named)?;
+            creda_live::vcd::play(&project, &bench, std::io::BufWriter::new(file)).map_err(at)?
+        }
+        None => creda_live::Session::replay(&project, &bench, &mut |_| {}).map_err(at)?,
+    };
+    println!(
+        "played {} steps on `{}` to time {}",
+        bench.steps.len(),
+        project.top,
+        session.time()
+    );
+    for (number, signal) in session.signals().iter().enumerate() {
+        println!("  {} = {}", signal.name, session.value(number));
+    }
+    Ok(())
+}
+
 pub fn check(dir: &Path) -> Result<(), String> {
     let (files, project) = read(dir)?;
     let mut problems = 0;

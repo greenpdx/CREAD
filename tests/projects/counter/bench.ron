@@ -1,0 +1,13 @@
+Bench(
+  power_up: X,
+  until: 2610,
+  steps: [
+    Step(at: 0, input: "clk", clock: 10),
+    Step(at: 0, input: "rst", value: "1"),
+    Step(at: 0, input: "en", value: "0"),
+    Step(at: 20, input: "rst", value: "0"),
+    Step(at: 20, input: "en", value: "1"),
+    Step(at: 70, input: "en", value: "0"),
+    Step(at: 100, input: "en", value: "1"),
+  ],
+)

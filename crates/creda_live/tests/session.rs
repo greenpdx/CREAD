@@ -1,0 +1,504 @@
+//! Sessions driven as a hand would drive them, against what Icarus
+//! Verilog made of the same designs and the same stimulus.
+//!
+//! The references are built by `cargo xtask ref`; a test that needs one
+//! that is not there says so and is not counted as a pass.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use creda_core::value::Value;
+use creda_live::bench::{self, Unsized};
+use creda_live::{Drive, Session};
+use creda_schem::Project;
+use creda_schem::file::read_project;
+use creda_sim::PowerUp;
+use creda_wave::vcd::Vcd;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn project(name: &str) -> Project {
+    let dir = root().join("tests/projects").join(name);
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    let module = format!("{name}.ron");
+    read_project(
+        &read(dir.join("creda.toml")),
+        &[(module.clone(), read(dir.join("modules").join(&module)))],
+    )
+    .unwrap()
+}
+
+/// What a session's signals were at every instant something changed.
+#[derive(Default)]
+struct Trace {
+    names: Vec<String>,
+    /// In time order. Several entries may share a time; the last holds.
+    instants: Vec<(u64, Vec<Value>)>,
+}
+
+impl Trace {
+    fn note(&mut self, session: &Session) {
+        if self.names.is_empty() {
+            self.names = session.signals().iter().map(|s| s.name.clone()).collect();
+        }
+        self.instants.push((session.time(), session.values()));
+    }
+
+    /// The values that hold at the end of each instant.
+    fn settled(&self) -> BTreeMap<u64, &Vec<Value>> {
+        self.instants
+            .iter()
+            .map(|(time, values)| (*time, values))
+            .collect()
+    }
+}
+
+/// The reference of a design, if `cargo xtask ref` has built it.
+fn reference(design: &str, power_up: PowerUp) -> Option<Vcd> {
+    let stem = match power_up {
+        PowerUp::X => "ref",
+        PowerUp::Zero => "ref_zero",
+    };
+    let path = root()
+        .join("target/ref")
+        .join(design)
+        .join(format!("{stem}.vcd"));
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some(Vcd::parse(&text).unwrap())
+}
+
+/// Checks a trace against a reference: at every instant of either, each
+/// port of the design has the same value in both. The reference counts
+/// picoseconds and a session nanoseconds. Returns how many instants and
+/// signals were compared.
+fn same_as(trace: &Trace, reference: &Vcd, ports: &[&str], end: u64) -> (usize, usize) {
+    assert_eq!(reference.timescale, "1ps");
+    let codes: Vec<u32> = ports
+        .iter()
+        .map(|port| reference.code(&format!("tb.dut.{port}")).unwrap())
+        .collect();
+    let places: Vec<usize> = ports
+        .iter()
+        .map(|port| trace.names.iter().position(|name| name == port).unwrap())
+        .collect();
+    // The reference, as the values that hold at the end of each instant.
+    let mut theirs: BTreeMap<u64, Vec<Option<Value>>> = BTreeMap::new();
+    let mut now: Vec<Option<Value>> = vec![None; ports.len()];
+    for change in &reference.changes {
+        if let Some(place) = codes.iter().position(|code| *code == change.code) {
+            now[place] = Some(change.value.clone());
+        }
+        assert_eq!(
+            change.time % 1000,
+            0,
+            "the reference keeps to whole nanoseconds"
+        );
+        theirs.insert(change.time / 1000, now.clone());
+    }
+    let ours = trace.settled();
+    let mut times: Vec<u64> = theirs.keys().chain(ours.keys()).copied().collect();
+    times.sort_unstable();
+    times.dedup();
+    assert_eq!(times.last(), Some(&end), "both run to the same time");
+    for time in &times {
+        let their = theirs.range(..=time).next_back().unwrap().1;
+        let our = ours.range(..=time).next_back().unwrap().1;
+        for (place, port) in ports.iter().enumerate() {
+            assert_eq!(
+                Some(&our[places[place]]),
+                their[place].as_ref(),
+                "`{port}` at {time} ns"
+            );
+        }
+    }
+    (times.len(), ports.len())
+}
+
+/// The counter, driven as `tests/designs/counter/tb.v` drives it.
+fn drive_counter(power_up: PowerUp) -> (Session, Trace) {
+    let mut trace = Trace::default();
+    let mut session = Session::new(&project("counter"), power_up).unwrap();
+    {
+        let mut act = |session: &mut Session, what: &dyn Fn(&mut Session) -> Result<(), String>| {
+            what(session).unwrap();
+            trace.note(session);
+        };
+        // reg clk = 0, rst = 1, en = 0; always #5 clk = ~clk;
+        act(&mut session, &|s| s.set_clock("clk", 10));
+        act(&mut session, &|s| s.set_text("rst", "1"));
+        act(&mut session, &|s| s.set_text("en", "0"));
+    }
+    let wait = |session: &mut Session, trace: &mut Trace, cycles: u64| {
+        session
+            .wait_with(cycles * 10, &mut |s| trace.note(s))
+            .unwrap();
+    };
+    let set = |session: &mut Session, trace: &mut Trace, name: &str, text: &str| {
+        session.set_text(name, text).unwrap();
+        trace.note(session);
+    };
+    // repeat (2) @(negedge clk); rst = 0; en = 1;
+    wait(&mut session, &mut trace, 2);
+    set(&mut session, &mut trace, "rst", "0");
+    set(&mut session, &mut trace, "en", "1");
+    // repeat (5) @(negedge clk); en = 0;
+    wait(&mut session, &mut trace, 5);
+    assert_eq!(session.value_of("q"), Some(Value::from_u64(8, 5)));
+    set(&mut session, &mut trace, "en", "0");
+    // repeat (3) @(negedge clk); en = 1;
+    wait(&mut session, &mut trace, 3);
+    assert_eq!(session.value_of("q"), Some(Value::from_u64(8, 5)));
+    set(&mut session, &mut trace, "en", "1");
+    // repeat (250) @(negedge clk); @(negedge clk); $finish;
+    wait(&mut session, &mut trace, 250);
+    assert_eq!(session.value_of("q"), Some(Value::from_u64(8, 255)));
+    assert_eq!(session.value_of("wrap"), Some(Value::from_u64(1, 1)));
+    wait(&mut session, &mut trace, 1);
+    assert_eq!(session.value_of("q"), Some(Value::from_u64(8, 0)));
+    (session, trace)
+}
+
+/// The small ALU, driven as `tests/designs/mini_alu/tb.v` drives it.
+fn drive_alu(power_up: PowerUp) -> (Session, Trace) {
+    let mut trace = Trace::default();
+    let mut session = Session::new(&project("mini_alu"), power_up).unwrap();
+    // Nothing is given a value before the first #5.
+    for input in ["a", "b", "op"] {
+        session.set_text(input, "x").unwrap();
+    }
+    trace.note(&session);
+    let mut seed: u32 = 0x1234_5678;
+    for i in 0..400u32 {
+        session.wait_with(5, &mut |s| trace.note(s)).unwrap();
+        let (a, b) = match i {
+            0 => (0x00, 0x00),
+            1 => (0xff, 0x01),
+            2 => (0x80, 0x80),
+            3 => (0x55, 0xaa),
+            4 => (0x7f, 0x7f),
+            _ => {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let a = (seed >> 16) & 0xff;
+                (a, if i % 7 == 0 { a } else { (seed >> 8) & 0xff })
+            }
+        };
+        session.set("a", Value::from_u64(8, u64::from(a))).unwrap();
+        session.set("b", Value::from_u64(8, u64::from(b))).unwrap();
+        session
+            .set("op", Value::from_u64(2, u64::from(i & 3)))
+            .unwrap();
+        trace.note(&session);
+        session.wait_with(5, &mut |s| trace.note(s)).unwrap();
+    }
+    (session, trace)
+}
+
+#[test]
+fn the_counter_by_hand_matches_icarus() {
+    for power_up in [PowerUp::X, PowerUp::Zero] {
+        let (session, trace) = drive_counter(power_up);
+        assert_eq!(session.time(), 2610);
+        let Some(reference) = reference("counter", power_up) else {
+            panic!("no reference for the counter; run `cargo xtask ref counter` first");
+        };
+        let compared = same_as(&trace, &reference, &["clk", "rst", "en", "q", "wrap"], 2610);
+        assert_eq!(compared, (523, 5), "instants and signals compared");
+    }
+}
+
+#[test]
+fn the_alu_by_hand_matches_icarus() {
+    for power_up in [PowerUp::X, PowerUp::Zero] {
+        let (session, trace) = drive_alu(power_up);
+        assert_eq!(session.time(), 4000);
+        let Some(reference) = reference("mini_alu", power_up) else {
+            panic!("no reference for the ALU; run `cargo xtask ref mini_alu` first");
+        };
+        let compared = same_as(&trace, &reference, &["a", "b", "op", "y", "zero"], 4000);
+        assert_eq!(compared, (801, 5), "instants and signals compared");
+    }
+}
+
+/// Plays a bench and gives the trace.
+fn replayed(project: &Project, bench: &Unsized) -> (Session, Trace) {
+    let mut trace = Trace::default();
+    let session = Session::replay(project, bench, &mut |s| trace.note(s)).unwrap();
+    (session, trace)
+}
+
+#[test]
+fn a_log_played_again_gives_the_same_run() {
+    for (name, drive) in [
+        ("counter", drive_counter as fn(PowerUp) -> (Session, Trace)),
+        ("mini_alu", drive_alu),
+    ] {
+        for power_up in [PowerUp::X, PowerUp::Zero] {
+            let (session, trace) = drive(power_up);
+            // Through the file, as it would be saved.
+            let text = bench::write(&session.bench());
+            let read = bench::read(&text).unwrap();
+            let (again, replay) = replayed(&project(name), &read);
+            assert_eq!(again.time(), session.time());
+            assert_eq!(again.values(), session.values());
+            assert_eq!(
+                replay.settled(),
+                trace.settled(),
+                "{name}: the same values at every instant"
+            );
+            // And the log of the replay is the log it was played from.
+            assert_eq!(bench::write(&again.bench()), text);
+        }
+    }
+    // What the counter's log looks like.
+    let text = bench::write(&drive_counter(PowerUp::X).0.bench());
+    assert_eq!(
+        text,
+        r#"Bench(
+  power_up: X,
+  until: 2610,
+  steps: [
+    Step(at: 0, input: "clk", clock: 10),
+    Step(at: 0, input: "rst", value: "1"),
+    Step(at: 0, input: "en", value: "0"),
+    Step(at: 20, input: "rst", value: "0"),
+    Step(at: 20, input: "en", value: "1"),
+    Step(at: 70, input: "en", value: "0"),
+    Step(at: 100, input: "en", value: "1"),
+  ],
+)
+"#
+    );
+}
+
+/// The bench kept with the counter of `tests/projects` is the log of
+/// its testbench's sequence, and the VCD written from it is the run.
+#[test]
+fn a_bench_file_plays_to_a_vcd_that_matches_icarus() {
+    let kept = std::fs::read_to_string(root().join("tests/projects/counter/bench.ron")).unwrap();
+    assert_eq!(kept, bench::write(&drive_counter(PowerUp::X).0.bench()));
+    let read = bench::read(&kept).unwrap();
+    let mut out = Vec::new();
+    let session = creda_live::vcd::play(&project("counter"), &read, &mut out).unwrap();
+    assert_eq!(session.time(), 2610);
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.starts_with("$version CReda $end\n$timescale 1ns $end\n$scope module counter $end\n")
+    );
+    assert!(
+        text.ends_with("\n#2610\n"),
+        "the file runs to the end of the bench"
+    );
+    // Written twice, the same bytes.
+    let mut again = Vec::new();
+    creda_live::vcd::play(&project("counter"), &read, &mut again).unwrap();
+    assert_eq!(String::from_utf8(again).unwrap(), text);
+
+    // Read back as a trace, it is what Icarus has.
+    let vcd = Vcd::parse(&text).unwrap();
+    let names = ["clk", "rst", "en", "q", "wrap", "next", "one"];
+    let codes: Vec<u32> = names
+        .iter()
+        .map(|name| vcd.code(&format!("counter.{name}")).unwrap())
+        .collect();
+    let mut trace = Trace {
+        names: names.map(str::to_owned).to_vec(),
+        instants: Vec::new(),
+    };
+    let mut now: Vec<Value> = codes
+        .iter()
+        .map(|code| Value::zeros(vcd.widths[*code as usize]))
+        .collect();
+    for change in &vcd.changes {
+        let place = codes.iter().position(|code| *code == change.code).unwrap();
+        now[place] = change.value.clone();
+        trace.instants.push((change.time, now.clone()));
+    }
+    // The writer leaves out what did not change: far fewer lines than
+    // seven signals at 523 instants.
+    assert!(vcd.changes.len() < 1400, "{}", vcd.changes.len());
+    trace.instants.push((2610, now));
+    let reference = reference("counter", PowerUp::X).expect("run `cargo xtask ref counter` first");
+    same_as(&trace, &reference, &["clk", "rst", "en", "q", "wrap"], 2610);
+}
+
+#[test]
+fn a_clock_is_stepped_an_edge_at_a_time() {
+    let mut session = Session::new(&project("counter"), PowerUp::Zero).unwrap();
+    let q = |session: &Session| session.value_of("q").unwrap().to_u64();
+    let clk = |session: &Session| session.value_of("clk").unwrap().to_u64();
+    // With no clock there is no edge to step to.
+    assert_eq!(session.next_edge(), None);
+    assert_eq!(session.step_edge(), Ok(false));
+    assert_eq!(session.run(3), Ok(false));
+    assert_eq!(session.time(), 0);
+    // Inputs start at zero; registers were powered up as zero.
+    assert_eq!((q(&session), clk(&session)), (Some(0), Some(0)));
+
+    session.set_text("en", "1").unwrap();
+    session.set_clock("clk", 10).unwrap();
+    assert_eq!((session.next_edge(), session.cycle()), (Some(5), Some(10)));
+    // Up: the count goes on. Down: nothing.
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        assert_eq!(session.step_edge(), Ok(true));
+        seen.push((session.time(), clk(&session).unwrap(), q(&session).unwrap()));
+    }
+    assert_eq!(
+        seen,
+        [
+            (5, 1, 1),
+            (10, 0, 1),
+            (15, 1, 2),
+            (20, 0, 2),
+            (25, 1, 3),
+            (30, 0, 3)
+        ]
+    );
+    // Whole cycles, and time that passes between edges.
+    assert_eq!(session.run(10), Ok(true));
+    assert_eq!((session.time(), q(&session)), (130, Some(13)));
+    session.wait(4).unwrap();
+    assert_eq!(
+        (session.time(), q(&session), session.next_edge()),
+        (134, Some(13), Some(135))
+    );
+    session.wait(1).unwrap();
+    assert_eq!(q(&session), Some(14));
+
+    // A clock given a value stops; made a clock again it starts low
+    // from now, with another period.
+    session.set_text("clk", "0").unwrap();
+    assert_eq!(session.next_edge(), None);
+    session.wait(100).unwrap();
+    assert_eq!((session.time(), q(&session)), (235, Some(14)));
+    session.set_clock("clk", 4).unwrap();
+    assert_eq!(
+        session.inputs()[0].drive,
+        Drive::Clock {
+            period: 4,
+            since: 235
+        }
+    );
+    session.wait(4).unwrap();
+    assert_eq!((clk(&session), q(&session)), (Some(0), Some(15)));
+
+    // Reset: time zero, registers as said, inputs as they were.
+    session.reset(PowerUp::X).unwrap();
+    assert_eq!(
+        (session.time(), q(&session), session.power_up()),
+        (0, None, PowerUp::X)
+    );
+    assert_eq!(session.value_of("en").unwrap().to_u64(), Some(1));
+    assert_eq!(session.next_edge(), Some(2));
+    assert_eq!(
+        bench::write(&session.bench()),
+        "Bench(\n  power_up: X,\n  until: 0,\n  steps: [\n    Step(at: 0, input: \"clk\", clock: 4),\n    Step(at: 0, input: \"rst\", value: \"0\"),\n    Step(at: 0, input: \"en\", value: \"1\"),\n  ],\n)\n"
+    );
+    // No reset was given, so the count is unknown and stays so.
+    session.run(5).unwrap();
+    assert_eq!(session.value_of("q").unwrap().to_string(), "xxxxxxxx");
+}
+
+#[test]
+fn what_cannot_be_done_says_why() {
+    let mut session = Session::new(&project("mini_alu"), PowerUp::X).unwrap();
+    let before = session.values();
+    for (result, reason) in [
+        (
+            session.set_text("y", "1"),
+            "the top module has no input `y`",
+        ),
+        (
+            session.set_text("c", "1"),
+            "the top module has no input `c`",
+        ),
+        (session.set_text("a", "256"), "`256` does not fit in 8 bits"),
+        (
+            session.set("a", Value::from_u64(4, 1)),
+            "`a` is 8 bits wide and the value is 4",
+        ),
+        (
+            session.set_clock("a", 10),
+            "`a` is 8 bits wide; a clock is one bit",
+        ),
+        (
+            session.set_clock("nothing", 10),
+            "the top module has no input `nothing`",
+        ),
+    ] {
+        assert_eq!(result, Err(reason.to_owned()));
+    }
+    assert_eq!(session.values(), before);
+    assert!(
+        session.bench().steps.is_empty(),
+        "nothing refused is logged"
+    );
+
+    let mut counter = Session::new(&project("counter"), PowerUp::X).unwrap();
+    for period in [0, 1, 7] {
+        assert_eq!(
+            counter.set_clock("clk", period),
+            Err(format!(
+                "a clock's period is an even number of time units, 2 or more, not {period}"
+            ))
+        );
+    }
+
+    // A bench for another design.
+    let wrong = bench::read(
+        r#"Bench(power_up: X, until: 9, steps: [Step(at: 3, input: "clk", clock: 10)])"#,
+    )
+    .unwrap();
+    let error = Session::replay(&project("mini_alu"), &wrong, &mut |_| {})
+        .err()
+        .unwrap();
+    assert_eq!(error, "at 3: the top module has no input `clk`");
+
+    // A project that is not a circuit.
+    let mut broken = project("counter");
+    broken.top = "gone".into();
+    assert!(Session::new(&broken, PowerUp::X).is_err());
+}
+
+#[test]
+fn every_port_and_net_of_the_drawing_has_a_value() {
+    let project = project("counter");
+    let session = Session::new(&project, PowerUp::Zero).unwrap();
+    let module = &project.modules["counter"];
+    let drawn: Vec<&str> = module
+        .ports
+        .iter()
+        .map(|port| port.id.as_str())
+        .chain(module.nets.iter().map(|net| net.id.as_str()))
+        .collect();
+    let mapped: Vec<&str> = session.signals().iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(mapped, drawn);
+    let names: Vec<(&str, u32)> = session
+        .signals()
+        .iter()
+        .map(|s| (s.name.as_str(), s.width))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("clk", 1),
+            ("rst", 1),
+            ("en", 1),
+            ("q", 8),
+            ("wrap", 1),
+            ("next", 8),
+            ("one", 8)
+        ]
+    );
+    // The constant is 1 and the adder has added it, with no clock yet.
+    assert_eq!(session.value_of("one").unwrap().to_u64(), Some(1));
+    assert_eq!(session.value_of("next").unwrap().to_u64(), Some(1));
+    let inputs: Vec<&str> = session
+        .inputs()
+        .iter()
+        .map(|input| input.name.as_str())
+        .collect();
+    assert_eq!(inputs, ["clk", "rst", "en"]);
+}

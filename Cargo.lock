@@ -219,6 +219,7 @@ dependencies = [
  "clap",
  "creda_core",
  "creda_hdl",
+ "creda_live",
  "creda_schem",
  "creda_sim",
  "creda_wave",
@@ -239,6 +240,18 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "creda_live"
+version = "0.1.0"
+dependencies = [
+ "creda_core",
+ "creda_schem",
+ "creda_sim",
+ "creda_wave",
+ "ron",
+ "serde",
 ]
 
 [[package]]

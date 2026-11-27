@@ -1,0 +1,3 @@
+name = "mini_alu"
+top = "mini_alu"
+format = 1
