@@ -1,0 +1,34 @@
+grid 6.19,1.81 every 16.52
+line bus 88.77,166.97 187.87,166.97
+line bus 138.32,166.97 138.32,233.03
+line bus 138.32,233.03 187.87,233.03
+line wire 253.94,166.97 320,166.97
+line wire 320,166.97 320,183.48
+line wire 320,183.48 386.06,183.48
+line bus 253.94,233.03 320,233.03
+line bus 320,233.03 320,200
+line bus 320,200 386.06,200
+line bus 452.13,183.48 551.23,183.48
+rect body 206.04,154.58 29.73x24.77
+text name 220.9,146.32 center 11.56 "tap2"
+text value 220.9,166.97 center 8.26 "[3]"
+line pin 187.87,166.97 206.04,166.97
+line pin 253.94,166.97 235.77,166.97
+rect body 206.04,220.65 29.73x24.77
+text name 220.9,212.39 center 11.56 "tap1"
+text value 220.9,233.03 center 8.26 "[7:4]"
+line pin 187.87,233.03 206.04,233.03
+line pin 253.94,233.03 235.77,233.03
+rect body 404.23,171.1 29.73x41.29
+text name 419.1,162.84 center 11.56 "join1"
+text value 419.1,191.74 center 8.26 "[4:0]"
+line pin 386.06,183.48 404.23,183.48
+text pin-name 388.54,178.53 start 7.43 "HIGH"
+line pin 386.06,200 404.23,200
+text pin-name 388.54,195.05 start 7.43 "LOW"
+line pin 452.13,183.48 433.96,183.48
+line port 88.77,166.97 72.26,166.97
+text port-name 68.13,166.97 end 11.56 "q"
+line port 551.23,183.48 567.74,183.48
+text port-name 571.87,183.48 start 11.56 "y"
+marker junction 138.32,166.97 r2.48

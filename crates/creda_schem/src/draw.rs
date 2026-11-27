@@ -243,6 +243,8 @@ pub const CLOSEST_DOTS: f64 = 8.0;
 /// How far the body of a symbol is in from its pins, and from its top
 /// and bottom, in grid units.
 const STUB: f64 = 0.5;
+/// The same for a tap or a joiner, whose body is narrow.
+const SMALL_STUB: f64 = 1.1;
 const INSET: f64 = 0.25;
 /// How long the line of a port is.
 const PORT: f64 = 1.0;
@@ -465,10 +467,42 @@ impl Scene {
                 symbol,
                 name: instance.name.clone(),
                 kind: instance.of.clone(),
-                value: (instance.of == "const").then(|| {
-                    let value = instance.params.get("VALUE");
-                    value.map_or("0".to_owned(), ToString::to_string)
-                }),
+                value: {
+                    // A parameter of the instance as a number here, or
+                    // the block's default where it is not given.
+                    let number = |name: &str, default: u64| match instance.params.get(name) {
+                        Some(value) => value.eval(params).ok(),
+                        None => Some(default),
+                    };
+                    let range = |high: Option<u64>, low: Option<u64>| match (high, low) {
+                        (Some(high), Some(low)) if high == low => format!("[{low}]"),
+                        (Some(high), Some(low)) => format!("[{high}:{low}]"),
+                        _ => "[?]".to_owned(),
+                    };
+                    match instance.of.as_str() {
+                        "const" => {
+                            let value = instance.params.get("VALUE");
+                            Some(value.map_or("0".to_owned(), ToString::to_string))
+                        }
+                        // A tap is known by the bits it takes, and a
+                        // joiner by the bus it makes.
+                        "slice" => {
+                            let (low, width) = (number("OFFSET", 0), number("WIDTH", 1));
+                            let high = low
+                                .zip(width)
+                                .and_then(|(low, width)| (low + width).checked_sub(1));
+                            Some(range(high, low))
+                        }
+                        "join" => {
+                            let (low, high) = (number("LOW_WIDTH", 1), number("HIGH_WIDTH", 1));
+                            let top = low
+                                .zip(high)
+                                .and_then(|(low, high)| (low + high).checked_sub(1));
+                            Some(range(top, Some(0)))
+                        }
+                        _ => None,
+                    }
+                },
             });
         }
         for port in &module.ports {
@@ -780,9 +814,14 @@ impl Scene {
                     ..
                 } => {
                     let (width, height) = (f64::from(symbol.width), f64::from(symbol.height));
+                    // A tap and a joiner are drawn small: a narrow body
+                    // with what it does written in it, and no kind
+                    // under it. A tap's two pins need no names.
+                    let small = kind == "slice" || kind == "join";
+                    let stub = if small { SMALL_STUB } else { STUB };
                     let body = Rect::around([
-                        turned(place, STUB, INSET),
-                        turned(place, width - STUB, height - INSET),
+                        turned(place, stub, INSET),
+                        turned(place, width - stub, height - INSET),
                     ])
                     .expect("two points");
                     // The name is above the body and the kind below it, clear
@@ -809,20 +848,22 @@ impl Scene {
                         Align::Center,
                         Style::Name,
                     );
-                    text(
-                        &mut items,
-                        ((body.x0 + body.x1) / 2.0, body.y1 + above - 0.1),
-                        kind,
-                        0.45,
-                        Align::Center,
-                        Style::Kind,
-                    );
+                    if !small {
+                        text(
+                            &mut items,
+                            ((body.x0 + body.x1) / 2.0, body.y1 + above - 0.1),
+                            kind,
+                            0.45,
+                            Align::Center,
+                            Style::Kind,
+                        );
+                    }
                     if let Some(value) = value {
                         text(
                             &mut items,
                             ((body.x0 + body.x1) / 2.0, (body.y0 + body.y1) / 2.0),
                             value,
-                            0.7,
+                            if small { 0.5 } else { 0.7 },
                             Align::Center,
                             Style::Value,
                         );
@@ -857,9 +898,14 @@ impl Scene {
                         line(
                             &mut items,
                             turned(place, dx, dy),
-                            turned(place, dx + inward * STUB, dy),
+                            turned(place, dx + inward * stub, dy),
                             style,
                         );
+                        // Of a joiner the two that come in are named,
+                        // to tell them apart.
+                        if kind == "slice" || (small && pin.dir != Dir::In) {
+                            continue;
+                        }
                         // The name is just inside the body, and reads
                         // away from the pin.
                         let align = match (place.rot, inward > 0.0) {
@@ -868,7 +914,11 @@ impl Scene {
                             _ => Align::Center,
                         };
                         let reach = if align == Align::Center { 0.55 } else { 0.15 };
-                        let at = turned(place, dx + inward * (STUB + reach), dy);
+                        // Outside a small body, along the pin's line.
+                        let at = match small {
+                            true => turned(place, dx + inward * 0.15, dy - 0.3),
+                            false => turned(place, dx + inward * (STUB + reach), dy),
+                        };
                         text(&mut items, at, &pin.name, 0.45, align, Style::PinName);
                     }
                 }

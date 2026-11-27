@@ -499,3 +499,86 @@ fn junctions_are_where_wires_join_and_not_where_they_carry_on() {
         []
     );
 }
+
+/// Taps and a joiner, as the editor puts them down: four bits of the
+/// count, one bit of it, and the two joined the other way up.
+const TAPS: &str = r#"Module(
+  name: "taps",
+  params: [
+    Param(name: "W", default: 8),
+  ],
+  ports: [
+    Port(id: "p_q", name: "q", dir: In, width: "W"),
+    Port(id: "p_y", name: "y", dir: Out, width: 5),
+  ],
+  instances: [
+    Inst(id: "u_bit", name: "tap2", of: "slice", params: {"IN_WIDTH": "W", "OFFSET": 3, "WIDTH": 1}, conn: {"A": "p_q", "Y": "n_bit"}),
+    Inst(id: "u_high", name: "tap1", of: "slice", params: {"IN_WIDTH": "W", "OFFSET": "W - 4", "WIDTH": 4}, conn: {"A": "p_q", "Y": "n_high"}),
+    Inst(id: "u_join", name: "join1", of: "join", params: {"HIGH_WIDTH": 1, "LOW_WIDTH": 4}, conn: {"HIGH": "n_bit", "LOW": "n_high", "Y": "p_y"}),
+  ],
+  nets: [
+    Net(id: "n_bit", name: "q_3", width: 1),
+    Net(id: "n_high", name: "q_7_4", width: 4),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_q", x: 2, y: 4, rot: 0),
+      Place(of: "p_y", x: 30, y: 5, rot: 0),
+      Place(of: "u_bit", x: 8, y: 3, rot: 0),
+      Place(of: "u_high", x: 8, y: 7, rot: 0),
+      Place(of: "u_join", x: 20, y: 4, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_1", net: "p_q", path: [(2, 4), (8, 4)]),
+      Wire(id: "w_2", net: "p_q", path: [(5, 4), (5, 8), (8, 8)]),
+      Wire(id: "w_3", net: "n_bit", path: [(12, 4), (16, 4), (16, 5), (20, 5)]),
+      Wire(id: "w_4", net: "n_high", path: [(12, 8), (16, 8), (16, 6), (20, 6)]),
+      Wire(id: "w_5", net: "p_y", path: [(24, 5), (30, 5)]),
+    ],
+  ),
+)"#;
+
+#[test]
+fn taps_and_a_joiner_draw_as_kept() {
+    let module = read_module(TAPS).unwrap();
+    assert_eq!(
+        disagreements(&module, &LibrarySymbols),
+        Vec::<String>::new()
+    );
+    assert_eq!(unrouted(&module, &LibrarySymbols), []);
+    let scene = scene(&module);
+    let mut view = view(1.0);
+    view.fit(scene.bounds().unwrap());
+    let text = dump(&scene.draw(&view));
+    golden("taps.txt", &text);
+    // Each is known by its bits, written in it: the range a tap takes,
+    // worked out from the module's parameters, and the bus a joiner
+    // makes. Neither has its kind written under it.
+    let values: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(" value "))
+        .map(|line| line.rsplit(' ').next().unwrap())
+        .collect();
+    assert_eq!(values, ["\"[3]\"", "\"[7:4]\"", "\"[4:0]\""], "{text}");
+    assert!(
+        !text.contains("\"slice\"") && !text.contains("\"join\""),
+        "{text}"
+    );
+    // A joiner's pins are named, the upper bits at the top; a tap's
+    // two are not.
+    assert!(
+        text.contains("\"HIGH\"") && text.contains("\"LOW\""),
+        "{text}"
+    );
+    assert!(!text.contains("\"A\"") && !text.contains("\"Y\""), "{text}");
+    let at = |name: &str| {
+        let symbol = creda_schem::symbol::Symbols::symbol(&LibrarySymbols, "join").unwrap();
+        let pin = symbol
+            .pins
+            .into_iter()
+            .find(|pin| pin.name == name)
+            .unwrap();
+        (pin.dx, pin.dy)
+    };
+    assert_eq!([at("HIGH"), at("LOW"), at("Y")], [(0, 1), (0, 2), (4, 1)]);
+}

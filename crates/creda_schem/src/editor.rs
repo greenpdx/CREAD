@@ -1613,6 +1613,378 @@ impl Editor {
             .then_some(first)
     }
 
+    /// The ports and nets that have a wire or a port selected, each
+    /// once, with a point on each to join it at: the end furthest right
+    /// of its selected wires, or the port. In order down the sheet.
+    fn selected_signals(&self) -> Vec<(Id, Point)> {
+        let module = self.document.module();
+        let mut found: BTreeMap<Id, Point> = BTreeMap::new();
+        let mut note = |signal: &Id, at: Point| {
+            let best = found.entry(signal.clone()).or_insert(at);
+            if at.0 > best.0 {
+                *best = at;
+            }
+        };
+        for id in &self.selection {
+            if let Some(wire) = module.geometry.wires.iter().find(|wire| wire.id == *id) {
+                for end in [wire.path.first(), wire.path.last()].into_iter().flatten() {
+                    note(&wire.net, *end);
+                }
+            } else if let Some(place) = module.geometry.places.iter().find(|place| place.of == *id)
+                && module.ports.iter().any(|port| port.id == *id)
+            {
+                note(id, (place.x, place.y));
+            }
+        }
+        let mut signals: Vec<(Id, Point)> = found.into_iter().collect();
+        signals.sort_by_key(|(_, at)| (at.1, at.0));
+        signals
+    }
+
+    /// Applies the first of some groups of commands that is not
+    /// refused: the fullest is given first, and plainer ones after it.
+    /// Returns which was applied.
+    fn apply_first(&mut self, groups: Vec<Vec<Command>>) -> Option<usize> {
+        for (number, group) in groups.iter().enumerate() {
+            if self.document.apply(group, &self.parts).is_ok() {
+                self.message = None;
+                self.changed();
+                return Some(number);
+            }
+        }
+        None
+    }
+
+    /// Puts a tap on a port or net: a `slice` that takes the bits of
+    /// `range`, written as `7:4` or as `3` for one bit, with a new net
+    /// on its output. It is put down near the bus, joined to it where a
+    /// plain wire can be drawn, and left selected.
+    fn tap(&mut self, signal: &str, range: &str) -> bool {
+        let text = range.trim().trim_start_matches('[').trim_end_matches(']');
+        let bits = |text: &str| text.trim().parse::<u64>().ok();
+        let parsed = match text.split_once(':') {
+            Some((high, low)) => bits(high).zip(bits(low)),
+            None => bits(text).map(|bit| (bit, bit)),
+        };
+        let Some((high, low)) = parsed.filter(|(high, low)| high >= low) else {
+            self.message = Some(format!(
+                "`{range}` is not a range of bits: write it as 7:4, or as 3 for one bit"
+            ));
+            return false;
+        };
+        let module = self.document.module();
+        let Some(width) = module.signal_width(signal).cloned() else {
+            self.message = Some(format!("there is no port or net `{signal}`"));
+            return false;
+        };
+        let name = self.signal_name(signal);
+        if let Ok(wide) = width.eval(&self.params())
+            && high >= wide
+        {
+            self.message = Some(format!(
+                "bits {high} to {low} are past the end of `{name}`, which is {wide} bits wide"
+            ));
+            return false;
+        }
+        // Where the bus is: a point of the wire of it that starts
+        // highest and furthest left, so that a second tap finds the
+        // wire the first did; or its port.
+        let wires = module.geometry.wires.iter();
+        let wire = wires
+            .filter(|wire| wire.net == signal)
+            .min_by_key(|wire| wire.path.first().map(|at| (at.1, at.0)));
+        let on_wire = wire.and_then(|wire| {
+            let (a, b) = (*wire.path.first()?, *wire.path.get(1)?);
+            // A grid point of its first stretch, off the end if it can be.
+            let step = |from: i32, to: i32| from + (to - from).signum();
+            Some((step(a.0, b.0), step(a.1, b.1)))
+        });
+        let port = module
+            .geometry
+            .places
+            .iter()
+            .find(|place| place.of == signal);
+        let Some(from) = on_wire.or(port.map(|place| (place.x, place.y))) else {
+            self.message = Some(format!("`{name}` is not on the sheet to put a tap on"));
+            return false;
+        };
+        let taken: Vec<&str> = module
+            .ports
+            .iter()
+            .map(|port| port.name.as_str())
+            .chain(module.nets.iter().map(|net| net.name.as_str()))
+            .collect();
+        let stem = match high == low {
+            true => format!("{name}_{low}"),
+            false => format!("{name}_{high}_{low}"),
+        };
+        let net_name = match taken.contains(&stem.as_str()) {
+            false => stem,
+            true => Self::new_name(&format!("{stem}_"), taken.into_iter()),
+        };
+        let instance_name = Self::new_name(
+            "tap",
+            module.instances.iter().map(|each| each.name.as_str()),
+        );
+        // Rows where nothing is put down already.
+        let places = &module.geometry.places;
+        let free = |row: &i32| {
+            let at = (from.0 + 2, from.1 + 2 + 3 * row);
+            let near = |place: &crate::model::Place| {
+                (place.x - at.0).abs() < 6 && (place.y - at.1).abs() < 3
+            };
+            !places.iter().any(near)
+        };
+        let rows: Vec<i32> = (0..40).filter(free).take(8).collect();
+        let instance = self.new_id('u', &[]);
+        let net = self.new_id('n', &[]);
+        let wire_in = self.new_id('w', &[]);
+        let wire_out = self.new_id('w', std::slice::from_ref(&wire_in));
+        let taps = high - low + 1;
+        // Below the bus and a little along, and further down while
+        // something is in the way; then without its wires.
+        let group = |row: i32, wires: bool| {
+            let at = (from.0 + 2, from.1 + 2 + 3 * row);
+            let mut group = vec![
+                Command::AddNet {
+                    net: Net {
+                        id: net.clone(),
+                        name: net_name.clone(),
+                        width: Expr::Int(taps),
+                        note: String::new(),
+                    },
+                },
+                Command::AddInstance {
+                    instance: Instance {
+                        id: instance.clone(),
+                        name: instance_name.clone(),
+                        of: "slice".to_owned(),
+                        params: BTreeMap::from([
+                            ("IN_WIDTH".to_owned(), width.clone()),
+                            ("OFFSET".to_owned(), Expr::Int(low)),
+                            ("WIDTH".to_owned(), Expr::Int(taps)),
+                        ]),
+                        conn: BTreeMap::from([
+                            ("A".to_owned(), signal.to_owned()),
+                            ("Y".to_owned(), net.clone()),
+                        ]),
+                        note: String::new(),
+                    },
+                },
+                Command::SetPlace {
+                    of: instance.clone(),
+                    place: Some((at.0, at.1, 0)),
+                },
+            ];
+            if wires {
+                group.push(Command::AddWire {
+                    wire: Wire {
+                        id: wire_in.clone(),
+                        net: signal.to_owned(),
+                        path: vec![from, (from.0, at.1 + 1), (at.0, at.1 + 1)],
+                        hand: false,
+                    },
+                });
+                // A short wire out, to take on from.
+                group.push(Command::AddWire {
+                    wire: Wire {
+                        id: wire_out.clone(),
+                        net: net.clone(),
+                        path: vec![(at.0 + 4, at.1 + 1), (at.0 + 6, at.1 + 1)],
+                        hand: false,
+                    },
+                });
+            }
+            group
+        };
+        let mut groups: Vec<Vec<Command>> = rows.iter().map(|row| group(*row, true)).collect();
+        groups.push(group(rows.first().copied().unwrap_or(0), false));
+        match self.apply_first(groups) {
+            Some(_) => {
+                self.selection = BTreeSet::from([instance]);
+                true
+            }
+            None => {
+                self.message = Some(format!("a tap could not be put on `{name}`"));
+                false
+            }
+        }
+    }
+
+    /// Joins the nets that have wires or ports selected into a bus of
+    /// this name: the one highest on the sheet is its upper bits, and
+    /// so on down. A `join` takes two, so more than two are joined by
+    /// one after another.
+    fn join(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        let signals = self.selected_signals();
+        if signals.len() < 2 {
+            self.message = Some("select wires of two nets or more to join".to_owned());
+            return false;
+        }
+        let mut chars = name.chars();
+        let named = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !named {
+            self.message = Some(format!(
+                "`{name}` cannot name a bus: letters, digits and `_`, not starting with a digit"
+            ));
+            return false;
+        }
+        let module = self.document.module();
+        let mut names: Vec<String> = module
+            .ports
+            .iter()
+            .map(|port| port.name.clone())
+            .chain(module.nets.iter().map(|net| net.name.clone()))
+            .collect();
+        if names.iter().any(|each| each == name) {
+            self.message = Some(format!("there is already a port or net `{name}`"));
+            return false;
+        }
+        let widths: BTreeMap<Id, Expr> = signals
+            .iter()
+            .map(|(id, _)| {
+                let width = module.signal_width(id).cloned();
+                (id.clone(), width.unwrap_or(Expr::Int(1)))
+            })
+            .collect();
+        let width_of = |id: &str| widths[id].clone();
+        let sum = |a: &Expr, b: &Expr| match (a, b) {
+            (Expr::Int(a), Expr::Int(b)) => Expr::Int(a + b),
+            _ => Expr::Add(Box::new(a.clone()), Box::new(b.clone())),
+        };
+        let mut instance_names: Vec<String> = module
+            .instances
+            .iter()
+            .map(|each| each.name.clone())
+            .collect();
+        // To the right of what is joined, level with the top of it.
+        let right = signals.iter().map(|(_, at)| at.0).max().unwrap_or(0);
+
+        // From the bottom up: the lowest is the lowest bits.
+        let mut order = signals.clone();
+        order.reverse();
+        // The IDs and names of what will be made: for each joiner, its
+        // own, its net's, and three wires'.
+        let mut made: Vec<Id> = Vec::new();
+        for kind in ['u', 'n', 'w', 'w', 'w'].repeat(order.len() - 1) {
+            let id = self.new_id(kind, &made);
+            made.push(id);
+        }
+        let mut step_names = Vec::new();
+        for step in 1..order.len() {
+            let net_name = match step + 1 == order.len() {
+                true => name.to_owned(),
+                false => Self::new_name(&format!("{name}_"), names.iter().map(String::as_str)),
+            };
+            names.push(net_name.clone());
+            let instance_name = Self::new_name("join", instance_names.iter().map(String::as_str));
+            instance_names.push(instance_name.clone());
+            step_names.push((net_name, instance_name));
+        }
+        // Everything to do, with the joiners `along` to the right of
+        // where the wires end, with wires to them or without.
+        let build = |along: i32, wires: bool| -> Vec<Command> {
+            let mut group = Vec::new();
+            let (mut low, mut low_at) = order[0].clone();
+            let mut low_width = width_of(&low);
+            for (step, (high, high_at)) in order.iter().enumerate().skip(1) {
+                let ids = &made[(step - 1) * 5..step * 5];
+                let (instance, net) = (ids[0].clone(), ids[1].clone());
+                let (net_name, instance_name) = step_names[step - 1].clone();
+                let high_width = width_of(high);
+                let width = sum(&low_width, &high_width);
+                // Level with the upper of the two, so that its wire
+                // runs straight in.
+                let at = (right + along + 8 * (step as i32 - 1), high_at.1 - 1);
+                group.extend([
+                    Command::AddNet {
+                        net: Net {
+                            id: net.clone(),
+                            name: net_name,
+                            width: width.clone(),
+                            note: String::new(),
+                        },
+                    },
+                    Command::AddInstance {
+                        instance: Instance {
+                            id: instance.clone(),
+                            name: instance_name,
+                            of: "join".to_owned(),
+                            params: BTreeMap::from([
+                                ("LOW_WIDTH".to_owned(), low_width.clone()),
+                                ("HIGH_WIDTH".to_owned(), high_width),
+                            ]),
+                            conn: BTreeMap::from([
+                                ("LOW".to_owned(), low.clone()),
+                                ("HIGH".to_owned(), high.clone()),
+                                ("Y".to_owned(), net.clone()),
+                            ]),
+                            note: String::new(),
+                        },
+                    },
+                    Command::SetPlace {
+                        of: instance,
+                        place: Some((at.0, at.1, 0)),
+                    },
+                ]);
+                // A wire to each of its pins from where the net was
+                // picked up: along, then up or down clear of the pins,
+                // then in. And a short one out of the last.
+                let pins = [
+                    (high.clone(), *high_at, (at.0, at.1 + 1), &ids[2]),
+                    (low.clone(), low_at, (at.0, at.1 + 2), &ids[3]),
+                ];
+                for (signal, from, to, id) in pins {
+                    let turn = to.0 - 2;
+                    let mut path = vec![from, (turn, from.1), (turn, to.1), to];
+                    path.dedup();
+                    if wires && path.len() >= 2 {
+                        group.push(Command::AddWire {
+                            wire: Wire {
+                                id: id.clone(),
+                                net: signal,
+                                path,
+                                hand: false,
+                            },
+                        });
+                    }
+                }
+                if wires && step + 1 == order.len() {
+                    group.push(Command::AddWire {
+                        wire: Wire {
+                            id: ids[4].clone(),
+                            net: net.clone(),
+                            path: vec![(at.0 + 4, at.1 + 1), (at.0 + 6, at.1 + 1)],
+                            hand: false,
+                        },
+                    });
+                }
+                (low, low_at, low_width) = (net, (at.0 + 4, at.1 + 1), width);
+            }
+            group
+        };
+        // Nearest first, with its wires; further along where something
+        // is in the way; and at the last without wires.
+        let tries = [4, 8, 12, 18, 26];
+        let mut groups: Vec<Vec<Command>> = tries.iter().map(|along| build(*along, true)).collect();
+        groups.extend(tries.iter().map(|along| build(*along, false)));
+        let last = made[(order.len() - 2) * 5].clone();
+        match self.apply_first(groups) {
+            Some(_) => {
+                self.selection = BTreeSet::from([last]);
+                true
+            }
+            None => {
+                self.message = Some("the wires could not be joined".to_owned());
+                false
+            }
+        }
+    }
+
     /// Selects a port or net: every wire of it, and the port if it is
     /// one. This is how a row of the waveform shows on the sheet.
     pub fn select_signal(&mut self, signal: &str) {
@@ -1736,11 +2108,20 @@ impl Editor {
                 &bits.to_string(),
             )),
         };
+        // Some of the bits of a bus are taken by a tap: offered for what
+        // is, or may be, more than a bit wide.
+        let tap_field = |width: &Expr| {
+            (width.eval(&params) != Ok(1)).then(|| Field {
+                hint: "as 7:4, or 3".to_owned(),
+                ..text("tap", "tap bits", "")
+            })
+        };
         let signal = |id: &str| -> Properties {
             if let Some(port) = module.ports.iter().find(|port| port.id == id) {
                 let mut fields = port_fields(port);
                 fields.extend(width_here(&port.width));
                 fields.push(probe_field(id));
+                fields.extend(tap_field(&port.width));
                 return Properties {
                     title: format!("port {}", port.name),
                     id: port.id.clone(),
@@ -1757,6 +2138,7 @@ impl Editor {
                         width_here(&net.width),
                         Some(text("note", "note", &net.note)),
                         Some(probe_field(id)),
+                        tap_field(&net.width),
                     ]
                     .into_iter()
                     .flatten()
@@ -1773,8 +2155,14 @@ impl Editor {
                 return signal(&id);
             }
             if !self.selection.is_empty() {
+                // Wires of two nets or more can be joined into a bus.
+                let joined = (self.selected_signals().len() >= 2).then(|| Field {
+                    hint: "the upper bits at the top".to_owned(),
+                    ..text("join", "join into a bus named", "")
+                });
                 return Properties {
                     title: format!("{} selected", self.selection.len()),
+                    fields: joined.into_iter().collect(),
                     ..Properties::default()
                 };
             }
@@ -1886,6 +2274,8 @@ impl Editor {
                 port: id.to_owned(),
                 side,
             }),
+            ("tap", _) => return self.tap(id, value),
+            ("join", _) => return self.join(value),
             ("probe", _) => {
                 let own = module.probes.iter().filter(|probe| probe.is_own());
                 let probe = { own }.find(|probe| probe.of == id);

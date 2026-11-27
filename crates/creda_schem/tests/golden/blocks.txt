@@ -395,61 +395,55 @@ line pin-open 240,120 220,120
 text pin-name 214,120 end 18 "Q"
 == slice at 2 pixels a unit
 grid 0,0 every 16
-rect body 5,4.5 6x3
+rect body 6.2,4.5 3.6x3
 == slice at 8 pixels a unit
 grid 0,0 every 8
-rect body 20,18 24x12
-line pin-open 16,24 20,24
-line pin-open 48,24 44,24
+rect body 24.8,18 14.4x12
+line pin-open 16,24 24.8,24
+line pin-open 48,24 39.2,24
 == slice at 16 pixels a unit
 grid 0,0 every 16
-rect body 40,36 48x24
+rect body 49.6,36 28.8x24
 text name 64,28 center 11.2 "u1"
-text kind 64,66.4 center 7.2 "slice"
-line pin-open 32,48 40,48
-text pin-name 42.4,48 start 7.2 "A"
-line pin-open 96,48 88,48
-text pin-name 85.6,48 end 7.2 "Y"
+text value 64,48 center 8 "[0]"
+line pin-open 32,48 49.6,48
+line pin-open 96,48 78.4,48
 == slice at 40 pixels a unit
 grid 0,0 every 40
-rect body 100,90 120x60
+rect body 124,90 72x60
 text name 160,70 center 28 "u1"
-text kind 160,166 center 18 "slice"
-line pin-open 80,120 100,120
-text pin-name 106,120 start 18 "A"
-line pin-open 240,120 220,120
-text pin-name 214,120 end 18 "Y"
+text value 160,120 center 20 "[0]"
+line pin-open 80,120 124,120
+line pin-open 240,120 196,120
 == join at 2 pixels a unit
 grid 0,0 every 16
-rect body 5,4.5 6x5
+rect body 6.2,4.5 3.6x5
 == join at 8 pixels a unit
 grid 0,0 every 8
-rect body 20,18 24x20
-line pin-open 16,24 20,24
-line pin-open 16,32 20,32
-line pin-open 48,24 44,24
+rect body 24.8,18 14.4x20
+line pin-open 16,24 24.8,24
+line pin-open 16,32 24.8,32
+line pin-open 48,24 39.2,24
 == join at 16 pixels a unit
 grid 0,0 every 16
-rect body 40,36 48x40
+rect body 49.6,36 28.8x40
 text name 64,28 center 11.2 "u1"
-text kind 64,82.4 center 7.2 "join"
-line pin-open 32,48 40,48
-text pin-name 42.4,48 start 7.2 "LOW"
-line pin-open 32,64 40,64
-text pin-name 42.4,64 start 7.2 "HIGH"
-line pin-open 96,48 88,48
-text pin-name 85.6,48 end 7.2 "Y"
+text value 64,56 center 8 "[1:0]"
+line pin-open 32,48 49.6,48
+text pin-name 34.4,43.2 start 7.2 "HIGH"
+line pin-open 32,64 49.6,64
+text pin-name 34.4,59.2 start 7.2 "LOW"
+line pin-open 96,48 78.4,48
 == join at 40 pixels a unit
 grid 0,0 every 40
-rect body 100,90 120x100
+rect body 124,90 72x100
 text name 160,70 center 28 "u1"
-text kind 160,206 center 18 "join"
-line pin-open 80,120 100,120
-text pin-name 106,120 start 18 "LOW"
-line pin-open 80,160 100,160
-text pin-name 106,160 start 18 "HIGH"
-line pin-open 240,120 220,120
-text pin-name 214,120 end 18 "Y"
+text value 160,140 center 20 "[1:0]"
+line pin-open 80,120 124,120
+text pin-name 86,108 start 18 "HIGH"
+line pin-open 80,160 124,160
+text pin-name 86,148 start 18 "LOW"
+line pin-open 240,120 196,120
 == reg turned 90 at 40 pixels a unit
 grid 0,0 every 40
 rect body 130,340 180x120

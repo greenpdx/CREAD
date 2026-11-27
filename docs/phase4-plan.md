@@ -1,6 +1,6 @@
 # CReda Phase 4 Plan: Hierarchy
 
-Agreed Nov 27, 2026. H0 to H5 are done.
+Agreed Nov 27, 2026. H0 to H6 are done.
 
 ## Outcome
 
@@ -377,6 +377,67 @@ Deliberate breaks: 18. 16 were caught at first, and a test now holds each of the
 - A crossing net keeps its name as the port's name. Two nets cannot have one name, so that is always free; but it may be a poor name for a port.
 - The block gets all of the parent's parameters, used or not.
 
+## Taps and joins at H6
+
+### A tap
+
+Select a wire or port of a bus, and its properties offer "tap bits". Give it `7:4`, or `3` for one bit, and one step puts down:
+
+- a tap: a `slice` block that takes those bits, its input width the bus's own width as it is written, so that it follows a parameter;
+- a new net on its output, named for the bus and the bits, `q_7_4`;
+- a wire from the bus to it, and a short wire out of it to take on from.
+
+The tap goes just below the bus, and further down where something is in the way, so a second tap of the same bus sits under the first. It is left selected. A range past the end of the bus is refused, with the widths: "bits 11 to 8 are past the end of `q`, which is 8 bits wide".
+
+If the bus is made narrower afterwards, the tap is past its end and the project is not a circuit. The problems say which tap and how wide: "instance `tap1`: bits 7 to 4 are past the end of its input, which is 4 bits wide".
+
+### A join
+
+Select wires of two nets or more, and the properties offer "join into a bus named". Given a name, one step puts down a joiner with the nets on its inputs and a new net of that name on its output, as wide as they are together. A `join` block takes two, so three nets are joined by two of them, one after the other.
+
+**The one highest on the sheet is the upper bits**, and so on down, as a bus is written. Each net is taken where its selected wire ends furthest right. The joiner goes to the right of them, level with the upper, with a wire to each of its inputs and a short one out; further along where something is in the way, and without its wires if nowhere is clear.
+
+A width that is in terms of a parameter stays so: `WIDTH` and two single bits make a bus of `WIDTH + 1 + 1`.
+
+### How they are drawn
+
+Both are drawn small: a narrow body with what it does written in it, and no kind written under it.
+
+| | Written in it | Its pins |
+| --- | --- | --- |
+| A tap | the bits it takes, `[7:4]` or `[3]`, worked out with the module's parameters as it is looked at | not named: one in, one out |
+| A joiner | the bus it makes, `[7:0]` | the two that come in are named, `HIGH` above `LOW` |
+
+They take the room on the grid that they took, so drawings that had a `slice` are as they were. The `join` block's two inputs changed places, the upper bits now at the top; nothing kept in the repository had one drawn.
+
+### Checks
+
+| What | Result |
+| --- | --- |
+| A module with two taps and a joiner, drawn | as kept in `tests/golden/taps.txt`; `[3]`, `[7:4]` with the high bits worked out from a parameter, and `[4:0]`; no kind under them; `HIGH` and `LOW` named and no other pin |
+| The library's blocks, drawn | `tests/golden/blocks.txt` kept again for the two that changed |
+| `tap bits` offered | for `q` and `next`, which are `WIDTH` wide; not for `clk` |
+| `7:4` on the count | a `slice` with `IN_WIDTH=WIDTH`, `OFFSET=4`, `WIDTH=4`; a net `q_7_4` of 4 bits; two wires more; one thing unfinished, the end of the wire out; a circuit of five cells; one undo and the module is as it was |
+| ` [0] `; then `7:4` again | one bit, below the first tap; another tap and a net `q_7_4_1` |
+| `8`, `11:8`, `4:7`, `top`, nothing | each refused with why, and nothing changes |
+| The bus made 4 bits wide under a tap of bits 7 to 4 | not a circuit, with the tap and the widths named |
+| Two taps' wires selected and joined | the upper on the sheet is `HIGH`; a net of 8 bits; drawn, with only the end of the wire out unfinished; undone as one step |
+| One net selected; a name that is not one; a name taken | not offered and refused; refused with why |
+| `clk`, `next` and `rst` joined | two joiners, a bus between them, and a width that still has `WIDTH` in it and comes to 10 |
+| In a browser (`web/tests/taps.mjs`): the count tapped as `3:0` and `7:4`, their wires joined as `swapped`, probes on all three, and the counter run to 0x25 | the rows read 5, 2 and 0x52: those bits, and joined the other way up. Six undos and the counter is as it was, with nothing unsaved |
+
+Deliberate breaks: 19. 17 were caught at first, and a test now holds each of the other two.
+
+- The nets to join were put in order by how far along the sheet they end, not how high. Every test had them end in one column. One now joins a wire that ends far right and high with one that ends near and low.
+- A tap was put in the first row whatever was there. Two taps of one bus still came out apart, and so did a tap beside the counter's register, since a pin on another's pin or on a wire of another net is refused. A block with nothing of it where the tap's pins and wires go is not: a module written so, with a constant just under the bus, now holds a tap clear of everything placed.
+
+### Left for later
+
+- A tap's range is two numbers. A range in terms of a parameter, as `WIDTH-1:WIDTH-4`, can be had by editing the tap's own parameters, which the label then follows.
+- Joining by label, and bundles, as planned.
+- A joiner's wires are led one way only. Where that way is taken the joiner is put down without them.
+- Which net is the upper bits is decided by where the wires are. It is shown on the joiner and in its properties, and changed by exchanging its two connections by hand.
+
 ## Decisions this plan makes
 
 Each is a suggestion until the plan is agreed.
@@ -490,7 +551,7 @@ H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. 
 | H3 | done Nov 27, 2026 |
 | H4 | done Nov 27, 2026 |
 | H5 | done Nov 27, 2026 |
-| H6 | not started |
+| H6 | done Nov 27, 2026 |
 | H7 | not started |
 | H8 | not started |
 

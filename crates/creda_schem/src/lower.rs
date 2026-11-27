@@ -462,7 +462,7 @@ fn block_cells(
             let (offset, width, from) = (param("OFFSET"), param("WIDTH"), param("IN_WIDTH"));
             if offset + width > from {
                 return Err(format!(
-                    "bits {offset} to {} are not all inside the {from} bit input",
+                    "bits {} to {offset} are past the end of its input, which is {from} bits wide",
                     offset + width - 1
                 ));
             }

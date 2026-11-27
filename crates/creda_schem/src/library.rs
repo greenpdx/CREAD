@@ -141,17 +141,18 @@ fn make() -> Vec<Block> {
         },
         Block {
             name: "slice",
-            summary: "WIDTH bits of A, starting at bit OFFSET",
+            summary: "a tap: WIDTH bits of A, starting at bit OFFSET",
             params: vec![("IN_WIDTH", 1), ("OFFSET", 0), ("WIDTH", 1)],
             pins: vec![input("A", "IN_WIDTH"), output("Y", "WIDTH")],
         },
         Block {
             name: "join",
-            summary: "LOW and HIGH side by side as one bus",
+            summary: "HIGH and LOW side by side as one bus, HIGH the upper bits",
             params: vec![("LOW_WIDTH", 1), ("HIGH_WIDTH", 1)],
+            // The upper bits at the top, as a bus is written.
             pins: vec![
-                input("LOW", "LOW_WIDTH"),
                 input("HIGH", "HIGH_WIDTH"),
+                input("LOW", "LOW_WIDTH"),
                 output("Y", "LOW_WIDTH + HIGH_WIDTH"),
             ],
         },

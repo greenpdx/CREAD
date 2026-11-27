@@ -68,7 +68,10 @@ project's: it takes back the last step in whichever module it was made.
 `?project=levels` after the address opens a design of three levels to try
 this on. To make a block of part of a module, select the blocks (Shift
 adds to what is selected) and give "make a block named" a name: a new
-module holds them and an instance of it takes their place.
+module holds them and an instance of it takes their place. A bus is tapped
+from its properties: "tap bits" takes a range such as `7:4`. Wires of
+several nets selected together can be joined into a bus, the one highest
+on the sheet its upper bits.
 
 `?grid=50x40` after the address opens a schematic of 2,000 gates made by
 rule, and `?registers=50x40` one with registers in which every net changes
