@@ -28,7 +28,9 @@ usage: cargo xtask <command>
   fuzz [count]     run random netlists on both engines and under Icarus
   wasm             build for WebAssembly and check it against the native build
   bench [loops]    time every simulator on the PicoRV32 benchmark program
-  web              build the web application and test it in a headless browser
+  web              build the web application, test it in a headless browser,
+                   and simulate what the browser drew against its Verilog
+  perf             time the editor on a schematic of 2,000 instances
 ";
 
 fn main() -> ExitCode {
@@ -45,6 +47,7 @@ fn main() -> ExitCode {
         ["conform", cell] => conform(Some(cell)),
         ["wasm"] => wasm(),
         ["web"] => web(),
+        ["perf"] => perf(),
         ["bench"] => bench(20_000),
         ["bench", loops] => match loops.parse() {
             Ok(loops) => bench(loops),
@@ -291,7 +294,37 @@ fn web() -> Result<()> {
         &["ci", "--silent", "--no-audit", "--no-fund"],
     )?;
     npm("check types and bundle", &["run", "--silent", "build"])?;
-    npm("test in a browser", &["run", "--silent", "test"])
+    npm("test in a browser", &["run", "--silent", "test"])?;
+    // What is drawn is what is simulated: the browser draws two designs
+    // and saves them, and each must then behave as its Verilog does.
+    let drawn = root.join("target/drawn");
+    println!("web: draw a counter and a small ALU in a browser");
+    run(Command::new("node")
+        .arg("tests/draw.mjs")
+        .arg(&drawn)
+        .current_dir(&app))?;
+    for name in ["counter", "mini_alu"] {
+        project_in(&drawn.join(name), name)?;
+    }
+    Ok(())
+}
+
+/// Times the editor on a schematic of 2,000 instances made by rule:
+/// natively, and panning and zooming in a headless browser. Needs the
+/// application built, by `cargo xtask web`.
+fn perf() -> Result<()> {
+    run(cargo().args([
+        "run",
+        "--quiet",
+        "--release",
+        "-p",
+        "creda_schem",
+        "--example",
+        "perf",
+    ]))?;
+    run(Command::new("node")
+        .arg("tests/perf.mjs")
+        .current_dir(root().join("web")))
 }
 
 /// One simulator's run of the benchmark program.
@@ -565,8 +598,12 @@ fn for_each_design(action: fn(&str) -> Result<()>) -> Result<()> {
 /// references on every signal they share, as the Verilog does. Run
 /// `cargo xtask ref <name>` first for those references.
 fn project(name: &str) -> Result<()> {
+    project_in(&root().join("tests/projects").join(name), name)
+}
+
+/// The same for a project in any folder, against the design `name`.
+fn project_in(dir: &Path, name: &str) -> Result<()> {
     let root = root();
-    let dir = root.join("tests/projects").join(name);
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let must = |what: &str, args: &[&OsStr]| -> Result<String> {
         let output = creda(args)?;

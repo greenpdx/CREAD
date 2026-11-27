@@ -68,6 +68,8 @@ const drawn = ref(false);
 const zoom = ref(0);
 const origin = ref<[number, number]>([0, 0]);
 const items = ref(0);
+// How long the last frame took to work out and paint, in milliseconds.
+const paintTime = ref(0);
 const status = ref<Status | null>(null);
 
 // What is around the canvas. Rust is asked for it again only when the
@@ -134,7 +136,9 @@ function paint() {
   if (!project || !context) {
     return;
   }
+  const start = performance.now();
   items.value = project.draw(context, window.devicePixelRatio);
+  paintTime.value = performance.now() - start;
   zoom.value = project.zoom();
   origin.value = [project.origin_x(), project.origin_y()];
   const now = JSON.parse(project.status()) as Status;
@@ -173,7 +177,10 @@ function resize() {
   if (project) {
     project.resize(width, height);
   } else {
-    project = Project.sample(width, height, Date.now());
+    // `?grid=50x40` opens a schematic of that many gates made by rule,
+    // to see how a large one does.
+    const grid = /^(\d+)x(\d+)$/.exec(new URLSearchParams(location.search).get("grid") ?? "");
+    project = grid ? Project.grid(Number(grid[1]), Number(grid[2]), width, height, Date.now()) : Project.sample(width, height, Date.now());
   }
   repaint();
 }
@@ -508,6 +515,7 @@ onBeforeUnmount(() => {
         :data-origin-x="origin[0]"
         :data-origin-y="origin[1]"
         :data-items="items"
+        :data-paint="paintTime"
         :data-status="JSON.stringify(status)"
         @wheel.prevent="wheel"
         @pointerdown="down"

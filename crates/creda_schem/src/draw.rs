@@ -9,7 +9,7 @@
 //! a test reading it, needs to know nothing about schematics. Each item
 //! has a [`Style`], which the painter turns into a color and a thickness.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 use crate::geometry::{dangling_ends, on_wire, unrouted};
@@ -281,7 +281,13 @@ impl Scene {
     pub fn new(module: &Module, symbols: &dyn Symbols) -> Scene {
         let mut things = Vec::new();
         let wires = &module.geometry.wires;
-        let place_of = |id: &str| module.geometry.places.iter().find(|place| place.of == id);
+        let places: HashMap<&str, &crate::model::Place> = module
+            .geometry
+            .places
+            .iter()
+            .map(|place| (place.of.as_str(), place))
+            .collect();
+        let place_of = |id: &str| places.get(id).copied();
 
         for net in unrouted(module, symbols) {
             for pair in net.anchors.windows(2) {
@@ -301,8 +307,16 @@ impl Scene {
                 .and_then(|width| width.eval(&params).ok());
             width != Some(1)
         };
+        // By net: the wires of each, and whether it is a bus.
+        let mut by_net: HashMap<&str, (bool, Vec<&crate::model::Wire>)> = HashMap::new();
         for wire in wires {
-            let bus = is_bus(&wire.net);
+            let entry = by_net
+                .entry(wire.net.as_str())
+                .or_insert_with(|| (is_bus(&wire.net), Vec::new()));
+            entry.1.push(wire);
+        }
+        for wire in wires {
+            let bus = by_net[wire.net.as_str()].0;
             for (segment, pair) in wire.path.windows(2).enumerate() {
                 things.push(Thing::Segment {
                     wire: wire.id.clone(),
@@ -353,9 +367,10 @@ impl Scene {
             for end in ends(&wire.path) {
                 let mut meeting = 1;
                 let mut through = false;
-                for other in wires
+                for other in by_net[wire.net.as_str()]
+                    .1
                     .iter()
-                    .filter(|other| other.id != wire.id && other.net == wire.net)
+                    .filter(|other| other.id != wire.id)
                 {
                     if other.path.len() > 1 && on_wire(end, other) {
                         match ends(&other.path).contains(&end) {

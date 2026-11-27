@@ -4,6 +4,8 @@
 //! says which. This is enough to draw a counter or a small ALU. The full
 //! library is a later phase.
 
+use std::sync::OnceLock;
+
 use crate::expr::Expr;
 use crate::model::Dir;
 
@@ -55,6 +57,16 @@ fn optional(name: &'static str) -> Pin {
 
 /// Every block, in palette order.
 pub fn blocks() -> Vec<Block> {
+    all().to_vec()
+}
+
+/// The blocks, made once.
+fn all() -> &'static [Block] {
+    static BLOCKS: OnceLock<Vec<Block>> = OnceLock::new();
+    BLOCKS.get_or_init(make)
+}
+
+fn make() -> Vec<Block> {
     let word = || vec![("WIDTH", 1)];
     let gate = |name, summary| Block {
         name,
@@ -148,5 +160,5 @@ pub fn blocks() -> Vec<Block> {
 
 /// The block with this name.
 pub fn block(name: &str) -> Option<Block> {
-    blocks().into_iter().find(|block| block.name == name)
+    all().iter().find(|block| block.name == name).cloned()
 }

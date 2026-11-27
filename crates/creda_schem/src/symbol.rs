@@ -7,7 +7,7 @@
 //!
 //! How a symbol is drawn is not decided here, only where things are.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::expr::Expr;
 use crate::library;
@@ -229,7 +229,13 @@ pub struct PinPoint<'a> {
 
 /// Every pin and port of the module that has been placed.
 pub fn pin_points<'a>(module: &'a Module, symbols: &dyn Symbols) -> Vec<PinPoint<'a>> {
-    let place_of = |id: &str| module.geometry.places.iter().find(|place| place.of == id);
+    let places: HashMap<&str, &Place> = module
+        .geometry
+        .places
+        .iter()
+        .map(|place| (place.of.as_str(), place))
+        .collect();
+    let place_of = |id: &str| places.get(id).copied();
     let mut points = Vec::new();
     for port in &module.ports {
         if let Some(place) = place_of(&port.id) {

@@ -14,7 +14,7 @@
 //! their nets. A connection the netlist has and no wire shows is allowed,
 //! and listed as unrouted, like a rat's nest line on a circuit board.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::model::{Module, Wire};
 use crate::symbol::{PinPoint, Symbols, pin_points};
@@ -75,6 +75,91 @@ pub fn runs_along<'a>(
     None
 }
 
+/// A segment within its row or column: its lower and higher end along
+/// it, and the number of its wire.
+type Span = (i32, i32, usize);
+
+/// Where the wires of a module are, by the row or column each segment
+/// lies in, so that what is at a point or along a segment is found
+/// without looking at every wire.
+struct Lines {
+    /// For a row (`true`, y) or a column (`false`, x): the segments in
+    /// it, each as the lower and higher end along it and the number of
+    /// its wire.
+    lines: HashMap<(bool, i32), Vec<Span>>,
+}
+
+impl Lines {
+    fn new(wires: &[Wire]) -> Lines {
+        let mut lines: HashMap<(bool, i32), Vec<Span>> = HashMap::new();
+        for (number, wire) in wires.iter().enumerate() {
+            for pair in wire.path.windows(2) {
+                let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+                if y0 == y1 {
+                    let segment = (x0.min(x1), x0.max(x1), number);
+                    lines.entry((true, y0)).or_default().push(segment);
+                }
+                if x0 == x1 {
+                    let segment = (y0.min(y1), y0.max(y1), number);
+                    lines.entry((false, x0)).or_default().push(segment);
+                }
+            }
+        }
+        Lines { lines }
+    }
+
+    /// The numbers of the wires that may share more than nothing with
+    /// the span from `low` to `high` of a row or column, in order,
+    /// each once.
+    fn along(&self, line: (bool, i32), low: i32, high: i32, found: &mut Vec<usize>) {
+        for (from, to, number) in self.lines.get(&line).into_iter().flatten() {
+            if *from <= high && *to >= low {
+                found.push(*number);
+            }
+        }
+    }
+
+    /// The numbers of the wires a point is on, in order, each once.
+    fn at(&self, point: Point) -> Vec<usize> {
+        let mut found = Vec::new();
+        self.along((true, point.1), point.0, point.0, &mut found);
+        self.along((false, point.0), point.1, point.1, &mut found);
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// The numbers of the wires that share a row or column with a
+    /// segment of `wire` and reach into its span, in order, each once.
+    fn beside(&self, wire: &Wire) -> Vec<usize> {
+        let mut found = Vec::new();
+        for pair in wire.path.windows(2) {
+            let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+            if y0 == y1 {
+                self.along((true, y0), x0.min(x1), x0.max(x1), &mut found);
+            }
+            if x0 == x1 {
+                self.along((false, x0), y0.min(y1), y0.max(y1), &mut found);
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+}
+
+/// The pins of a module by the wires they are on: for each wire, the
+/// numbers of the pins on it, in order.
+fn pins_on(pins: &[PinPoint], wires: &[Wire], lines: &Lines) -> Vec<Vec<usize>> {
+    let mut on: Vec<Vec<usize>> = vec![Vec::new(); wires.len()];
+    for (number, pin) in pins.iter().enumerate() {
+        for wire in lines.at(pin.at) {
+            on[wire].push(number);
+        }
+    }
+    on
+}
+
 /// The two ends of a wire.
 fn ends(wire: &Wire) -> impl Iterator<Item = Point> + '_ {
     wire.path
@@ -103,10 +188,12 @@ pub fn disagreements(module: &Module, symbols: &dyn Symbols) -> Vec<String> {
         port.or(net).unwrap_or(signal).to_owned()
     };
     let mut problems = Vec::new();
+    let lines = Lines::new(wires);
+    let on = pins_on(&pins, wires, &lines);
 
-    for wire in wires {
+    for (number, wire) in wires.iter().enumerate() {
         {
-            for pin in pins.iter().filter(|pin| on_wire(pin.at, wire)) {
+            for pin in on[number].iter().map(|pin| &pins[*pin]) {
                 let corner = pin.at;
                 if pin.signal != Some(wire.net.as_str()) {
                     let on = match pin.signal {
@@ -124,11 +211,13 @@ pub fn disagreements(module: &Module, symbols: &dyn Symbols) -> Vec<String> {
             }
         }
         for end in ends(wire) {
-            for other in wires
-                .iter()
+            for other in lines
+                .at(end)
+                .into_iter()
+                .map(|other| &wires[other])
                 .filter(|other| other.id != wire.id && other.net != wire.net)
             {
-                if on_wire(end, other) {
+                {
                     problems.push(format!(
                         "a wire of `{}` ends on a wire of `{}` at ({}, {})",
                         name(&wire.net),
@@ -141,8 +230,11 @@ pub fn disagreements(module: &Module, symbols: &dyn Symbols) -> Vec<String> {
         }
     }
     for (index, wire) in wires.iter().enumerate() {
-        for other in wires[index + 1..]
-            .iter()
+        for other in lines
+            .beside(wire)
+            .into_iter()
+            .filter(|other| *other > index)
+            .map(|other| &wires[other])
             .filter(|other| other.net != wire.net)
         {
             let along = wire.path.windows(2).find_map(|ours| {
@@ -162,8 +254,13 @@ pub fn disagreements(module: &Module, symbols: &dyn Symbols) -> Vec<String> {
             }
         }
     }
+    let mut spots: HashMap<Point, Vec<usize>> = HashMap::new();
     for (index, pin) in pins.iter().enumerate() {
-        for other in pins[index + 1..].iter().filter(|other| other.at == pin.at) {
+        spots.entry(pin.at).or_default().push(index);
+    }
+    for (index, pin) in pins.iter().enumerate() {
+        let others = spots[&pin.at].iter().filter(|other| **other > index);
+        for other in others.map(|other| &pins[*other]) {
             if pin.signal.is_none() || pin.signal != other.signal {
                 problems.push(format!(
                     "{} and {} are on the same spot, ({}, {}), and are not connected to each other",
@@ -185,15 +282,24 @@ pub struct Dangling {
 pub fn dangling_ends(module: &Module, symbols: &dyn Symbols) -> Vec<Dangling> {
     let pins = pin_points(module, symbols);
     let wires = &module.geometry.wires;
+    let lines = Lines::new(wires);
+    let mut spots: HashMap<Point, Vec<&PinPoint>> = HashMap::new();
+    for pin in &pins {
+        spots.entry(pin.at).or_default().push(pin);
+    }
     let mut dangling = Vec::new();
     for wire in wires {
         for end in ends(wire) {
-            let on_pin = pins
-                .iter()
-                .any(|pin| pin.at == end && pin.signal == Some(wire.net.as_str()));
-            let on_other = wires
-                .iter()
-                .any(|other| other.id != wire.id && other.net == wire.net && on_wire(end, other));
+            let on_pin = spots
+                .get(&end)
+                .into_iter()
+                .flatten()
+                .any(|pin| pin.signal == Some(wire.net.as_str()));
+            let on_other = lines
+                .at(end)
+                .into_iter()
+                .map(|other| &wires[other])
+                .any(|other| other.id != wire.id && other.net == wire.net);
             if !on_pin && !on_other {
                 dangling.push(Dangling {
                     wire: wire.id.clone(),
@@ -226,14 +332,13 @@ pub fn unrouted(module: &Module, symbols: &dyn Symbols) -> Vec<Unrouted> {
             by_signal.entry(signal).or_default().push(pin);
         }
     }
+    let mut by_net: HashMap<&str, Vec<&Wire>> = HashMap::new();
+    for wire in &module.geometry.wires {
+        by_net.entry(wire.net.as_str()).or_default().push(wire);
+    }
     let mut result = Vec::new();
     for (signal, pins) in by_signal {
-        let wires: Vec<&Wire> = module
-            .geometry
-            .wires
-            .iter()
-            .filter(|wire| wire.net == signal)
-            .collect();
+        let wires = by_net.remove(signal).unwrap_or_default();
         // Pins first, then wires; joined where they touch.
         let mut group: Vec<usize> = (0..pins.len() + wires.len()).collect();
         fn find(group: &mut [usize], mut node: usize) -> usize {

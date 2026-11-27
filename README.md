@@ -34,6 +34,7 @@ cargo xtask fuzz [count]    run random netlists on both engines and under Icarus
 cargo xtask wasm            build for WebAssembly and check it against the native build
 cargo xtask bench [loops]   time every simulator on the PicoRV32 benchmark program
 cargo xtask web             build the web application and test it in a headless browser
+cargo xtask perf            time the editor on a schematic of 2,000 instances
 cargo xtask check <design>  build the references, then check creda against them
 cargo xtask ref <design>    build the references into target/ref/<design>
 cargo xtask project [name]  check a schematic project, or all of them

@@ -1,0 +1,9 @@
+a=00 b=00 op=0 y=00 zero=1
+a=ff b=01 op=1 y=fe zero=0
+a=80 b=80 op=2 y=80 zero=0
+a=55 b=aa op=3 y=ff zero=0
+a=7f b=7f op=0 y=fe zero=0
+a=71 b=91 op=1 y=e0 zero=0
+a=47 b=bd op=2 y=05 zero=0
+a=1d b=1d op=3 y=00 zero=1
+checksum 8d4e0950, zero 40 times

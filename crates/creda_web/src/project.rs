@@ -337,6 +337,20 @@ impl Project {
         Project::load(&files, width, height, seed as u64).expect("the sample is a sound project")
     }
 
+    /// A project of one module made by rule, `columns` by `rows` gates,
+    /// for seeing how the editor does on a large schematic.
+    pub fn grid(columns: i32, rows: i32, width: f64, height: f64, seed: f64) -> Project {
+        let module = creda_schem::generate::grid("grid", columns.clamp(1, 500), rows.clamp(1, 500));
+        let files = [
+            (
+                "creda.toml".to_owned(),
+                "name = \"grid\"\ntop = \"grid\"\nformat = 1\n".to_owned(),
+            ),
+            ("modules/grid.ron".to_owned(), write_module(&module)),
+        ];
+        Project::load(&files, width, height, seed as u64).expect("a made grid is a sound project")
+    }
+
     /// A new project of one empty module.
     pub fn empty(name: &str, width: f64, height: f64, seed: f64) -> Result<Project, JsError> {
         Project::blank(name, width, height, seed as u64).map_err(|error| JsError::new(&error))
@@ -920,6 +934,12 @@ mod tests {
         assert_eq!(again.changed_files(), ["creda.toml"]);
         assert_eq!(again.all_files().len(), 3);
         assert_eq!(again.folder(), "second");
+
+        // One made by rule opens with nothing to save and nothing wrong.
+        let made = Project::grid(6, 4, 640.0, 400.0, 1.0);
+        assert!(!made.dirty());
+        assert_eq!(made.problems(), "[]");
+        assert_eq!(made.editor().module().instances.len(), 24);
 
         assert_eq!(
             Project::unzip(b"PK nothing", 640.0, 400.0, 1)

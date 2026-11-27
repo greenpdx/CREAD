@@ -389,7 +389,85 @@ A new project that has had nothing done to it counts as saved, so leaving it ask
 - A net left with nothing on it after a delete still stays, and there is still no box selection.
 - The state the page holds is a handful of values in one component. Pinia, which the plan named, was not needed and is not used.
 - The palette is a list of names. Symbols drawn in it, search, and dragging from it wait for the full library of phase 5.
-- Lowering the whole project for the problems list happens on every change. Measured at N7.
+- Lowering the whole project for the problems list happens on every change. At 2,000 instances that is 16 ms, and the rest of the list 5 ms; see N7.
+
+## End to end at N7
+
+### Drawn in the browser, then simulated
+
+`web/tests/draw.mjs` draws two designs in the real page with the mouse and the keyboard, as a person would: ports and blocks from the palette, names, widths and parameters typed into the properties panel, every wire pressed out corner by corner. Each is saved to a folder, the page is loaded afresh, the folder is opened again, and the files the browser wrote are handed to the command line.
+
+| Design | Drawn | Opened again | Simulated |
+| --- | --- | --- | --- |
+| `counter`, the counter of `tests/designs/counter` | 5 ports, 4 instances, 9 wires, 2 nets, a parameter | the same counts, nothing to save, and a second save writes nothing and leaves the files as they were | matches the Icarus reference of the Verilog on all 5 signals at all 523 instants, on the event and fast engines, in both power-up modes |
+| `mini_alu`, a new design of `tests/designs`: add, subtract, AND and XOR chosen by two bits, and a zero flag | 5 ports, 11 instances, 23 wires, 9 nets, a parameter | the same | matches on all 5 signals at all 801 instants, the same four ways |
+
+The files are also in the form `creda fmt` writes, and `creda check` finds each a circuit. This runs in `cargo xtask web`, so in `cargo xtask ci`: what is drawn is what is simulated, every time.
+
+### The ChipInventor table, gone through in the browser
+
+The plan said by hand. It was done by the same script, on the counter just drawn, with a picture taken at each row and looked at. A person's hand on a real screen is still worth having.
+
+| Problem | What was seen |
+| --- | --- |
+| Components huge compared to the workspace | The whole counter takes the middle third of an 820 by 652 pixel sheet at 100%; the register, the largest symbol, is 5 units tall. The ALU of 11 blocks fits the sheet at 80%. |
+| Zoomed out, wire connections miss | At 10%, 1.6 pixels to a grid unit, two inverters 200 units apart: a wire started 8 pixels off one pin and let go 8 pixels off the other connects them, and the pin is marked and named before the button is let go. 20 pixels off, no pin is marked; a wire let go in the open is listed as ending on nothing. |
+| No way to adjust a wire | The top of the wire that carries `q` back is dragged up; its sides stretch, nothing is unfinished or wrong after, and undo gives back the saved file. |
+| Wires overlay other wires | A wire from `rst` straight up would lie on the upright part of `next`. The stretch is drawn red before the press, the press is refused with "a wire cannot run along a wire of `next`, from (18, 7) to (18, 9)", and nothing is drawn. Crossing `en` on the way is no fault. |
+| Simulation needs the clock running | Phase 3. |
+
+### 2,000 instances
+
+`creda_schem::generate::grid` makes a sound, fully drawn module by rule: 50 by 40 gates, each fed by the one to its left and the one above. 2,000 instances, 3,990 wires, 1,960 nets, 80 ports. The page opens it with `?grid=50x40`. `cargo xtask perf` measures.
+
+In the browser, 240 frames of each, an event sent to the canvas before every frame. Headless Chromium 156 in `rustvue`, a canvas of 820 by 652 pixels, drawn in software.
+
+| What | Items drawn | Frames a second | Longest frame | Paint, median | Paint, longest |
+| --- | --- | --- | --- | --- | --- |
+| Zoom, from everything in view to four times closer and back | 14,029 | 60.0 | 16.7 ms | 3.7 ms | 8.6 ms |
+| Pan, everything in view | 13,871 | 60.0 | 16.7 ms | 4.2 ms | 6.6 ms |
+| Pan at 50% | 3,120 | 60.0 | 16.7 ms | 1.1 ms | 4.6 ms |
+| Pan at 100% | 1,623 | 60.0 | 16.7 ms | 1.4 ms | 5.9 ms |
+| The wire tool following the pointer, everything in view | 13,872 | 60.0 | 16.7 ms | 4.6 ms | 12.9 ms |
+
+No frame of 1,200 was late. Paint is the time Rust takes to work out the display list and hand it to the canvas, a quarter of a frame at most in the median. What these numbers do not show: a headless browser has no screen, so its frames come on a fixed clock, and the time the browser itself takes to put the pixels up is not in the paint time. On a real screen the frame rate is the screen's, and the paint time is the part this project can change.
+
+Natively, the same module, in release:
+
+| What | Before N7 | Now |
+| --- | --- | --- |
+| Open: check the module and build the scene | 400 ms | 33 ms |
+| A frame with everything in view, 13,871 items | 0.27 ms | 0.28 ms |
+| A frame at 100%, 2,247 items | 0.04 ms | 0.04 ms |
+| A frame of dragging one gate, with its wires shown following | 0.32 ms | 0.33 ms |
+| Letting it go: the edit, checked twice since the first try is refused, and the scene again | 512 ms | 34 ms |
+| Undo | 155 ms | 8 ms |
+| The list of problems | 324 ms | 5 ms |
+| Write the file | 2.4 ms | 2.4 ms |
+| Lower the project to a netlist, as the problems list does after each edit | | 16 ms |
+| The page opens the grid, from address to first frame | | 322 ms |
+
+Frames were never the trouble. Edits were: half a second each at this size, because checking that the drawing agrees with the netlist compared every wire with every other, and so did finding junctions and loose ends. Segments are now looked up by the row or column they lie in, pins by their spot, wires by their net, and the library's blocks are made once and not once for every instance. The rules and the order of what they report are unchanged; every test of N2 to N6 passes as it was.
+
+### Exit criteria
+
+| | Criterion | Holds by |
+| --- | --- | --- |
+| 1 | A counter and a small ALU drawn in the browser, saved, closed and reopened unchanged | `web/tests/draw.mjs`, in CI |
+| 2 | `creda sim` on the saved counter matches the Icarus reference on every port at every instant | the same run; and the ALU too |
+| 3 | Saving twice gives identical files, and one edit changes only its lines | the property and rename tests of N1; in the browser, a second save writes nothing |
+| 4 | Every edit undone and redone; random edits undone to the starting bytes | the property tests of N2, N4 and N5 |
+| 5 | Each ChipInventor row has a test | rows 1 to 4 natively at N3 to N5, and in the browser above |
+| 6 | 2,000 instances pan and zoom at a steady frame rate, measured and recorded | the tables above |
+| 7 | `cargo xtask ci` builds the web app and runs a headless browser test of it | since N0 |
+
+### What drawing two designs showed
+
+- A module cannot be renamed. A new project's module is `main`, so the script adds one with the right name, makes it the top and removes `main`. Renaming belongs with hierarchy in phase 4.
+- A new net is called `n1`, `n2` and so on. Naming one means selecting a wire of it and typing. Seven of the ALU's nine nets were left with the names they got.
+- Pin names are left out below 7 pixels, so at 80% the ALU's symbols are bare boxes. The names of ports and instances stay.
+- Routing by hand is most of the work: 23 wires for 11 blocks, each corner chosen so as not to lie on another wire. Phase 6.
+- Nothing was refused that should have been allowed, and nothing allowed that the simulator then disagreed with.
 
 ## Crates
 
@@ -494,7 +572,7 @@ Each ends in a check that either passes or does not.
 | N4 | done Nov 27, 2026 |
 | N5 | done Nov 27, 2026 |
 | N6 | done Nov 27, 2026 |
-| N7 | not started |
+| N7 | done Nov 27, 2026 |
 
 **N0. Web toolchain.** The Vue application in `web/`, loading `creda_web` and drawing a test pattern on a canvas. `cargo xtask web` builds it. Chromium and Playwright installed; a smoke test opens the page and finds the canvas drawn. COOP and COEP headers on the development server.
 *Done when* `cargo xtask ci` builds the application and the smoke test passes from a clean checkout.
