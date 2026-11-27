@@ -4,14 +4,17 @@
 //! This crate reads no files and knows no browser. It takes and gives
 //! text, so everything in it is tested natively.
 
+pub mod draw;
 pub mod edit;
 pub mod expr;
 pub mod file;
 pub mod geometry;
+pub mod index;
 pub mod library;
 pub mod lower;
 pub mod model;
 pub mod symbol;
+pub mod view;
 
 pub use edit::{Command, Document};
 pub use expr::{Expr, ExprError};

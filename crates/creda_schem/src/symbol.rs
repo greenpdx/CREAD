@@ -21,6 +21,8 @@ pub struct Pin {
     pub dir: Dir,
     pub dx: i32,
     pub dy: i32,
+    /// An input that may be left unconnected.
+    pub optional: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -33,10 +35,10 @@ pub struct Symbol {
 impl Symbol {
     /// A symbol for pins given in declared order: inputs on the left,
     /// everything else on the right.
-    fn from_pins<'a>(pins: impl Iterator<Item = (&'a str, Dir)>) -> Symbol {
+    fn from_pins<'a>(pins: impl Iterator<Item = (&'a str, Dir, bool)>) -> Symbol {
         let (mut left, mut right) = (0, 0);
         let pins: Vec<Pin> = pins
-            .map(|(name, dir)| {
+            .map(|(name, dir, optional)| {
                 let (side, dx) = if dir == Dir::In {
                     (&mut left, 0)
                 } else {
@@ -48,6 +50,7 @@ impl Symbol {
                     dir,
                     dx,
                     dy: *side,
+                    optional,
                 }
             })
             .collect();
@@ -84,7 +87,10 @@ impl Symbols for LibrarySymbols {
     fn symbol(&self, of: &str) -> Option<Symbol> {
         let block = library::block(of)?;
         Some(Symbol::from_pins(
-            block.pins.iter().map(|pin| (pin.name, pin.dir)),
+            block
+                .pins
+                .iter()
+                .map(|pin| (pin.name, pin.dir, pin.optional)),
         ))
     }
 }
@@ -98,7 +104,7 @@ impl Symbols for Project {
                 module
                     .ports
                     .iter()
-                    .map(|port| (port.name.as_str(), port.dir)),
+                    .map(|port| (port.name.as_str(), port.dir, false)),
             ))
         })
     }

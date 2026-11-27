@@ -162,13 +162,66 @@ Where a symbol's pins are had to be known for the agreement check, so the shape 
 - A wire passing straight over a pin, with no corner or end on it, is not a connection and is not flagged. It may deserve a warning once it can be seen.
 - Checking a group costs time in proportion to the whole module. That is fine at the sizes tested and is measured at N7; the grid index of N3 is the remedy.
 
+## Drawing at N3
+
+A module is made into a **scene** once, when it changes: the things to draw, with the bounds of each in a grid index. Drawing a scene through a **view** gives a **display list** in screen pixels: lines, rectangles, text and markers, each with a style. The list is plain data, and `dump` writes it as text, an item to a line. The canvas backend in `creda_web` is a loop over it and a table from style to color.
+
+### What is drawn
+
+| Thing | How |
+| --- | --- |
+| Symbol | a body 3 units wide, a half unit stub to each pin, the instance name above and the block name below, pin names just inside the body |
+| Port | a one unit line out from its point, and its name beyond |
+| Wire | a line a segment; one bit thin, more than one bit thick, however many bits |
+| Junction | a dot where a wire ends on the middle or a corner of another of its net, or where three ends meet; not where two wires carry on end to end, and not where wires cross |
+| Dangling end | a red dot |
+| Unrouted connection | a thin dashed line between the pieces of the net |
+| A pin that must be connected and is not | its stub in another color; optional pins are not marked |
+| Grid | a dot on every unit, or when those would be closer than 8 pixels, on every 8th, or every 64th |
+
+### Detail follows the zoom
+
+Text is left out when it would be under 7 pixels tall, and pins when a unit is under 3 pixels. So from far to near: bodies and wires; then pins; then instance and port names; then block names and pin names. The view zooms from half a pixel a unit to 200, about the pointer, and `fit` shows everything.
+
+### What is off screen is left out
+
+The grid index has cells of 8 units. A view asks it for what touches the visible part of the sheet and 8 units around. A question that covers more cells than there are things looks at every thing instead. On a sheet of 900 instances the list is from under 60 items close in to over 3,000 far out.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Golden display lists | every starter block at 2, 8, 16 and 40 pixels a unit, a register at each quarter turn, and the counter fitted: 547 lines kept in `tests/golden`, rewritten with `CREDA_BLESS=1` |
+| ChipInventor row 1 | at the opening zoom every starter block is at most 64 pixels wide and 16 pixels a pin row; the fitted counter has every name readable and no symbol over a fiftieth of the screen; its buses draw the same at 8 bits and at 64 |
+| Index | answers as a look at every thing does, for rectangles and for points with a radius, on random sets of up to 700 |
+| Culling | 300 random views of a 900 instance sheet hold exactly what a look at every thing says, and nothing far off screen |
+| View | screen and sheet are inverses; a pan follows the pointer; a zoom holds the point under the pointer, at the limits too |
+| In the browser | the counter is drawn with the right color at four chosen places; the wheel, a drag and the fit button move the view by exactly what they should |
+| Eight deliberate breaks | seven caught; the eighth only turns off a shortcut and changes no answer |
+
+One break, a junction drawn where two wires merely meet end to end, was not caught at first. The junction test was added for it.
+
+### Also at N3
+
+- The counter project has its wires, nine of them, now that pins have positions. It has no unrouted connection and no dangling end.
+- `creda check` reports a drawing that shows a connection the netlist lacks.
+- The page shows the counter, pans with a drag, zooms with the wheel, and fits with a button or `F`. It cannot open a file or change anything yet.
+
+### Left for later
+
+- Colors are a table in `creda_web`, not yet chosen by the shell. A light theme is a second table.
+- Text is not measured, so a long name can run over what is beside it.
+- Painting is an item at a time, with no batching by style. It is measured at N7.
+- A sheet shows one module with the starter library; instances of other modules of a project are drawn from N6, when a project can be opened.
+
 ## Crates
 
 ```
 crates/
   creda_schem/     the schematic: model, file format, lowering to the IR
                    (all there since N1), then editing commands, undo, hit
-                   testing, the editor state machine, the display list.
+                   testing, the editor state machine. The view, the grid
+                   index and the display list since N3.
                    No browser, no file access.
   creda_web/       gains the canvas backend and the editor's bindings
   creda_cli/       gains `check` and reads project folders
@@ -255,7 +308,8 @@ Each ends in a check that either passes or does not.
 | N0 | done Nov 27, 2026 |
 | N1 | done Nov 27, 2026 |
 | N2 | done Nov 27, 2026 |
-| N3 to N7 | not started |
+| N3 | done Nov 27, 2026 |
+| N4 to N7 | not started |
 
 **N0. Web toolchain.** The Vue application in `web/`, loading `creda_web` and drawing a test pattern on a canvas. `cargo xtask web` builds it. Chromium and Playwright installed; a smoke test opens the page and finds the canvas drawn. COOP and COEP headers on the development server.
 *Done when* `cargo xtask ci` builds the application and the smoke test passes from a clean checkout.

@@ -149,6 +149,8 @@ pub struct Unrouted {
     /// The pins, by label, in the pieces the drawing makes of them. More
     /// than one piece means something is left to draw.
     pub islands: Vec<Vec<String>>,
+    /// Where one pin of each piece is, for drawing a line between them.
+    pub anchors: Vec<Point>,
 }
 
 /// Every net with pins that no wire joins, with the pieces it is in.
@@ -204,16 +206,17 @@ pub fn unrouted(module: &Module, symbols: &dyn Symbols) -> Vec<Unrouted> {
             }
         }
         let mut islands: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        let mut anchors: BTreeMap<usize, Point> = BTreeMap::new();
         for (p, pin) in pins.iter().enumerate() {
-            islands
-                .entry(find(&mut group, p))
-                .or_default()
-                .push(pin.label.clone());
+            let island = find(&mut group, p);
+            islands.entry(island).or_default().push(pin.label.clone());
+            anchors.entry(island).or_insert(pin.at);
         }
         if islands.len() > 1 {
             result.push(Unrouted {
                 signal: signal.to_owned(),
                 islands: islands.into_values().collect(),
+                anchors: anchors.into_values().collect(),
             });
         }
     }

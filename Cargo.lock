@@ -270,8 +270,10 @@ version = "0.1.0"
 dependencies = [
  "creda_core",
  "creda_hdl",
+ "creda_schem",
  "creda_sim",
  "creda_wave",
+ "js-sys",
  "wasm-bindgen",
  "web-sys",
 ]

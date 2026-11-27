@@ -61,6 +61,11 @@ pub fn check(dir: &Path) -> Result<(), String> {
             eprintln!("creda: module `{}`: {problem}", module.name);
             problems += 1;
         }
+        // The drawing may not show a connection the netlist lacks.
+        for problem in creda_schem::geometry::disagreements(module, &project) {
+            eprintln!("creda: module `{}`: {problem}", module.name);
+            problems += 1;
+        }
     }
     // Not an error, but a save would lose them.
     for (name, text) in &files.modules {

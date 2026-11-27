@@ -177,6 +177,18 @@ impl Module {
         ports.chain(nets).chain(instances).chain(wires)
     }
 
+    /// The module's parameters at their default values. A default that
+    /// cannot be worked out is left out.
+    pub fn default_params(&self) -> BTreeMap<String, u64> {
+        let mut values = BTreeMap::new();
+        for param in &self.params {
+            if let Ok(value) = param.default.eval(&values) {
+                values.insert(param.name.clone(), value);
+            }
+        }
+        values
+    }
+
     /// The width expression of the port or net with this ID.
     pub fn signal_width(&self, id: &str) -> Option<&Expr> {
         let port = self

@@ -33,6 +33,16 @@ Module(
       Place(of: "u_one", x: 4, y: 7, rot: 0),
       Place(of: "u_reg", x: 22, y: 7, rot: 0),
     ],
-    wires: [],
+    wires: [
+      Wire(id: "w_clk", net: "p_clk", path: [(2, 10), (19, 10), (19, 8), (22, 8)]),
+      Wire(id: "w_en", net: "p_en", path: [(2, 12), (20, 12), (20, 10), (22, 10)]),
+      Wire(id: "w_next", net: "n_next", path: [(16, 7), (18, 7), (18, 9), (22, 9)]),
+      Wire(id: "w_one", net: "n_one", path: [(8, 8), (12, 8)]),
+      Wire(id: "w_q", net: "p_q", path: [(26, 8), (40, 8)]),
+      Wire(id: "w_qall", net: "p_q", path: [(28, 8), (28, 16), (30, 16)]),
+      Wire(id: "w_qfb", net: "p_q", path: [(28, 8), (28, 4), (10, 4), (10, 7), (12, 7)]),
+      Wire(id: "w_rst", net: "p_rst", path: [(2, 14), (21, 14), (21, 11), (22, 11)]),
+      Wire(id: "w_wrap", net: "p_wrap", path: [(34, 16), (40, 16)]),
+    ],
   ),
 )

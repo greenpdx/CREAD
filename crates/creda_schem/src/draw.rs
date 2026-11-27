@@ -1,0 +1,583 @@
+//! Drawing: a module as a list of lines, rectangles, text and markers.
+//!
+//! A [`Scene`] is made from a module once, when the module changes. It
+//! works out everything that does not depend on the view. Drawing a scene
+//! through a [`View`] gives a display list in screen pixels, with what is
+//! off screen left out and with less detail the further out the view is.
+//!
+//! The list is plain data. Whatever paints it, a canvas in the browser or
+//! a test reading it, needs to know nothing about schematics. Each item
+//! has a [`Style`], which the painter turns into a color and a thickness.
+
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+use crate::geometry::{dangling_ends, on_wire, unrouted};
+use crate::index::Index;
+use crate::model::{Dir, Module, Place};
+use crate::symbol::{Symbol, Symbols};
+use crate::view::{Rect, View};
+
+/// What an item is, for the painter to choose how it looks.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Style {
+    /// Grid dots.
+    Grid,
+    /// The body of a symbol.
+    Body,
+    /// The name of an instance, above its symbol.
+    Name,
+    /// What an instance is an instance of, below its symbol.
+    Kind,
+    /// A pin, and a pin that must be connected and is not.
+    Pin,
+    PinOpen,
+    PinName,
+    /// A wire of one bit, and a wire of more.
+    Wire,
+    Bus,
+    /// A connection the netlist has and no wire shows.
+    Unrouted,
+    /// Where wires of one net join.
+    Junction,
+    /// A wire end that touches nothing.
+    Dangling,
+    Port,
+    PortName,
+}
+
+impl Style {
+    pub const ALL: [Style; 14] = [
+        Style::Grid,
+        Style::Body,
+        Style::Name,
+        Style::Kind,
+        Style::Pin,
+        Style::PinOpen,
+        Style::PinName,
+        Style::Wire,
+        Style::Bus,
+        Style::Unrouted,
+        Style::Junction,
+        Style::Dangling,
+        Style::Port,
+        Style::PortName,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Style::Grid => "grid",
+            Style::Body => "body",
+            Style::Name => "name",
+            Style::Kind => "kind",
+            Style::Pin => "pin",
+            Style::PinOpen => "pin-open",
+            Style::PinName => "pin-name",
+            Style::Wire => "wire",
+            Style::Bus => "bus",
+            Style::Unrouted => "unrouted",
+            Style::Junction => "junction",
+            Style::Dangling => "dangling",
+            Style::Port => "port",
+            Style::PortName => "port-name",
+        }
+    }
+}
+
+/// Which part of a text is at its position.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+}
+
+/// One thing to paint. Positions and sizes are in screen pixels.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Item {
+    /// Dots every `step` pixels across the whole screen, the first at
+    /// `at`.
+    Grid { at: (f64, f64), step: f64 },
+    Line {
+        from: (f64, f64),
+        to: (f64, f64),
+        style: Style,
+    },
+    Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        style: Style,
+    },
+    /// Text `size` pixels tall, centered vertically on `at`.
+    Text {
+        at: (f64, f64),
+        text: String,
+        size: f64,
+        align: Align,
+        style: Style,
+    },
+    /// A dot.
+    Marker {
+        at: (f64, f64),
+        radius: f64,
+        style: Style,
+    },
+}
+
+/// Text smaller than this many pixels is left out.
+pub const SMALLEST_TEXT: f64 = 7.0;
+/// Pins are left out when a grid unit is fewer pixels than this.
+pub const SMALLEST_PINS: f64 = 3.0;
+/// Grid dots are never closer together than this many pixels.
+pub const CLOSEST_DOTS: f64 = 8.0;
+
+/// How far the body of a symbol is in from its pins, and from its top
+/// and bottom, in grid units.
+const STUB: f64 = 0.5;
+const INSET: f64 = 0.25;
+/// How long the line of a port is.
+const PORT: f64 = 1.0;
+/// How far beyond the screen things are still drawn, in grid units, so
+/// that a name reaching in from something just off screen is not lost.
+const MARGIN: f64 = 8.0;
+
+type Point = (i32, i32);
+
+enum Thing {
+    Rat {
+        from: Point,
+        to: Point,
+    },
+    Segment {
+        from: Point,
+        to: Point,
+        bus: bool,
+    },
+    Instance {
+        place: Place,
+        symbol: Symbol,
+        name: String,
+        kind: String,
+        connected: Vec<bool>,
+    },
+    Port {
+        at: Point,
+        name: String,
+        dir: Dir,
+    },
+    Junction {
+        at: Point,
+    },
+    Dangling {
+        at: Point,
+    },
+}
+
+fn float(point: Point) -> (f64, f64) {
+    (f64::from(point.0), f64::from(point.1))
+}
+
+/// Where a point of a placed symbol is on the sheet. As
+/// [`crate::symbol::placed`], for points between grid points.
+fn turned(place: &Place, dx: f64, dy: f64) -> (f64, f64) {
+    let (dx, dy) = match place.rot {
+        90 => (-dy, dx),
+        180 => (-dx, -dy),
+        270 => (dy, -dx),
+        _ => (dx, dy),
+    };
+    (f64::from(place.x) + dx, f64::from(place.y) + dy)
+}
+
+impl Thing {
+    /// The part of the sheet the thing takes up, in grid units.
+    fn bounds(&self) -> Rect {
+        let around =
+            |points: &[(f64, f64)]| Rect::around(points.iter().copied()).expect("there are points");
+        match self {
+            Thing::Rat { from, to } | Thing::Segment { from, to, .. } => {
+                around(&[float(*from), float(*to)])
+            }
+            Thing::Instance { place, symbol, .. } => {
+                let (width, height) = (f64::from(symbol.width), f64::from(symbol.height));
+                around(&[turned(place, 0.0, 0.0), turned(place, width, height)])
+            }
+            Thing::Port { at, dir, .. } => {
+                let (x, y) = float(*at);
+                let reach = if *dir == Dir::In {
+                    -PORT - 0.5
+                } else {
+                    PORT + 0.5
+                };
+                around(&[(x, y - 0.5), (x + reach, y + 0.5)])
+            }
+            Thing::Junction { at } | Thing::Dangling { at } => around(&[float(*at)]).grown(0.25),
+        }
+    }
+}
+
+/// A module made ready to draw.
+pub struct Scene {
+    things: Vec<Thing>,
+    index: Index,
+}
+
+impl Scene {
+    pub fn new(module: &Module, symbols: &dyn Symbols) -> Scene {
+        let mut things = Vec::new();
+        let wires = &module.geometry.wires;
+        let place_of = |id: &str| module.geometry.places.iter().find(|place| place.of == id);
+
+        for net in unrouted(module, symbols) {
+            for pair in net.anchors.windows(2) {
+                things.push(Thing::Rat {
+                    from: pair[0],
+                    to: pair[1],
+                });
+            }
+        }
+
+        // A wire of more than one bit is a bus. A width that cannot be
+        // worked out is drawn as one, since most are.
+        let params = module.default_params();
+        let is_bus = |signal: &str| {
+            let width = module
+                .signal_width(signal)
+                .and_then(|width| width.eval(&params).ok());
+            width != Some(1)
+        };
+        for wire in wires {
+            let bus = is_bus(&wire.net);
+            for pair in wire.path.windows(2) {
+                things.push(Thing::Segment {
+                    from: pair[0],
+                    to: pair[1],
+                    bus,
+                });
+            }
+        }
+
+        for instance in &module.instances {
+            let (Some(place), Some(symbol)) =
+                (place_of(&instance.id), symbols.symbol(&instance.of))
+            else {
+                continue;
+            };
+            let connected = symbol
+                .pins
+                .iter()
+                .map(|pin| pin.optional || instance.conn.contains_key(&pin.name));
+            things.push(Thing::Instance {
+                place: place.clone(),
+                connected: connected.collect(),
+                symbol,
+                name: instance.name.clone(),
+                kind: instance.of.clone(),
+            });
+        }
+        for port in &module.ports {
+            if let Some(place) = place_of(&port.id) {
+                things.push(Thing::Port {
+                    at: (place.x, place.y),
+                    name: port.name.clone(),
+                    dir: port.dir,
+                });
+            }
+        }
+
+        // A junction is where a wire ends on the middle or a corner of
+        // another of its net, or where three or more ends meet.
+        let mut junctions = BTreeSet::new();
+        for wire in wires.iter().filter(|wire| wire.path.len() > 1) {
+            let ends = |path: &[Point]| [path[0], path[path.len() - 1]];
+            for end in ends(&wire.path) {
+                let mut meeting = 1;
+                let mut through = false;
+                for other in wires
+                    .iter()
+                    .filter(|other| other.id != wire.id && other.net == wire.net)
+                {
+                    if other.path.len() > 1 && on_wire(end, other) {
+                        match ends(&other.path).contains(&end) {
+                            true => meeting += 1,
+                            false => through = true,
+                        }
+                    }
+                }
+                if through || meeting >= 3 {
+                    junctions.insert(end);
+                }
+            }
+        }
+        things.extend(junctions.into_iter().map(|at| Thing::Junction { at }));
+        let dangling: BTreeSet<Point> = dangling_ends(module, symbols)
+            .into_iter()
+            .map(|end| end.at)
+            .collect();
+        things.extend(dangling.into_iter().map(|at| Thing::Dangling { at }));
+
+        let index = Index::new(things.iter().map(Thing::bounds).collect());
+        Scene { things, index }
+    }
+
+    /// How many things there are to draw.
+    pub fn len(&self) -> usize {
+        self.things.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.things.is_empty()
+    }
+
+    /// The part of the sheet that everything is in; `None` if there is
+    /// nothing.
+    pub fn bounds(&self) -> Option<Rect> {
+        let mut all = (0..self.things.len()).map(|number| *self.index.bounds(number));
+        let first = all.next()?;
+        Some(all.fold(first, |sum, each| sum.union(&each)))
+    }
+
+    /// The index of everything in the scene, and the bounds of each
+    /// thing in it.
+    pub fn index(&self) -> &Index {
+        &self.index
+    }
+
+    /// The display list for this view.
+    pub fn draw(&self, view: &View) -> Vec<Item> {
+        let mut items = Vec::new();
+        let visible = view.visible();
+
+        // The grid: a dot on every grid point, or when those would be
+        // too close, on every 8th, or every 64th.
+        let mut every = 1.0;
+        while every * view.zoom < CLOSEST_DOTS {
+            every *= 8.0;
+        }
+        let first = (
+            (visible.x0 / every).ceil() * every,
+            (visible.y0 / every).ceil() * every,
+        );
+        items.push(Item::Grid {
+            at: view.to_screen(first),
+            step: every * view.zoom,
+        });
+
+        let zoom = view.zoom;
+        let text = |items: &mut Vec<Item>,
+                    at: (f64, f64),
+                    text: &str,
+                    size: f64,
+                    align: Align,
+                    style: Style| {
+            if size * zoom >= SMALLEST_TEXT {
+                items.push(Item::Text {
+                    at: view.to_screen(at),
+                    text: text.to_owned(),
+                    size: size * zoom,
+                    align,
+                    style,
+                });
+            }
+        };
+        let line = |items: &mut Vec<Item>, from: (f64, f64), to: (f64, f64), style: Style| {
+            items.push(Item::Line {
+                from: view.to_screen(from),
+                to: view.to_screen(to),
+                style,
+            });
+        };
+
+        for number in self.index.in_rect(&visible.grown(MARGIN)) {
+            match &self.things[number] {
+                Thing::Rat { from, to } => {
+                    line(&mut items, float(*from), float(*to), Style::Unrouted)
+                }
+                Thing::Segment { from, to, bus } => {
+                    line(
+                        &mut items,
+                        float(*from),
+                        float(*to),
+                        if *bus { Style::Bus } else { Style::Wire },
+                    );
+                }
+                Thing::Instance {
+                    place,
+                    symbol,
+                    name,
+                    kind,
+                    connected,
+                } => {
+                    let (width, height) = (f64::from(symbol.width), f64::from(symbol.height));
+                    let body = Rect::around([
+                        turned(place, STUB, INSET),
+                        turned(place, width - STUB, height - INSET),
+                    ])
+                    .expect("two points");
+                    // The name is above the body and the kind below it, clear
+                    // of the pins if the symbol is turned so that they are
+                    // on top and bottom.
+                    let above = if place.rot % 180 == 0 {
+                        0.5
+                    } else {
+                        0.5 + STUB
+                    };
+                    let (x, y) = view.to_screen((body.x0, body.y0));
+                    items.push(Item::Rect {
+                        x,
+                        y,
+                        width: (body.x1 - body.x0) * zoom,
+                        height: (body.y1 - body.y0) * zoom,
+                        style: Style::Body,
+                    });
+                    text(
+                        &mut items,
+                        ((body.x0 + body.x1) / 2.0, body.y0 - above),
+                        name,
+                        0.7,
+                        Align::Center,
+                        Style::Name,
+                    );
+                    text(
+                        &mut items,
+                        ((body.x0 + body.x1) / 2.0, body.y1 + above - 0.1),
+                        kind,
+                        0.45,
+                        Align::Center,
+                        Style::Kind,
+                    );
+                    if zoom < SMALLEST_PINS {
+                        continue;
+                    }
+                    for (pin, connected) in symbol.pins.iter().zip(connected) {
+                        let (dx, dy) = (f64::from(pin.dx), f64::from(pin.dy));
+                        // Which way the body is from the pin.
+                        let inward = if pin.dx == 0 { 1.0 } else { -1.0 };
+                        let style = if *connected {
+                            Style::Pin
+                        } else {
+                            Style::PinOpen
+                        };
+                        line(
+                            &mut items,
+                            turned(place, dx, dy),
+                            turned(place, dx + inward * STUB, dy),
+                            style,
+                        );
+                        // The name is just inside the body, and reads
+                        // away from the pin.
+                        let align = match (place.rot, inward > 0.0) {
+                            (0, true) | (180, false) => Align::Start,
+                            (0, false) | (180, true) => Align::End,
+                            _ => Align::Center,
+                        };
+                        let reach = if align == Align::Center { 0.55 } else { 0.15 };
+                        let at = turned(place, dx + inward * (STUB + reach), dy);
+                        text(&mut items, at, &pin.name, 0.45, align, Style::PinName);
+                    }
+                }
+                Thing::Port { at, name, dir } => {
+                    let (x, y) = float(*at);
+                    let (reach, align) = if *dir == Dir::In {
+                        (-PORT, Align::End)
+                    } else {
+                        (PORT, Align::Start)
+                    };
+                    line(&mut items, (x, y), (x + reach, y), Style::Port);
+                    text(
+                        &mut items,
+                        (x + reach * 1.25, y),
+                        name,
+                        0.7,
+                        align,
+                        Style::PortName,
+                    );
+                }
+                Thing::Junction { at } => {
+                    items.push(Item::Marker {
+                        at: view.to_screen(float(*at)),
+                        radius: (0.15 * zoom).max(2.0),
+                        style: Style::Junction,
+                    });
+                }
+                Thing::Dangling { at } => {
+                    items.push(Item::Marker {
+                        at: view.to_screen(float(*at)),
+                        radius: (0.2 * zoom).max(3.0),
+                        style: Style::Dangling,
+                    });
+                }
+            }
+        }
+        items
+    }
+}
+
+/// A display list as text, an item to a line, for tests and for looking
+/// at. Numbers are to a hundredth of a pixel.
+pub fn dump(items: &[Item]) -> String {
+    fn number(value: f64) -> String {
+        let rounded = (value * 100.0).round() / 100.0;
+        if rounded == 0.0 {
+            "0".to_owned()
+        } else {
+            rounded.to_string()
+        }
+    }
+    let point = |at: &(f64, f64)| format!("{},{}", number(at.0), number(at.1));
+    let mut text = String::new();
+    for item in items {
+        let _ = match item {
+            Item::Grid { at, step } => writeln!(text, "grid {} every {}", point(at), number(*step)),
+            Item::Line { from, to, style } => {
+                writeln!(text, "line {} {} {}", style.name(), point(from), point(to))
+            }
+            Item::Rect {
+                x,
+                y,
+                width,
+                height,
+                style,
+            } => {
+                writeln!(
+                    text,
+                    "rect {} {} {}x{}",
+                    style.name(),
+                    point(&(*x, *y)),
+                    number(*width),
+                    number(*height)
+                )
+            }
+            Item::Text {
+                at,
+                text: words,
+                size,
+                align,
+                style,
+            } => {
+                let align = match align {
+                    Align::Start => "start",
+                    Align::Center => "center",
+                    Align::End => "end",
+                };
+                writeln!(
+                    text,
+                    "text {} {} {align} {} {words:?}",
+                    style.name(),
+                    point(at),
+                    number(*size)
+                )
+            }
+            Item::Marker { at, radius, style } => writeln!(
+                text,
+                "marker {} {} r{}",
+                style.name(),
+                point(at),
+                number(*radius)
+            ),
+        };
+    }
+    text
+}
