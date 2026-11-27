@@ -10,6 +10,7 @@ grid 0,0 every 16
 rect body 40,36 48x24
 text name 64,28 center 11.2 "u1"
 text kind 64,66.4 center 7.2 "const"
+text value 64,48 center 11.2 "0"
 line pin-open 96,48 88,48
 text pin-name 85.6,48 end 7.2 "Y"
 == const at 40 pixels a unit
@@ -17,6 +18,7 @@ grid 0,0 every 40
 rect body 100,90 120x60
 text name 160,70 center 28 "u1"
 text kind 160,166 center 18 "const"
+text value 160,120 center 28 "0"
 line pin-open 240,120 220,120
 text pin-name 214,120 end 18 "Y"
 == not at 2 pixels a unit

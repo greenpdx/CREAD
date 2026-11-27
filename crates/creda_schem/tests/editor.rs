@@ -320,13 +320,62 @@ fn the_place_tool_puts_down_instances() {
         "the pointer on its first pin row"
     );
     assert!(new.conn.is_empty());
+    // What was put down is selected, to be moved or have its properties
+    // set, and the tool is given up.
+    let id = new.id.clone();
+    assert_eq!(editor.tool(), &Tool::Select);
+    assert_eq!(selection(&editor), [id.as_str()]);
+    editor.undo();
+
+    // With shift held the tool stays, for another, and nothing is
+    // selected.
+    editor.set_tool(Tool::Place("add".into()));
+    editor.pointer_down(at(30.2, 19.9).0, at(30.2, 19.9).1, Button::Left, true);
+    editor.pointer_up(at(30.2, 19.9).0, at(30.2, 19.9).1);
     assert_eq!(
         editor.tool(),
         &Tool::Place("add".into()),
         "ready for another"
     );
+    assert!(selection(&editor).is_empty());
+
+    // The right button, pressed and let go where it is, gives up the
+    // tool and puts nothing down. Dragged, it moves the sheet and the
+    // tool stays.
+    let before = editor.module().instances.len();
+    let origin = editor.view().origin;
+    editor.pointer_down(500.0, 300.0, Button::Right, false);
+    editor.pointer_move(540.0, 300.0);
+    editor.pointer_up(540.0, 300.0);
+    assert_eq!(editor.tool(), &Tool::Place("add".into()), "a drag");
+    assert_eq!(editor.view().origin, (origin.0 - 2.5, origin.1));
+    editor.pointer_down(540.0, 300.0, Button::Right, false);
+    editor.pointer_move(500.0, 300.0);
+    editor.pointer_up(500.0, 300.0);
+    editor.pointer_down(500.0, 300.0, Button::Right, false);
+    editor.pointer_up(501.0, 300.0);
+    assert_eq!(editor.tool(), &Tool::Select, "a press");
+    assert_eq!(editor.module().instances.len(), before);
+    // Under the select tool it leaves the selection alone.
+    click(&mut editor, at(24.0, 9.5));
+    editor.pointer_down(500.0, 300.0, Button::Right, false);
+    editor.pointer_up(500.0, 300.0);
+    assert_eq!(selection(&editor), ["u_reg"]);
+    // It gives up a wire in hand, and then the wire tool.
+    editor.set_tool(Tool::Wire);
+    click(&mut editor, at(8.0, 8.0));
+    assert!(editor.status().wiring);
+    editor.pointer_down(500.0, 300.0, Button::Right, false);
+    editor.pointer_up(500.0, 300.0);
+    assert!(!editor.status().wiring);
+    assert_eq!(editor.tool(), &Tool::Wire);
+    editor.pointer_down(500.0, 300.0, Button::Right, false);
+    editor.pointer_up(500.0, 300.0);
+    assert_eq!(editor.tool(), &Tool::Select);
+    assert_eq!(editor.module().geometry.wires.len(), 9);
 
     // Turned before it is put down.
+    editor.set_tool(Tool::Place("add".into()));
     editor.key("r", false, false);
     click(&mut editor, at(40.0, 25.0));
     let second = editor
@@ -361,7 +410,8 @@ fn the_place_tool_puts_down_instances() {
 fn with_inverters() -> Editor {
     let mut editor = counter();
     editor.set_tool(Tool::Place("not".into()));
-    click(&mut editor, at(30.0, 3.0));
+    editor.pointer_down(at(30.0, 3.0).0, at(30.0, 3.0).1, Button::Left, true);
+    editor.pointer_up(at(30.0, 3.0).0, at(30.0, 3.0).1);
     click(&mut editor, at(40.0, 3.0));
     editor.set_tool(Tool::Wire);
     editor
@@ -1167,7 +1217,7 @@ fn random_gestures_keep_the_module_sound() {
         "random gestures: {edits} edits, {refused} refusals seen, most wires at once {most_wires}"
     );
     assert!(
-        edits > 2000 && refused > 200 && most_wires > 12,
+        edits > 1500 && refused > 200 && most_wires > 12,
         "{edits} {refused} {most_wires}"
     );
 }

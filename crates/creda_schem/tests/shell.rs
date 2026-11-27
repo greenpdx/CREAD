@@ -58,8 +58,13 @@ fn ports_are_put_down_from_the_palette() {
     let mut editor = empty("m", Parts::library());
     editor.set_tool(Tool::Port(Dir::In));
     assert_eq!(editor.status().tool, "port:in");
-    click(&mut editor, 4.0, 4.0);
+    // With shift, for another; without, the port is selected and the
+    // tool given up.
+    editor.pointer_down(4.0 * 16.0, 4.0 * 16.0, Button::Left, true);
+    editor.pointer_up(4.0 * 16.0, 4.0 * 16.0);
     click(&mut editor, 4.2, 6.1);
+    assert_eq!(editor.status().tool, "select");
+    assert_eq!(editor.properties().title, "port in2");
     editor.set_tool(Tool::Port(Dir::Out));
     click(&mut editor, 20.0, 4.0);
     let ports: Vec<_> = editor

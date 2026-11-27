@@ -54,7 +54,8 @@ const SHORTCUTS: [string, string][] = [
   ["B, or a double click", "add a point to a wire, or remove a bend"],
   ["Delete", "remove what is selected"],
   ["Enter", "end a wire in the open"],
-  ["Escape", "give up the wire, then the tool"],
+  ["Escape, or the right button", "give up the wire, then the tool"],
+  ["Shift with a press", "put down another of the same; add to the selection"],
   ["F", "show everything"],
   ["Ctrl+Z, Ctrl+Shift+Z", "undo, redo"],
   ["Ctrl+S", "save"],
@@ -112,10 +113,10 @@ const hint = computed(() => {
     return now.hover ? `start at ${now.hover}` : "press on a pin or a wire to start";
   }
   if (now.tool.startsWith("port:")) {
-    return "press to put a port down";
+    return "press to put a port down; with Shift for more than one; the right button gives up";
   }
   if (now.tool !== "select") {
-    return `press to place ${now.tool}; R turns it`;
+    return `press to place ${now.tool}; R turns it; with Shift for more than one; the right button gives up`;
   }
   if (now.selection.length === 1 && now.selection[0].startsWith("w_")) {
     return "drag a segment to move it; a double click adds a point, or on a bend removes it; Delete removes the wire";

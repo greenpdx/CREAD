@@ -841,7 +841,8 @@ mod tests {
         project.set_tool("counter");
         let zoom = project.zoom();
         for x in [4.0, 14.0] {
-            project.pointer_down(x * zoom, 4.0 * zoom, 0, false);
+            // With shift, so that the tool stays for the second.
+            project.pointer_down(x * zoom, 4.0 * zoom, 0, true);
             project.pointer_up(x * zoom, 4.0 * zoom);
         }
         assert_eq!(json(&project.status())["instances"], 2);

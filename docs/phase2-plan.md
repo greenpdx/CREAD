@@ -170,7 +170,7 @@ A module is made into a **scene** once, when it changes: the things to draw, wit
 
 | Thing | How |
 | --- | --- |
-| Symbol | a body 3 units wide, a half unit stub to each pin, the instance name above and the block name below, pin names just inside the body |
+| Symbol | a body 3 units wide, a half unit stub to each pin, the instance name above and the block name below, pin names just inside the body; a constant has its value in the body (added after N7) |
 | Port | a one unit line out from its point, and its name beyond |
 | Wire | a line a segment; one bit thin, more than one bit thick, however many bits |
 | Junction | a dot where a wire ends on the middle or a corner of another of its net, or where three ends meet; not where two wires carry on end to end, and not where wires cross |
@@ -224,7 +224,7 @@ The editor is a state machine in `creda_schem`. It is told what the pointer and 
 | --- | --- |
 | Select (`S`) | A press selects an instance, port or wire; with shift it adds or takes away. A drag on what is selected moves it all, wires too, to the grid. A drag that starts on nothing moves the sheet. `R` turns the selected instances, `Delete` removes the selection, `Escape` clears it. |
 | Wire (`W`) | A press on a pin or a wire starts a wire. Each press in the open adds a corner; a press on a pin or wire ends it there. `Enter`, or a second press on the same spot, ends it in the open. A press, drag and release draws a wire in one go. `Escape` gives up the wire, and then the tool. |
-| Place | Chosen from the palette. An outline with its pins follows the pointer; a press puts the instance down and the tool stays for another. `R` turns it first. |
+| Place | Chosen from the palette. An outline with its pins follows the pointer; a press puts the instance down, selects it, and returns to Select. With Shift held the tool stays for another. `R` turns it first. The right button, pressed and let go, gives up the tool; it gives up a wire in hand the same way. (Changed after N7: the tool used to stay.) |
 | Any tool | The middle or right button drags the sheet, the wheel zooms about the pointer, `F` fits, Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. |
 
 ### What a wire connects

@@ -100,8 +100,9 @@ try {
   expect("where the canvas is", [box.x, box.y, box.width, box.height], [200, 40, 820, 652]);
   const fitted = await view();
   // The grid, 21 wire segments, a junction, and for 4 instances and 5
-  // ports their bodies, names, kinds, 11 pins and pin names, and lines.
-  expect("items drawn when fitted", fitted.items, 67);
+  // ports their bodies, names, kinds, 11 pins and pin names, and lines, and
+  // the value of the constant.
+  expect("items drawn when fitted", fitted.items, 68);
   await looksRight("fitted");
   if (screenshot) {
     await page.screenshot({ path: screenshot });
@@ -192,7 +193,9 @@ try {
   // Place an inverter from the palette.
   await page.click('#palette [data-tool="not"]');
   await press(30, 20);
-  expect("after placing", [(await status()).tool, (await status()).instances], ["not", 5]);
+  // It is put down once, and is then what is selected.
+  expect("after placing", [(await status()).tool, (await status()).instances, (await status()).selection.length], ["select", 5, 1]);
+  expect("the panel is about it", await page.textContent("#properties h2"), "instance not1");
   expect("inside the inverter", await pixel(30, 20.4), BODY);
 
   // Draw a wire from its output into the open, with W and a drag.
@@ -321,9 +324,19 @@ try {
   expect("a new project", [(await status()).module, (await status()).instances, await page.inputValue("#project-name")], ["main", 0, "untitled"]);
   await page.fill("#project-name", "pair");
   await page.press("#project-name", "Enter");
+  // With Shift the tool stays for a second; the right button, pressed
+  // and let go, gives up a tool and puts nothing down.
   await palette("not");
+  await page.keyboard.down("Shift");
   await press(10, 10);
+  await page.keyboard.up("Shift");
+  expect("with Shift, ready for another", [(await status()).tool, (await status()).instances], ["not", 1]);
   await press(20, 10);
+  expect("without, the tool is given up", [(await status()).tool, (await status()).instances], ["select", 2]);
+  await palette("and");
+  await page.mouse.click(...(await point(30, 20)), { button: "right" });
+  await settled();
+  expect("the right button gives up the tool", [(await status()).tool, (await status()).instances], ["select", 2]);
   await palette("port:in");
   await press(4, 10);
   await palette("port:out");

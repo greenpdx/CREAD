@@ -277,6 +277,7 @@ try {
   expect("row 2: a tenth of the usual size", Math.abs(far - 1.6) < 0.01, true);
   await tool("not");
   await press(102, 100);
+  await tool("not");
   await press(302, 100);
   await tool("wire");
   const from = await point(104, 100);

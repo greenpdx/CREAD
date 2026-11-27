@@ -31,6 +31,7 @@ line pin 207.61,168.78 213.85,168.78
 line pin 257.56,156.29 251.32,156.29
 rect body 113.95,159.41 37.46x18.73
 text name 132.68,153.17 center 8.74 "step"
+text value 132.68,168.78 center 8.74 "1"
 line pin 157.66,168.78 151.41,168.78
 rect body 338.73,159.41 37.46x56.2
 text name 357.46,153.17 center 8.74 "count"

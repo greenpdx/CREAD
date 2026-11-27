@@ -35,7 +35,7 @@ pub fn paint(style: Style) -> Paint {
             fill: Some("#18212b"),
             ..line("#6e7f91", 1.0)
         },
-        Style::Name => line("#e6edf3", 1.0),
+        Style::Name | Style::Value => line("#e6edf3", 1.0),
         Style::Kind | Style::PinName => line("#8b949e", 1.0),
         Style::Pin => line("#6e7f91", 1.0),
         Style::PinOpen => line("#d29922", 1.0),

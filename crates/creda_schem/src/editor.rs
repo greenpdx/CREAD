@@ -41,9 +41,11 @@ pub enum Tool {
     Select,
     /// Press on a pin or a wire, then on corners, then on a pin or wire.
     Wire,
-    /// Press to put down an instance of this block or module.
+    /// Press to put down an instance of this block or module. It is
+    /// then selected and the tool is Select again; with shift held the
+    /// tool stays, for another.
     Place(String),
-    /// Press to put down a new port of the module.
+    /// Press to put down a new port of the module, in the same way.
     Port(Dir),
 }
 
@@ -157,6 +159,9 @@ pub struct Editor {
     state: State,
     /// Where the pointer was when the view began to be dragged.
     panning: Option<(f64, f64)>,
+    /// Where the right button went down, until it comes up or the
+    /// pointer has moved far enough to be dragging the sheet.
+    right: Option<(f64, f64)>,
     pointer: (f64, f64),
     /// The rotation the next placed instance will have.
     turn: u16,
@@ -215,6 +220,7 @@ impl Editor {
             selection: BTreeSet::new(),
             state: State::Idle,
             panning: None,
+            right: None,
             pointer: (0.0, 0.0),
             turn: 0,
             message: None,
@@ -454,8 +460,18 @@ impl Editor {
             .expect("a number is free")
     }
 
+    /// After something was put down: it is selected, to be moved or
+    /// have its properties set, and the tool is given up, unless `more`
+    /// says another is to follow.
+    fn put_down(&mut self, id: Id, more: bool) {
+        if !more {
+            self.set_tool(Tool::Select);
+            self.selection = BTreeSet::from([id]);
+        }
+    }
+
     /// Puts down an instance of a block where the pointer is.
-    fn place(&mut self, block: &str) {
+    fn place(&mut self, block: &str, more: bool) {
         if self.parts.symbol(block).is_none() {
             self.message = Some(format!("there is no block `{block}`"));
             return;
@@ -477,14 +493,20 @@ impl Editor {
             note: String::new(),
         };
         let place = Some(self.place_at());
-        self.apply(&[
+        let group = [
             Command::AddInstance { instance },
-            Command::SetPlace { of: id, place },
-        ]);
+            Command::SetPlace {
+                of: id.clone(),
+                place,
+            },
+        ];
+        if self.apply(&group) {
+            self.put_down(id, more);
+        }
     }
 
     /// Puts down a new port of the module where the pointer is.
-    fn place_port(&mut self, dir: Dir) {
+    fn place_port(&mut self, dir: Dir, more: bool) {
         let id = self.new_id('p', &[]);
         let module = self.document.module();
         let stem = match dir {
@@ -505,13 +527,16 @@ impl Editor {
             dir,
             width: Expr::Int(1),
         };
-        self.apply(&[
+        let group = [
             Command::AddPort { index, port },
             Command::SetPlace {
-                of: id,
+                of: id.clone(),
                 place: Some((x, y, 0)),
             },
-        ]);
+        ];
+        if self.apply(&group) {
+            self.put_down(id, more);
+        }
     }
 
     /// The commands that put the selected instances and ports where
@@ -1003,6 +1028,7 @@ impl Editor {
         self.message = None;
         if button != Button::Left {
             self.panning = Some((x, y));
+            self.right = (button == Button::Right).then_some((x, y));
             return;
         }
         match self.tool.clone() {
@@ -1038,8 +1064,9 @@ impl Editor {
                     }
                 }
             }
-            Tool::Place(block) => self.place(&block),
-            Tool::Port(dir) => self.place_port(dir),
+            // With shift the tool is kept, to put down another.
+            Tool::Place(block) => self.place(&block, shift),
+            Tool::Port(dir) => self.place_port(dir, shift),
             Tool::Wire => {
                 if matches!(self.state, State::Wiring { .. }) {
                     self.wire_to((x, y), false);
@@ -1062,6 +1089,9 @@ impl Editor {
         }
         self.pointer = (x, y);
         let far = |from: (f64, f64)| (x - from.0).hypot(y - from.1) > DRAG;
+        if self.right.is_some_and(far) {
+            self.right = None;
+        }
         match &self.state {
             // A drag on a wire that alone is selected moves the segment
             // under the pointer. Any other drag moves the selection.
@@ -1108,6 +1138,17 @@ impl Editor {
     pub fn pointer_up(&mut self, x: f64, y: f64) {
         self.pointer_move(x, y);
         self.panning = None;
+        // The right button pressed and let go where it was gives up what
+        // is in hand: a wire being drawn, or else the tool. Dragged, it
+        // has moved the sheet and that is all.
+        if self.right.take().is_some() {
+            if matches!(self.state, State::Wiring { .. }) {
+                self.state = State::Idle;
+            } else if self.tool != Tool::Select {
+                self.set_tool(Tool::Select);
+            }
+            return;
+        }
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Moving { by, .. } => {
                 if by != (0, 0) {

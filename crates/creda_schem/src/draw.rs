@@ -29,6 +29,8 @@ pub enum Style {
     Name,
     /// What an instance is an instance of, below its symbol.
     Kind,
+    /// What a constant holds, in its body.
+    Value,
     /// A pin, and a pin that must be connected and is not.
     Pin,
     PinOpen,
@@ -55,11 +57,12 @@ pub enum Style {
 }
 
 impl Style {
-    pub const ALL: [Style; 18] = [
+    pub const ALL: [Style; 19] = [
         Style::Grid,
         Style::Body,
         Style::Name,
         Style::Kind,
+        Style::Value,
         Style::Pin,
         Style::PinOpen,
         Style::PinName,
@@ -82,6 +85,7 @@ impl Style {
             Style::Body => "body",
             Style::Name => "name",
             Style::Kind => "kind",
+            Style::Value => "value",
             Style::Pin => "pin",
             Style::PinOpen => "pin-open",
             Style::PinName => "pin-name",
@@ -182,6 +186,8 @@ enum Thing {
         name: String,
         kind: String,
         connected: Vec<bool>,
+        /// What a constant holds, written in its body.
+        value: Option<String>,
     },
     Port {
         id: Id,
@@ -346,6 +352,10 @@ impl Scene {
                 symbol,
                 name: instance.name.clone(),
                 kind: instance.of.clone(),
+                value: (instance.of == "const").then(|| {
+                    let value = instance.params.get("VALUE");
+                    value.map_or("0".to_owned(), ToString::to_string)
+                }),
             });
         }
         for port in &module.ports {
@@ -620,6 +630,7 @@ impl Scene {
                     name,
                     kind,
                     connected,
+                    value,
                     ..
                 } => {
                     let (width, height) = (f64::from(symbol.width), f64::from(symbol.height));
@@ -660,6 +671,16 @@ impl Scene {
                         Align::Center,
                         Style::Kind,
                     );
+                    if let Some(value) = value {
+                        text(
+                            &mut items,
+                            ((body.x0 + body.x1) / 2.0, (body.y0 + body.y1) / 2.0),
+                            value,
+                            0.7,
+                            Align::Center,
+                            Style::Value,
+                        );
+                    }
                     if zoom < SMALLEST_PINS {
                         continue;
                     }
