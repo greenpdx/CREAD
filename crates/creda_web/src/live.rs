@@ -17,9 +17,20 @@ use crate::project::read_files;
 
 const NO_CLOCK: &str = "no input is a clock; make one a clock to step or run";
 
+/// The memory this module has, in bytes. It only grows. Natively there
+/// is no such number to give.
+fn memory() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    return core::arch::wasm32::memory_size(0) * 65536;
+    #[cfg(not(target_arch = "wasm32"))]
+    0
+}
+
 #[wasm_bindgen]
 pub struct Live {
     session: Session,
+    /// The name of the top module, which a VCD file has as its scope.
+    top: String,
 }
 
 impl Live {
@@ -43,7 +54,10 @@ impl Live {
                 _ => session.set_text(name, text),
             };
         }
-        Ok(Live { session })
+        Ok(Live {
+            session,
+            top: project.top,
+        })
     }
 
     pub fn session(&self) -> &Session {
@@ -99,6 +113,21 @@ impl Live {
             .filter_map(|(signal, value)| Some((signal.id.clone(), Json::from(value?.to_string()))))
             .collect();
         Json::from(bits)
+    }
+
+    /// The run so far as a VCD file: every port and net of the top
+    /// module, as `creda play` writes it.
+    pub fn vcd_text(&self) -> Result<String, String> {
+        let mut out = Vec::new();
+        creda_live::vcd::export(&self.session, &self.top, &mut out)
+            .map_err(|error| error.to_string())?;
+        String::from_utf8(out).map_err(|error| error.to_string())
+    }
+
+    /// What has been done to the inputs since time zero, as the bench
+    /// file `creda play` takes.
+    pub fn bench_text(&self) -> String {
+        creda_live::bench::write(&self.session.bench())
     }
 
     /// Answers a waveform's request, both as JSON.
@@ -174,6 +203,12 @@ impl Live {
             // The period of the fastest clock, if any input is one.
             "cycle": session.cycle(),
             "zero": session.power_up() == PowerUp::Zero,
+            // What the history takes, in bytes, and the time it starts
+            // at: after zero once the oldest of it has been dropped.
+            "history": session.history().bytes(),
+            "from": session.history().start(),
+            // The memory the worker has taken in all, in bytes.
+            "memory": memory(),
             "values": bits,
             "inputs": inputs,
             "outputs": outputs,
@@ -245,6 +280,17 @@ impl Live {
     /// at that time is left out.
     pub fn values_at(&self, time: f64) -> String {
         self.values_at_json(time as u64).to_string()
+    }
+
+    /// The run so far as a VCD file.
+    pub fn vcd(&self) -> Result<String, JsError> {
+        self.vcd_text().map_err(|error| JsError::new(&error))
+    }
+
+    /// What has been done to the inputs since time zero, as a bench
+    /// file.
+    pub fn bench(&self) -> String {
+        self.bench_text()
     }
 
     /// The state for the page, as JSON.
@@ -338,6 +384,54 @@ mod tests {
             "the top module has no input `y`"
         );
         assert_eq!(live.state_json(), before);
+    }
+
+    #[test]
+    fn a_run_is_handed_over_as_a_vcd_and_as_a_bench_that_plays_to_the_same() {
+        let files = files("counter");
+        let mut live = Live::open(&files, false, &[]).unwrap();
+        live.clock("clk", 10).unwrap();
+        live.set("rst", "1").unwrap();
+        live.cycles(2).unwrap();
+        live.set("rst", "0").unwrap();
+        live.set("en", "1").unwrap();
+        live.cycles(5).unwrap();
+        let vcd = live.vcd_text().unwrap();
+        assert!(vcd.contains("$scope module counter $end"), "{vcd}");
+        assert!(vcd.contains("$var wire 8 $ q [7:0] $end"), "{vcd}");
+        assert!(
+            vcd.ends_with("#65\n1!\nb00000101 $\nb00000110 &\n#70\n0!\n#70\n"),
+            "{vcd}"
+        );
+
+        let bench = live.bench_text();
+        assert!(
+            bench.contains("Step(at: 20, input: \"en\", value: \"1\")"),
+            "{bench}"
+        );
+        assert!(bench.contains("until: 70"), "{bench}");
+        // The state says what the history takes, and that it is whole.
+        let state = live.state_json();
+        assert!(state["history"].as_u64().unwrap() > 50, "{state}");
+        assert_eq!(state["from"], 0);
+        // The bench played on the same project writes the same file.
+        let (project, ..) = read_files(&files).unwrap();
+        let read = creda_live::bench::read(&bench).unwrap();
+        let mut played = Vec::new();
+        creda_live::vcd::play(&project, &read, &mut played).unwrap();
+        assert_eq!(String::from_utf8(played).unwrap(), vcd);
+
+        // With no clock, each change by hand is an instant of its own,
+        // and the bench says when each was.
+        let mut alu = Live::open(&self::files("mini_alu"), false, &[]).unwrap();
+        alu.set("a", "3").unwrap();
+        alu.set("b", "5").unwrap();
+        let bench = alu.bench_text();
+        assert!(
+            bench.contains("Step(at: 1, input: \"b\", value: \"5\")"),
+            "{bench}"
+        );
+        assert!(bench.contains("until: 2"), "{bench}");
     }
 
     #[test]

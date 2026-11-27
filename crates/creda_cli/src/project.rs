@@ -9,6 +9,7 @@ use creda_core::netlist::Netlist;
 use creda_schem::file::{self, has_comments, read_project, write_module, write_project_file};
 use creda_schem::{Project, lower};
 use creda_sim::Kernel;
+use creda_wave::vcd::Vcd;
 
 /// The text of `creda.toml`, and of each file in `modules/` with its
 /// name, in name order.
@@ -77,6 +78,37 @@ pub fn play(dir: &Path, bench: &Path, vcd: Option<&Path>) -> Result<(), String> 
         println!("  {} = {}", signal.name, session.value(number));
     }
     Ok(())
+}
+
+/// Compares the ports of a project's top module in a VCD file with a
+/// reference.
+pub fn same(dir: &Path, vcd: &Path, reference: &Path, scope: &str) -> Result<(), String> {
+    let (_, project) = read(dir)?;
+    let top = project
+        .modules
+        .get(&project.top)
+        .ok_or_else(|| format!("there is no module `{}`", project.top))?;
+    let names: Vec<String> = top.ports.iter().map(|port| port.name.clone()).collect();
+    let parsed = |path: &Path| -> Result<Vcd, String> {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Vcd::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let (ours, theirs) = (parsed(vcd)?, parsed(reference)?);
+    let same = creda_wave::same::compare(&ours, &project.top, &theirs, scope, &names)?;
+    match same.difference {
+        Some(difference) => Err(format!(
+            "{} differs from the reference after {} instants: {difference}",
+            vcd.display(),
+            same.instants
+        )),
+        None => {
+            println!(
+                "same: {} ports at {} instants, to time {} {}",
+                same.signals, same.instants, same.last_time, theirs.timescale
+            );
+            Ok(())
+        }
+    }
 }
 
 pub fn check(dir: &Path) -> Result<(), String> {

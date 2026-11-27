@@ -34,6 +34,12 @@ export interface SimState {
   cycle: number | null;
   /// Whether registers powered up as zero, and not as X.
   zero: boolean;
+  /// What the history takes, in bytes, and the time it starts at: after
+  /// zero once the oldest of it has been dropped.
+  history: number;
+  from: number;
+  /// The memory the worker has taken in all, in bytes.
+  memory: number;
   /// The bits of every port and net of the top module, by ID.
   values: Record<string, string>;
   inputs: SimInput[];
@@ -102,6 +108,16 @@ export class Simulator {
   /// its ID. A run in hand goes on.
   async at(time: number): Promise<Record<string, string>> {
     return JSON.parse((await this.ask({ kind: "at", time })) as string) as Record<string, string>;
+  }
+
+  /// The run so far as the text of a VCD file, and what has been done
+  /// to the inputs as the text of a bench file. A run in hand goes on.
+  async vcd(): Promise<string> {
+    return (await this.ask({ kind: "vcd" })) as string;
+  }
+
+  async bench(): Promise<string> {
+    return (await this.ask({ kind: "bench" })) as string;
   }
 
   /// Any other request: each answers with the state after it.

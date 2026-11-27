@@ -65,6 +65,22 @@ enum Command {
         #[arg(long)]
         vcd: Option<PathBuf>,
     },
+    /// Compare a VCD file of a project's top module, as `play` and the
+    /// editor write them, with a reference VCD: every port, at every
+    /// instant either file has a change to one. Exits with failure at
+    /// the first difference.
+    Same {
+        /// The project folder, which holds `creda.toml`.
+        project: PathBuf,
+        /// The VCD file to compare.
+        vcd: PathBuf,
+        /// The reference VCD file.
+        #[arg(long = "ref", value_name = "VCD")]
+        reference: PathBuf,
+        /// Path of the design instance inside the reference.
+        #[arg(long, default_value = "tb.dut")]
+        scope: String,
+    },
     /// Check a project: that every module is well formed and that the
     /// project makes a circuit the simulator can run.
     Check {
@@ -187,6 +203,12 @@ fn main() -> ExitCode {
             bench,
             vcd,
         } => project::play(&project, &bench, vcd.as_deref()),
+        Command::Same {
+            project,
+            vcd,
+            reference,
+            scope,
+        } => project::same(&project, &vcd, &reference, &scope),
         Command::Check { project } => project::check(&project),
         Command::Fmt { project, check } => project::fmt(&project, check),
         Command::Bench {

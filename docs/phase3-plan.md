@@ -399,6 +399,115 @@ The sheet's past comes from the worker, which is asked for every signal at a tim
 - The sheet is not scrolled to bring the selected net into view.
 - While the sheet shows the past, a press on an input still changes it now, which the sheet does not then show.
 
+## End to end at P7
+
+### The run, out of the page
+
+Two buttons in the simulation panel hand the run over as files.
+
+| Button | The file | What it is |
+| --- | --- | --- |
+| Save VCD | `<top>.vcd` | every port and net of the top module from time zero to now, as `creda play` writes it; GTKWave and Surfer read it |
+| Save bench | `bench.ron` | what was done to the inputs and when, the power-up, and the time reached: the stimulus of the run, which `creda play <project> bench.ron --vcd <file>` plays again |
+
+Both read the worker's session and end nothing: a run in hand goes on.
+
+`creda same <project> <vcd> --ref <reference> [--scope tb.dut]` is new. It compares two VCD files on every port of the project's top module, at every instant at which either file has a change to one of them. The two may count time in different units and name the design by different scopes. It fails at the first difference and says what it is. (`creda compare` could not do this: it runs a simulation of its own, driven from the reference.)
+
+### The exit criteria
+
+`cargo xtask ci` does this each time, in `web/tests/end.mjs` and after it:
+
+| Criterion | How it is checked | Result |
+| --- | --- | --- |
+| 3 | A headless browser opens the page on the counter, makes `clk` a clock, and goes through the sequence of `tb.v` with the panel's buttons: `rst` held for two cycles, counting for five, idle for three, counting for 250, one more. It reads `q` and `wrap` at each point the testbench prints them, and they are what `expect.log` has. It presses Save VCD. `creda same` then compares that file with Icarus Verilog's | the same: 5 ports at 523 instants, to 2,610 ns |
+| 4 | The browser presses Save bench. `creda play` plays that file on the project from the command line and writes a VCD | the same file as the page saved, byte for byte |
+| 8 | The browser measures frames while a simulation runs flat out, and while a waveform of a million cycles is zoomed and panned; the tables below. The test fails if any frame is as long as two, or more than one in a hundred is over 25 ms | 60 frames a second throughout, no frame over 16.7 ms |
+
+The bench the page saves has six steps where the one kept in `tests/projects/counter` has seven: the kept one sets `en` to 0 at the start, which in the page it already is. They play to the same VCD.
+
+### The session, made faster
+
+Measuring the 2,000 block design showed the simulator was not what took the time. After every instant the session read every signal of the top module as a value, to see which had changed, and the history built two more values for each change it recorded. Now a signal that is the whole of one of the simulator's, of 64 bits or fewer, is looked at as two words, with no value built, and recorded from those words.
+
+Natively, in release, a clock and nothing else driven (`cargo run --release -p creda_live --example perf`):
+
+| Design | Before, cycles a second | After | The simulator alone |
+| --- | --- | --- | --- |
+| The counter, counting | 900,000 | 6,700,000 | 6,550,000 |
+| 2,000 blocks with registers, every net changing every cycle | 3,100 | 19,800 | 40,300 |
+
+What is recorded is the same, to the byte. A million cycles of the counter now take 0.15 s to run and record, where P2 measured 1.2 s.
+
+### The designs measured
+
+- **The counter** of `tests/projects`, reset and then counting: 7 signals, 2 of them 8 bits wide and changing every cycle.
+- **2,000 blocks with registers**, made by rule (`creda_schem::generate::registers`, and `?registers=50x40` in the page): 40 rows of 50 blocks, every fourth a register on one clock and the rest inverters, the first register of each row fed its own output inverted. 520 registers, 1,480 inverters, 2,001 signals. Every net changes on every rising edge, which is the most a design of that size can do: 2,000 changes a cycle. It has no reset, and is run powered up as zero.
+
+### Measured in the browser
+
+Headless Chromium in the `rustvue` container, a viewport of 1280 by 720, frames at 60 a second. Each row is 300 frames, with a pointer event sent before each.
+
+While running flat out, the sheet dragged round a circle the while:
+
+| Design | Frames a second | Frame, median ms | Longest | Frames over 25 ms | Cycles a second in the worker |
+| --- | --- | --- | --- | --- | --- |
+| The counter | 60.0 | 16.7 | 16.7 | 0 | 4,450,000 |
+| 2,000 blocks with registers | 60.0 | 16.7 | 16.7 | 0 | 13,200 |
+
+P4 measured 505,000 cycles a second on the counter; the difference is the session, above. On the 2,000 blocks the page is sent all 2,001 values every frame and draws them, and still makes every frame.
+
+A waveform of a million cycles of the counter, three rows (`clk`, `q`, `next`). The run took 0.4 s in the worker. For each frame the waveform is drawn at once where the hand has put it, the worker is asked for what is now in view, and it is drawn again with the answer:
+
+| What | Frames a second | Longest frame, ms | The worker's answers in 300 frames | Answer, median ms | Longest | Drawing, median ms | Longest |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Zoom, from all of it to single cycles and back | 60.0 | 16.7 | 301 | 2.6 | 7.2 | 0.22 | 0.74 |
+| Pan, all of it in view | 60.0 | 16.7 | 302 | 3.0 | 3.7 | 0.17 | 0.75 |
+| Pan, 2,000 cycles in view | 60.0 | 16.7 | 301 | 2.3 | 3.0 | 0.14 | 0.34 |
+| Pan, 16 cycles in view | 60.0 | 16.7 | 301 | 2.8 | 3.8 | 0.28 | 0.84 |
+
+An answer is from the request leaving the page to the waveform drawn with it: every frame's request is answered within that frame.
+
+### Memory
+
+| | The history | The worker in all |
+| --- | --- | --- |
+| A million cycles of the counter | 9.6 MB | 11 MB |
+| The counter left running flat out | 256 MB at most, reached after about 27 million cycles, 6 seconds | 226 MB at 220 MB of history |
+| The 2,000 blocks left running flat out | 256 MB at most, reached after about 27,000 cycles, 2 seconds | 276 MB |
+
+Past the cap the oldest of the history goes, and the panel says from what time it now starts. So a long run of a busy design keeps only its last stretch: about 27,000 cycles of the 2,000 blocks. That is the limit phase 8's compressed history is for. A WebAssembly memory does not shrink, so the worker keeps what it took until Simulate is turned off and on.
+
+The simulation's state says what the history takes, where it starts and what the worker has taken; the page shows the second when it is not zero.
+
+### Also changed
+
+- A value typed as hex may be as wide as the input. It was held to 64 bits; binary was not.
+
+### Checks
+
+| What | Where |
+| --- | --- |
+| The generated registers are sound, drawn whole and a circuit, at four sizes; every net changes on every rising edge and on no other, and powered up as X stays X | `generate.rs`, `tests/session.rs` |
+| A signal of 100 bits has its history as a narrow one does, X among its values, set twice in an instant and set to what it was | `tests/session.rs` |
+| Two taps of one bus each have the history of their own bits, and a change to a bit outside is no change to them | `tests/session.rs` |
+| Two VCD files in different units and scopes are found the same; the first difference is told, a change one instant late among them; a name missing or of another width is refused | `creda_wave/src/same.rs` |
+| The run as the page hands it over: the VCD's scope and last lines, the bench's steps, and the bench played writes the same bytes | `creda_web/src/live.rs` |
+| All of the table of exit criteria | `web/tests/end.mjs`, `cargo xtask web` |
+
+Deliberate breaks: 19, each made, the tests run, and undone. 16 were caught at first.
+
+- Two took away the handling of a signal that is some bits of a wider one, in the quick look at a signal. No drawn design makes such a signal: a tap is a block with an output of its own. The handling is gone; only a whole signal is looked at quickly, and anything else is read as before.
+- One made the state say the history takes nothing. A test now holds that it says what it takes.
+- One, in the browser, swapped the two files the worker hands over; `end.mjs` failed on both.
+
+### Left for later
+
+- The page has no way to load a bench and play it; the command line has.
+- Save VCD writes the whole history as one text in memory. A history at its cap is over a gigabyte of VCD, more than a page can hand over; a range to save, or a compact format, is phase 8.
+- Frames were measured in a headless browser with no display. On a real screen the drawing costs the same, but compositing does not, and that is not measured here.
+- Running in a tab that is behind another is still not tested: a run is paused when the page is hidden.
+
 ## Design
 
 ### The session
@@ -496,7 +605,7 @@ Each ends in a check that either passes or does not.
 | P4 | done Nov 27, 2026 |
 | P5 | done Nov 27, 2026 |
 | P6 | done Nov 27, 2026 |
-| P7 | not started |
+| P7 | done Nov 27, 2026 |
 
 **P0. A worker.** The simulator loaded in a Web Worker by the page, a message there and back. The questions under "To confirm" answered and written into this document.
 *Done when* `cargo xtask ci` runs a browser test in which the worker simulates the counter of `tests/projects` for a thousand cycles and the page shows the value of `q` it reports.

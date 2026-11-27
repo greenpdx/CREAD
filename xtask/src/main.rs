@@ -306,12 +306,83 @@ fn web() -> Result<()> {
     for name in ["counter", "mini_alu"] {
         project_in(&drawn.join(name), name)?;
     }
+    driven()
+}
+
+/// End to end: a browser drives the counter through its testbench's
+/// sequence and saves the run from the page, as a VCD file and as a
+/// bench file. The VCD must say of every port what Icarus Verilog's
+/// does, at every instant; and the bench, played from the command line,
+/// must write that same file, byte for byte. The browser then measures
+/// the page while a simulation runs, and prints what it found.
+fn driven() -> Result<()> {
+    let root = root();
+    let out = root.join("target/driven");
+    println!("web: drive the counter in a browser, and measure");
+    run(Command::new("node")
+        .arg("tests/end.mjs")
+        .arg(&out)
+        .current_dir(root.join("web")))?;
+    let project = root.join("tests/projects/counter");
+    let reference = root.join("target/ref/counter/ref.vcd");
+    if !reference.is_file() {
+        return Err(format!(
+            "{} is missing; run `cargo xtask ref counter` first",
+            reference.display()
+        ));
+    }
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let must = |what: &str, args: &[&OsStr]| -> Result<String> {
+        let output = creda(args)?;
+        match output.status.success() {
+            true => Ok(text(&output.stdout)),
+            false => Err(format!("driven: {what} failed\n{}", text(&output.stderr))),
+        }
+    };
+    let (saved, played) = (out.join("counter.vcd"), out.join("played.vcd"));
+    let same = must(
+        "the VCD from the page against Icarus",
+        &[
+            "same".as_ref(),
+            project.as_os_str(),
+            saved.as_os_str(),
+            "--ref".as_ref(),
+            reference.as_os_str(),
+        ],
+    )?;
+    println!(
+        "driven: the VCD from the page and Icarus: {}",
+        same.lines().next().unwrap_or_default()
+    );
+    must(
+        "the bench from the page, played",
+        &[
+            "play".as_ref(),
+            project.as_os_str(),
+            out.join("bench.ron").as_os_str(),
+            "--vcd".as_ref(),
+            played.as_os_str(),
+        ],
+    )?;
+    let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+    if read(&saved)? != read(&played)? {
+        return Err(format!(
+            "driven: {} and {} differ: the bench saved from the page, played from the command line, does not write the VCD the page saved",
+            saved.display(),
+            played.display()
+        ));
+    }
+    println!(
+        "driven: the bench from the page, played from the command line, writes the same VCD: {} bytes",
+        read(&saved)?.len()
+    );
     Ok(())
 }
 
-/// Times the editor on a schematic of 2,000 instances made by rule:
-/// natively, and panning and zooming in a headless browser. Needs the
-/// application built, by `cargo xtask web`.
+/// Times the editor on a schematic of 2,000 instances made by rule,
+/// natively, and a session running flat out; then panning and zooming
+/// in a headless browser. Needs the application built, by `cargo xtask
+/// web`, which also measures the page while a simulation runs.
 fn perf() -> Result<()> {
     run(cargo().args([
         "run",
@@ -319,6 +390,15 @@ fn perf() -> Result<()> {
         "--release",
         "-p",
         "creda_schem",
+        "--example",
+        "perf",
+    ]))?;
+    run(cargo().args([
+        "run",
+        "--quiet",
+        "--release",
+        "-p",
+        "creda_live",
         "--example",
         "perf",
     ]))?;

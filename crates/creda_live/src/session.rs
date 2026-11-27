@@ -54,8 +54,15 @@ pub struct Session {
     input_of: Vec<Option<usize>>,
     log: Vec<Step>,
     history: History,
-    /// The values last recorded.
+    /// The values last recorded, of the signals that are not looked at
+    /// quickly.
     last: Vec<Value>,
+    /// For each signal that is the whole of one signal of the simulator
+    /// of at most 64 bits: that signal. Such a signal is looked at
+    /// without a value being built.
+    quick: Vec<Option<SignalId>>,
+    /// What each of those was when last looked at: its two planes.
+    seen: Vec<(u64, u64)>,
 }
 
 /// The level of a clock at a time, and the time of its next edge.
@@ -121,6 +128,19 @@ impl Session {
             .iter()
             .map(|signal| inputs.iter().position(|input| input.id == signal.id))
             .collect();
+        let quick = signals
+            .iter()
+            .map(|signal| match signal.parts[..] {
+                [
+                    Part::Signal {
+                        signal,
+                        offset: 0,
+                        width,
+                    },
+                ] if width <= 64 && width == netlist.signal(signal).width => Some(signal),
+                _ => None,
+            })
+            .collect();
         let mut session = Session {
             netlist,
             sim,
@@ -132,6 +152,8 @@ impl Session {
             log: Vec::new(),
             history: History::new([]),
             last: Vec::new(),
+            quick,
+            seen: Vec::new(),
         };
         session.begin_history();
         Ok(session)
@@ -143,12 +165,20 @@ impl Session {
         self.history = History::new(self.signals.iter().map(|signal| signal.width));
         self.history.set_cap(cap);
         self.last = self.values();
+        self.seen = (0..self.signals.len())
+            .map(|number| self.planes(number).unwrap_or_default())
+            .collect();
         for (number, value) in self.last.iter().enumerate() {
             match self.input_of[number].map(|input| &self.inputs[input].drive) {
                 Some(Drive::Clock { period, .. }) => self.history.clock(number, 0, *period),
                 _ => self.history.record(number, 0, value),
             }
         }
+    }
+
+    /// The two planes now of a signal that can be looked at quickly.
+    fn planes(&self, number: usize) -> Option<(u64, u64)> {
+        Some(self.sim.peek_word(self.quick[number]?))
     }
 
     /// Records what has changed since it was last asked. A clock is not
@@ -158,6 +188,16 @@ impl Session {
             let clocked = self.input_of[number]
                 .is_some_and(|input| matches!(self.inputs[input].drive, Drive::Clock { .. }));
             if clocked {
+                continue;
+            }
+            // Most signals have not changed, and most can be seen not
+            // to have without a value being built.
+            if let Some(planes) = self.planes(number) {
+                if planes != self.seen[number] {
+                    self.seen[number] = planes;
+                    self.history
+                        .record_word(number, self.time, planes.0, planes.1);
+                }
                 continue;
             }
             let value = self.sim.read(&self.signals[number].parts);

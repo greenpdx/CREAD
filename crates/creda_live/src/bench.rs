@@ -65,11 +65,24 @@ pub fn parse_value(text: &str, width: u32) -> Result<Value, String> {
         return Value::from_binary_str(&padded)
             .ok_or_else(|| format!("`{text}` is not binary: 0, 1, x and z"));
     }
-    let number = match lower.strip_prefix("0x") {
-        Some(hex) => u64::from_str_radix(hex, 16),
-        None => lower.parse(),
+    let not_a_value = || format!("`{text}` is not a value: a number, 0x hex, 0b binary, x or z");
+    if let Some(hex) = lower.strip_prefix("0x") {
+        // Hex may be as wide as the input is: four bits to a digit.
+        let digits: Option<Vec<u32>> = hex.chars().map(|digit| digit.to_digit(16)).collect();
+        let digits = digits.filter(|digits| !digits.is_empty());
+        let bits: String = digits
+            .ok_or_else(not_a_value)?
+            .iter()
+            .map(|digit| format!("{digit:04b}"))
+            .collect();
+        let bits = bits.trim_start_matches('0');
+        if bits.len() > width as usize {
+            return Err(too_wide());
+        }
+        let padded = format!("{bits:0>width$}", width = width as usize);
+        return Value::from_binary_str(&padded).ok_or_else(not_a_value);
     }
-    .map_err(|_| format!("`{text}` is not a value: a number, 0x hex, 0b binary, x or z"))?;
+    let number: u64 = lower.parse().map_err(|_| not_a_value())?;
     if width < 64 && number >> width != 0 {
         return Err(too_wide());
     }
@@ -218,6 +231,16 @@ mod tests {
     fn values_are_read_from_text() {
         assert_eq!(parse_value("12", 8), Ok(Value::from_u64(8, 12)));
         assert_eq!(parse_value(" 0x1F ", 8), Ok(Value::from_u64(8, 31)));
+        // Hex is not held to 64 bits, and leading zeros do not count.
+        let wide = parse_value("0x1_0000_0000_0000_0005", 68).unwrap();
+        assert_eq!(wide.to_string(), format!("0001{}0101", "0".repeat(60)));
+        assert_eq!(parse_value("0x0001f", 5), Ok(Value::from_u64(5, 31)));
+        assert_eq!(
+            parse_value("0x20", 5),
+            Err("`0x20` does not fit in 5 bits".into())
+        );
+        assert!(parse_value("0x", 8).is_err());
+        assert!(parse_value("0xg", 8).is_err());
         assert_eq!(parse_value("0b101", 8), Ok(Value::from_u64(8, 5)));
         assert_eq!(parse_value("0b1x0z", 4), Ok(bits("1x0z")));
         assert_eq!(parse_value("0b1x", 4), Ok(bits("001x")));

@@ -142,9 +142,9 @@ export async function recall(): Promise<Folder | null> {
 }
 
 /// Hands the person a file to keep.
-export function download(name: string, bytes: Uint8Array): void {
+export function download(name: string, bytes: Uint8Array | string, type = "application/zip"): void {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/zip" }));
+  link.href = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
   link.download = name;
   document.body.append(link);
   link.click();

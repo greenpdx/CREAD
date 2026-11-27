@@ -661,3 +661,239 @@ fn every_port_and_net_of_the_drawing_has_a_value() {
         .collect();
     assert_eq!(inputs, ["clk", "rst", "en"]);
 }
+
+/// A project of one module.
+fn alone(module: creda_schem::model::Module) -> Project {
+    Project {
+        name: module.name.clone(),
+        top: module.name.clone(),
+        modules: BTreeMap::from([(module.name.clone(), module)]),
+    }
+}
+
+#[test]
+fn made_registers_change_every_net_on_every_rising_edge() {
+    let project = alone(creda_schem::generate::registers("big", 9, 3));
+    let mut session = Session::new(&project, PowerUp::Zero).unwrap();
+    session.set_clock("clk", 10).unwrap();
+    session.run(20).unwrap();
+    let history = session.history();
+    let clock = session.signals().iter().position(|s| s.name == "clk");
+    for (number, signal) in session.signals().iter().enumerate() {
+        if Some(number) == clock {
+            continue;
+        }
+        // Rising edges are at 5, 15, 25 and on. Each signal is a bit
+        // that is the other way after each.
+        let bits: Vec<String> = (0..20)
+            .map(|cycle| {
+                history
+                    .value_at(number, 5 + 10 * cycle)
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        for pair in bits.windows(2) {
+            assert!(
+                pair[0] != pair[1] && pair.iter().all(|bit| bit == "0" || bit == "1"),
+                "{}: {bits:?}",
+                signal.name
+            );
+        }
+        // And not on the falling edges between: 20 changes in 200 units.
+        let changes: u64 = history
+            .window(number, 0, 200, 1)
+            .iter()
+            .map(|column| column.changes)
+            .sum();
+        assert_eq!(changes, 20, "{}", signal.name);
+        assert_eq!(history.value_at(number, 200), Some(session.value(number)));
+    }
+    // An inverter after a register is the register inverted.
+    let at = |name: &str| session.value_of(name).unwrap().to_string();
+    assert_ne!(at("n0_0"), at("n0_1"));
+    assert_ne!(at("n0_4"), at("n0_5"));
+
+    // Powered up as X nothing in it is ever known.
+    let mut unknown = Session::new(&project, PowerUp::X).unwrap();
+    unknown.set_clock("clk", 10).unwrap();
+    unknown.run(20).unwrap();
+    assert_eq!(unknown.value_of("out0").unwrap().to_string(), "x");
+}
+
+/// The history of a signal too wide to be looked at as one word is kept
+/// as that of a narrow one is.
+#[test]
+fn a_signal_wider_than_a_word_has_its_history() {
+    use creda_schem::expr::Expr;
+    use creda_schem::model::{Dir, Instance, Module, Net, Port};
+    let wide = || Expr::Int(100);
+    let port = |id: &str, name: &str, dir| Port {
+        id: id.into(),
+        name: name.into(),
+        dir,
+        width: wide(),
+    };
+    let not = |id: &str, from: &str, to: &str| Instance {
+        id: id.into(),
+        name: id.into(),
+        of: "not".into(),
+        params: BTreeMap::from([("WIDTH".to_owned(), wide())]),
+        conn: BTreeMap::from([("A".to_owned(), from.into()), ("Y".to_owned(), to.into())]),
+        note: String::new(),
+    };
+    let mut module = Module {
+        name: "wide".into(),
+        ports: vec![port("p_a", "a", Dir::In), port("p_y", "y", Dir::Out)],
+        nets: vec![Net {
+            id: "n_m".into(),
+            name: "m".into(),
+            width: wide(),
+            note: String::new(),
+        }],
+        instances: vec![not("u_1", "p_a", "n_m"), not("u_2", "n_m", "p_y")],
+        ..Module::default()
+    };
+    module.normalize();
+    assert_eq!(module.problems(), Vec::<String>::new());
+    let mut session = Session::new(&alone(module), PowerUp::X).unwrap();
+    let all = "0xfffffffffffffffffffffffff";
+    let some = "0x123456789abcdef0123456789";
+    let shown = |text: &str| bench::parse_value(text, 100).unwrap();
+    let steps = [
+        (0, "0"),
+        (3, some),
+        (3, all),
+        (7, some),
+        (9, some),
+        (12, "x"),
+    ];
+    for (time, text) in steps {
+        session.wait(time - session.time()).unwrap();
+        session.set_text("a", text).unwrap();
+    }
+    session.wait(3).unwrap();
+    let history = session.history();
+    let number = |name: &str| {
+        session
+            .signals()
+            .iter()
+            .position(|s| s.name == name)
+            .unwrap()
+    };
+    let (a, m, y) = (number("a"), number("m"), number("y"));
+    for (time, text) in [
+        (0, "0"),
+        (2, "0"),
+        (3, all),
+        (6, all),
+        (7, some),
+        (11, some),
+        (12, "x"),
+        (15, "x"),
+    ] {
+        let value = shown(text);
+        assert_eq!(
+            history.value_at(a, time),
+            Some(value.clone()),
+            "a at {time}"
+        );
+        assert_eq!(
+            history.value_at(y, time),
+            Some(value.clone()),
+            "y at {time}"
+        );
+        let inverted = history.value_at(m, time).unwrap();
+        match value.is_known() {
+            true => {
+                let flipped: String = value
+                    .to_string()
+                    .chars()
+                    .map(|bit| if bit == '0' { '1' } else { '0' })
+                    .collect();
+                assert_eq!(inverted.to_string(), flipped, "m at {time}");
+            }
+            false => assert!(!inverted.is_known()),
+        }
+    }
+    // Set twice in one instant, and set to what it was: four changes.
+    let changes = |signal| -> u64 {
+        let columns = history.window(signal, 0, 16, 1);
+        columns.iter().map(|column| column.changes).sum()
+    };
+    assert_eq!((changes(a), changes(m), changes(y)), (3, 3, 3));
+}
+
+/// A net that is some bits of a wider signal has the history of those
+/// bits and no others.
+#[test]
+fn a_run_of_bits_of_a_wider_signal_has_its_own_history() {
+    use creda_schem::expr::Expr;
+    use creda_schem::model::{Dir, Instance, Module, Port};
+    let port = |id: &str, name: &str, dir, width| Port {
+        id: id.into(),
+        name: name.into(),
+        dir,
+        width: Expr::Int(width),
+    };
+    let slice = |id: &str, offset, to: &str| Instance {
+        id: id.into(),
+        name: id.into(),
+        of: "slice".into(),
+        params: BTreeMap::from([
+            ("IN_WIDTH".to_owned(), Expr::Int(8)),
+            ("OFFSET".to_owned(), Expr::Int(offset)),
+            ("WIDTH".to_owned(), Expr::Int(3)),
+        ]),
+        conn: BTreeMap::from([("A".to_owned(), "p_a".into()), ("Y".to_owned(), to.into())]),
+        note: String::new(),
+    };
+    let mut module = Module {
+        name: "bits".into(),
+        ports: vec![
+            port("p_a", "a", Dir::In, 8),
+            port("p_low", "low", Dir::Out, 3),
+            port("p_mid", "mid", Dir::Out, 3),
+        ],
+        instances: vec![slice("u_1", 0, "p_low"), slice("u_2", 4, "p_mid")],
+        ..Module::default()
+    };
+    module.normalize();
+    assert_eq!(module.problems(), Vec::<String>::new());
+    let mut session = Session::new(&alone(module), PowerUp::X).unwrap();
+    // Bits 6 to 4, bits 2 to 0, and the bits of neither: 7 and 3.
+    let steps = [
+        "0b01010011",
+        "0b11011011",
+        "0b0x010z11",
+        "0b00100011",
+        "0b10101011",
+    ];
+    for text in steps {
+        session.set_text("a", text).unwrap();
+        session.wait(1).unwrap();
+    }
+    let history = session.history();
+    let number = |name: &str| {
+        session
+            .signals()
+            .iter()
+            .position(|s| s.name == name)
+            .unwrap()
+    };
+    let seen = |name: &str| -> Vec<String> {
+        let times = 0..steps.len() as u64;
+        times
+            .map(|time| history.value_at(number(name), time).unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(seen("mid"), ["101", "101", "x01", "010", "010"]);
+    assert_eq!(seen("low"), ["011", "011", "z11", "011", "011"]);
+    // A change to a bit outside the run is no change to it.
+    let changes = |name: &str| -> u64 {
+        let columns = history.window(number(name), 0, steps.len() as u64, 1);
+        columns.iter().map(|column| column.changes).sum()
+    };
+    assert_eq!((changes("a"), changes("mid"), changes("low")), (4, 2, 2));
+    assert_eq!(session.value_of("mid").unwrap().to_string(), "010");
+}

@@ -197,8 +197,15 @@ function resize() {
   } else {
     // `?grid=50x40` opens a schematic of that many gates made by rule,
     // to see how a large one does.
-    const grid = /^(\d+)x(\d+)$/.exec(new URLSearchParams(location.search).get("grid") ?? "");
-    project = grid ? Project.grid(Number(grid[1]), Number(grid[2]), width, height, Date.now()) : Project.sample(width, height, Date.now());
+    // `?registers=50x40` is the same with registers among them, every
+    // net changing every cycle, to see how a large one simulates.
+    const made = (name: string) => /^(\d+)x(\d+)$/.exec(new URLSearchParams(location.search).get(name) ?? "");
+    const [grid, registers] = [made("grid"), made("registers")];
+    project = grid
+      ? Project.grid(Number(grid[1]), Number(grid[2]), width, height, Date.now())
+      : registers
+        ? Project.registers(Number(registers[1]), Number(registers[2]), width, height, Date.now())
+        : Project.sample(width, height, Date.now());
   }
   repaint();
 }
@@ -604,6 +611,12 @@ const waveCanvas = ref<HTMLCanvasElement | null>(null);
 const waveStatus = ref<WaveStatus | null>(null);
 const waveHeight = ref(190);
 const waveItems = ref(0);
+// For measuring: how long the last drawing of the waveform took, how
+// long the worker's last answer took from being asked to being drawn,
+// both in milliseconds, and how many answers there have been.
+const wavePaint = ref(0);
+const waveAnswer = ref(0);
+const waveAnswers = ref(0);
 let wave: Wave | null = null;
 let waveObserver: ResizeObserver | null = null;
 // Whether a request is with the worker, and whether the view has
@@ -620,7 +633,9 @@ function paintWave() {
   if (!wave || !context) {
     return;
   }
+  const began = performance.now();
   waveItems.value = wave.draw(context, window.devicePixelRatio);
+  wavePaint.value = performance.now() - began;
   const before = waveStatus.value;
   const now = JSON.parse(wave.status()) as WaveStatus;
   waveStatus.value = now;
@@ -649,9 +664,12 @@ async function refreshWave() {
       // Drawn at once with what is known, so the view moves with the
       // hand; the answer fills it in a moment later.
       paintWave();
+      const asked = performance.now();
       const answer = await simulator.window(wave.request());
       wave?.set_window(answer);
       paintWave();
+      waveAnswer.value = performance.now() - asked;
+      waveAnswers.value += 1;
     } while (stale && wave);
   } catch {
     // The simulation went away under the request; there is nothing to
@@ -820,6 +838,23 @@ async function openZip(event: Event) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     replace(Project.from_zip(bytes, ...size(), Date.now()), null);
     say(`opened ${file.name}`);
+  }
+}
+
+/// The run so far, to keep: its waveforms, and what was done to the
+/// inputs. `creda play` with the second writes the first again.
+async function saveVcd() {
+  if (project && simulator && simulating.value) {
+    const text = await simulator.vcd();
+    download(`${project.top()}.vcd`, text, "text/plain");
+    say(`${project.top()}.vcd has the run up to time ${sim.value?.time ?? 0}`);
+  }
+}
+
+async function saveBench() {
+  if (project && simulator && simulating.value) {
+    download("bench.ron", await simulator.bench(), "text/plain");
+    say("bench.ron has what was done to the inputs; `creda play` runs it again");
   }
 }
 
@@ -998,7 +1033,7 @@ onBeforeUnmount(() => {
           <span v-if="waveStatus?.cursor != null" id="wave-cursor">cursor {{ waveStatus.cursor }}<template v-if="waveStatus.marker != null"> · marker {{ waveStatus.marker }} · {{ Math.abs(waveStatus.cursor - waveStatus.marker) }} apart</template></span>
           <button id="wave-fit" type="button" title="Show the whole run, and keep up with it" @click="fitWave">Fit</button>
         </div>
-        <canvas id="waveform" ref="waveCanvas" :data-status="JSON.stringify(waveStatus)" :data-items="waveItems" @wheel.prevent="waveWheel" @pointerdown="waveDown" @pointermove="waveMove" @pointerup="waveUp" @pointercancel="waveUp" @contextmenu.prevent />
+        <canvas id="waveform" ref="waveCanvas" :data-status="JSON.stringify(waveStatus)" :data-items="waveItems" :data-paint="wavePaint" :data-answer="waveAnswer" :data-answers="waveAnswers" @wheel.prevent="waveWheel" @pointerdown="waveDown" @pointermove="waveMove" @pointerup="waveUp" @pointercancel="waveUp" @contextmenu.prevent />
       </div>
     </div>
     <aside id="right">
@@ -1013,7 +1048,7 @@ onBeforeUnmount(() => {
           <input v-else :value="field.value" :placeholder="field.hint" spellcheck="false" @change="setField(field, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
         </label>
       </section>
-      <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate">
+      <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate" :data-history="sim?.history" :data-memory="sim?.memory">
         <h2>
           Simulation <span v-if="sim" class="count">time {{ sim.time }}</span>
           <span v-if="running" id="sim-rate" class="count"> · {{ Math.round(simRate).toLocaleString("en") }} cycles/s</span>
@@ -1036,10 +1071,13 @@ onBeforeUnmount(() => {
             <option value="x">power up X</option>
             <option value="zero">power up 0</option>
           </select>
+          <button id="sim-vcd" type="button" title="The run so far as a VCD file, for GTKWave or Surfer" @click="attempt(saveVcd)">Save VCD</button>
+          <button id="sim-bench" type="button" title="What has been done to the inputs, as a file that `creda play` runs again" @click="attempt(saveBench)">Save bench</button>
           <p v-if="sim.cycle === null" class="note">make an input a clock to step or run</p>
         </div>
         <p v-if="simError" id="sim-error">{{ simError }}</p>
         <p v-else-if="sim && status?.module !== project?.top()" class="note">values are on the top module</p>
+        <p v-if="sim && sim.from > 0" id="sim-from" class="note">the history starts at time {{ sim.from }}: what was before it was dropped to keep it to {{ Math.round(sim.history / 1048576) }} MB</p>
         <p v-if="sheetTime !== null" id="sim-then">
           the sheet shows time {{ sheetTime }}, where the cursor is
           <button id="sim-now" type="button" title="Take the cursor away: the sheet shows the present" @click="backToNow">Now</button>

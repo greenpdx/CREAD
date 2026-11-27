@@ -35,7 +35,7 @@ cargo xtask fuzz [count]    run random netlists on both engines and under Icarus
 cargo xtask wasm            build for WebAssembly and check it against the native build
 cargo xtask bench [loops]   time every simulator on the PicoRV32 benchmark program
 cargo xtask web             build the web application and test it in a headless browser
-cargo xtask perf            time the editor on a schematic of 2,000 instances
+cargo xtask perf            time the editor on a schematic of 2,000 instances, and a session flat out
 cargo xtask check <design>  build the references, then check creda against them
 cargo xtask ref <design>    build the references into target/ref/<design>
 cargo xtask project [name]  check a schematic project, or all of them
@@ -56,7 +56,13 @@ it with `npm run dev -- --host` and use the container's address.
 The page opens on a sample counter. Simulate, at the top right, runs the top
 module: values on the wires, inputs to press or type, a clock to step or run,
 and under the sheet a waveform of whatever has a probe (select a wire or a
-port and press P).
+port and press P). Save VCD keeps the run so far as a file for GTKWave or
+Surfer; Save bench keeps what was done to the inputs, as a `bench.ron` that
+`creda play` runs again from the command line, to the same VCD.
+
+`?grid=50x40` after the address opens a schematic of 2,000 gates made by
+rule, and `?registers=50x40` one with registers in which every net changes
+every cycle (to be run powered up as 0), for seeing how a large one does.
 
 A project is kept in a folder, as
 `creda.toml` and `modules/*.ron`, which Open and Save read and write in
@@ -78,6 +84,10 @@ creda bench target/ref/picorv32/design.json --hex target/ref/picorv32/bench.hex 
 creda check tests/projects/counter           a schematic project: is it well formed, is it a circuit
 creda fmt tests/projects/counter             rewrite its files in the one form creda writes
 creda compare tests/projects/counter --ref target/ref/counter/ref.vcd
+creda play tests/projects/counter tests/projects/counter/bench.ron --vcd out.vcd
+                                             play what was done to the inputs, by hand or in the page
+creda same tests/projects/counter out.vcd --ref target/ref/counter/ref.vcd
+                                             is that VCD what the reference has, on every port
 creda compare ... --rewinds 100              snapshot, run ahead and return, 100 times; must change nothing
 creda power-up target/ref/initvals/design.json   Verilog that sets a reference's power-up state
 ```

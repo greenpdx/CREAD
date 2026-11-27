@@ -140,11 +140,23 @@ impl Track {
         Value::from_planes(self.width, first, second)
     }
 
-    /// The last change kept: its time and value.
-    fn last(&self) -> Option<(u64, Value)> {
+    /// The time of the last change kept.
+    fn last_time(&self) -> Option<u64> {
         let chunk = self.chunks.back()?;
+        Some(chunk.time(chunk.offsets.len() - 1))
+    }
+
+    /// Whether the last change kept was to this value, given as the
+    /// bytes of its first plane and, if it has X or Z bits, of its
+    /// second. It is asked for every change recorded.
+    fn last_is(&self, first: &[u8], second: Option<&[u8]>) -> bool {
+        let Some(chunk) = self.chunks.back() else {
+            return false;
+        };
         let place = chunk.offsets.len() - 1;
-        Some((chunk.time(place), self.value(chunk, place)))
+        let unknown = chunk.unknown.last().filter(|(at, _)| *at as usize == place);
+        chunk.values[place * self.stride..] == *first
+            && unknown.map(|(_, plane)| &plane[..]) == second
     }
 
     /// Takes the last change away. Returns how many bytes that freed.
@@ -168,8 +180,9 @@ impl Track {
         freed
     }
 
-    /// Adds a change after every other. Returns how many bytes it took.
-    fn push(&mut self, time: u64, value: &Value) -> usize {
+    /// Adds a change after every other, its value given as for
+    /// [`Track::last_is`]. Returns how many bytes it took.
+    fn push(&mut self, time: u64, first: &[u8], second: Option<&[u8]>) -> usize {
         let stride = self.stride;
         let rank = self
             .chunks
@@ -190,12 +203,11 @@ impl Track {
         let chunk = self.chunks.back_mut().expect("just made sure of");
         let place = chunk.offsets.len();
         chunk.offsets.push((time - chunk.base) as u32);
-        chunk.values.extend(plane_bytes(value.a_words(), stride));
+        chunk.values.extend_from_slice(first);
         let mut took = 4 + stride;
-        if !value.is_known() {
-            let plane: Box<[u8]> = plane_bytes(value.b_words(), stride).collect();
-            took += 4 + plane.len();
-            chunk.unknown.push((place as u32, plane));
+        if let Some(second) = second {
+            took += 4 + second.len();
+            chunk.unknown.push((place as u32, second.into()));
         }
         took
     }
@@ -302,27 +314,49 @@ impl History {
     /// instant leaves no change at all. Recording the value a signal
     /// already has does nothing.
     pub fn record(&mut self, signal: usize, time: u64, value: &Value) {
+        debug_assert_eq!(value.width(), self.tracks[signal].width);
+        if value.width() <= 64 {
+            let word = |plane: &[u64]| plane.first().copied().unwrap_or(0);
+            return self.record_word(signal, time, word(value.a_words()), word(value.b_words()));
+        }
+        let stride = self.tracks[signal].stride;
+        let first: Vec<u8> = plane_bytes(value.a_words(), stride).collect();
+        let second: Option<Vec<u8>> =
+            (!value.is_known()).then(|| plane_bytes(value.b_words(), stride).collect());
+        self.record_bytes(signal, time, &first, second.as_deref());
+    }
+
+    /// The same for a signal of at most 64 bits, from the two planes of
+    /// its value: the bits, and which of them are X or Z. No value is
+    /// built, which matters when a design has thousands of changes to
+    /// an instant.
+    pub fn record_word(&mut self, signal: usize, time: u64, a: u64, b: u64) {
+        let stride = self.tracks[signal].stride;
+        let (first, second) = (a.to_le_bytes(), b.to_le_bytes());
+        let second = (b != 0).then_some(&second[..stride]);
+        self.record_bytes(signal, time, &first[..stride], second);
+    }
+
+    fn record_bytes(&mut self, signal: usize, time: u64, first: &[u8], second: Option<&[u8]>) {
         self.reach(time);
         let track = &mut self.tracks[signal];
-        debug_assert_eq!(value.width(), track.width);
         // An input that has just stopped being a clock has a change
         // here whatever it was before it became one.
         let was_clock = track
             .spans
             .last()
             .is_some_and(|span| span.until == Some(time));
-        if let Some((last, _)) = track.last() {
+        if let Some(last) = track.last_time() {
             debug_assert!(time >= last, "time does not go back");
             if last == time {
                 // A second change in the instant takes the first's place.
                 self.bytes -= track.pop();
             }
         }
-        let held = track.last().map(|(_, value)| value);
-        if !was_clock && held.as_ref() == Some(value) {
+        if !was_clock && track.last_is(first, second) {
             return;
         }
-        self.bytes += track.push(time, value);
+        self.bytes += track.push(time, first, second);
         if self.bytes > self.cap {
             self.trim();
         }

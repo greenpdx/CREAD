@@ -400,6 +400,26 @@ impl Project {
         Project::load(&files, width, height, seed as u64).expect("a made grid is a sound project")
     }
 
+    /// A schematic of `columns` by `rows` blocks with registers among
+    /// them, made by rule, for seeing how a large one simulates: every
+    /// net changes every cycle. To be run powered up as zero.
+    pub fn registers(columns: i32, rows: i32, width: f64, height: f64, seed: f64) -> Project {
+        let module = creda_schem::generate::registers(
+            "registers",
+            columns.clamp(2, 500),
+            rows.clamp(1, 500),
+        );
+        let files = [
+            (
+                "creda.toml".to_owned(),
+                "name = \"registers\"\ntop = \"registers\"\nformat = 1\n".to_owned(),
+            ),
+            ("modules/registers.ron".to_owned(), write_module(&module)),
+        ];
+        Project::load(&files, width, height, seed as u64)
+            .expect("made registers are a sound project")
+    }
+
     /// A new project of one empty module.
     pub fn empty(name: &str, width: f64, height: f64, seed: f64) -> Result<Project, JsError> {
         Project::blank(name, width, height, seed as u64).map_err(|error| JsError::new(&error))
