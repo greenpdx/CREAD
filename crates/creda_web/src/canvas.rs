@@ -48,6 +48,13 @@ pub fn paint(style: Style) -> Paint {
         Style::Junction => line("#e6edf3", 1.0),
         Style::Dangling => line("#f85149", 1.0),
         Style::Port | Style::PortName => line("#d2a8ff", 1.0),
+        Style::Selected => line("#f0b72f", 2.0),
+        Style::Preview => Paint {
+            dashed: true,
+            ..line("#e6edf3", 1.0)
+        },
+        Style::Error => line("#f85149", 2.0),
+        Style::Hover => line("#f0b72f", 1.0),
     }
 }
 

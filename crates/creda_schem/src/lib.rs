@@ -6,6 +6,7 @@
 
 pub mod draw;
 pub mod edit;
+pub mod editor;
 pub mod expr;
 pub mod file;
 pub mod geometry;

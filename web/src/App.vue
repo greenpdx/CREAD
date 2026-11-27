@@ -1,20 +1,53 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
-import { Sheet, version } from "../pkg/creda_web.js";
+import { Sheet, blocks, version } from "../pkg/creda_web.js";
 
+interface Status {
+  tool: string;
+  selection: string[];
+  hover: string | null;
+  message: string | null;
+  wiring: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  instances: number;
+  wires: number;
+  nets: number;
+}
+
+const palette = blocks().split(",");
 const canvas = ref<HTMLCanvasElement | null>(null);
 const drawn = ref(false);
 const zoom = ref(0);
 const origin = ref<[number, number]>([0, 0]);
 const items = ref(0);
+const status = ref<Status | null>(null);
+const hint = computed(() => {
+  const now = status.value;
+  if (!now) {
+    return "";
+  }
+  if (now.message) {
+    return now.message;
+  }
+  if (now.wiring) {
+    return now.hover ? `connect to ${now.hover}` : "press for a corner, on a pin to connect, Enter to end here";
+  }
+  if (now.tool === "wire") {
+    return now.hover ? `start at ${now.hover}` : "press on a pin or a wire to start";
+  }
+  if (now.tool !== "select") {
+    return `press to place ${now.tool}; R turns it`;
+  }
+  return now.selection.length > 0 ? `${now.selection.length} selected: drag to move, R turns, Delete removes` : "";
+});
 
-// The sheet is Rust's. The page tells it what the pointer did and asks
-// it to draw, at most once a frame.
+// The sheet is Rust's. The page tells it what the pointer and keys did
+// and asks it to draw, at most once a frame.
 let sheet: Sheet | null = null;
 let frame = 0;
 let observer: ResizeObserver | null = null;
-let dragging: { x: number; y: number } | null = null;
 
 function paint() {
   frame = 0;
@@ -25,6 +58,7 @@ function paint() {
   items.value = sheet.draw(context, window.devicePixelRatio);
   zoom.value = sheet.zoom();
   origin.value = [sheet.origin_x(), sheet.origin_y()];
+  status.value = JSON.parse(sheet.status()) as Status;
   drawn.value = true;
 }
 
@@ -48,44 +82,51 @@ function resize() {
   if (sheet) {
     sheet.resize(width, height);
   } else {
-    sheet = Sheet.sample(width, height);
+    sheet = Sheet.sample(width, height, Date.now());
   }
   repaint();
 }
 
 function wheel(event: WheelEvent) {
   // A notch of a wheel is about 100; a trackpad sends many small ones.
-  sheet?.zoom_at(event.offsetX, event.offsetY, Math.exp(-event.deltaY * 0.002));
+  sheet?.wheel(event.offsetX, event.offsetY, Math.exp(-event.deltaY * 0.002));
   repaint();
 }
 
 function down(event: PointerEvent) {
-  dragging = { x: event.clientX, y: event.clientY };
   (event.target as Element).setPointerCapture(event.pointerId);
-}
-
-function move(event: PointerEvent) {
-  if (!dragging) {
-    return;
-  }
-  sheet?.pan(event.clientX - dragging.x, event.clientY - dragging.y);
-  dragging = { x: event.clientX, y: event.clientY };
+  sheet?.pointer_down(event.offsetX, event.offsetY, event.button, event.shiftKey);
   repaint();
 }
 
-function up() {
-  dragging = null;
+function move(event: PointerEvent) {
+  sheet?.pointer_move(event.offsetX, event.offsetY);
+  repaint();
 }
 
-function fit() {
-  sheet?.fit();
+function up(event: PointerEvent) {
+  sheet?.pointer_up(event.offsetX, event.offsetY);
   repaint();
 }
 
 function key(event: KeyboardEvent) {
-  if (event.key === "f" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    fit();
+  if (event.target instanceof HTMLInputElement || event.altKey) {
+    return;
   }
+  if (sheet?.key(event.key, event.ctrlKey || event.metaKey, event.shiftKey)) {
+    event.preventDefault();
+    repaint();
+  }
+}
+
+function tool(name: string) {
+  sheet?.set_tool(name);
+  repaint();
+}
+
+function act(what: "undo" | "redo" | "fit") {
+  sheet?.[what]();
+  repaint();
 }
 
 onMounted(() => {
@@ -110,27 +151,43 @@ onBeforeUnmount(() => {
   <header>
     <h1>CReda</h1>
     <span id="version">{{ version() }}</span>
+    <nav id="tools">
+      <button type="button" data-tool="select" :class="{ on: status?.tool === 'select' }" title="Select and move (S)" @click="tool('select')">Select</button>
+      <button type="button" data-tool="wire" :class="{ on: status?.tool === 'wire' }" title="Draw a wire (W)" @click="tool('wire')">Wire</button>
+      <span class="gap" />
+      <button v-for="block in palette" :key="block" type="button" :data-tool="block" :class="{ on: status?.tool === block }" :title="`Place ${block}`" @click="tool(block)">
+        {{ block }}
+      </button>
+    </nav>
     <span class="spacer" />
-    <span id="status">{{ Math.round((zoom / 16) * 100) }}% · {{ items }} items</span>
-    <button id="fit" type="button" title="Show everything (F)" @click="fit">Fit</button>
+    <button id="undo" type="button" title="Undo (Ctrl+Z)" :disabled="!status?.canUndo" @click="act('undo')">Undo</button>
+    <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
+    <button id="fit" type="button" title="Show everything (F)" @click="act('fit')">Fit</button>
   </header>
   <main>
     <canvas
       id="schematic"
       ref="canvas"
-      :class="{ dragging: dragging !== null }"
+      :class="status?.tool === 'select' ? 'select' : 'draw'"
       :data-drawn="drawn"
       :data-zoom="zoom"
       :data-origin-x="origin[0]"
       :data-origin-y="origin[1]"
       :data-items="items"
+      :data-status="JSON.stringify(status)"
       @wheel.prevent="wheel"
       @pointerdown="down"
       @pointermove="move"
       @pointerup="up"
       @pointercancel="up"
+      @contextmenu.prevent
     />
   </main>
+  <footer>
+    <span id="hint" :class="{ refused: status?.message }">{{ hint }}</span>
+    <span class="spacer" />
+    <span id="status">{{ status?.instances }} instances · {{ status?.wires }} wires · {{ Math.round((zoom / 16) * 100) }}% · {{ items }} items</span>
+  </footer>
 </template>
 
 <style>
@@ -197,10 +254,39 @@ canvas {
   display: block;
   width: 100%;
   height: 100%;
-  cursor: grab;
   touch-action: none;
 }
-canvas.dragging {
-  cursor: grabbing;
+canvas.draw {
+  cursor: crosshair;
+}
+#tools {
+  display: flex;
+  gap: 0.25rem;
+  margin-left: 1rem;
+  overflow: hidden;
+}
+#tools .gap {
+  width: 0.5rem;
+}
+button.on {
+  border-color: #f0b72f;
+  color: #f0b72f;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+footer {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 1rem;
+  border-top: 1px solid #26303a;
+  font-size: 0.85rem;
+  color: #8b949e;
+}
+#hint.refused {
+  color: #f85149;
 }
 </style>

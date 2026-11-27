@@ -1,7 +1,8 @@
 // Opens the built application in a headless browser and checks that the
 // page loads, that it is cross-origin isolated, that Rust has drawn the
-// sample schematic on the canvas, and that the wheel, a drag and the fit
-// button move the view as they should, to the pixel.
+// sample schematic on the canvas, that the wheel, a drag and the fit
+// button move the view as they should, to the pixel, and that the
+// pointer and keys edit the schematic.
 //
 //   node tests/smoke.mjs [screenshot.png]      after `npm run build`
 //
@@ -103,7 +104,10 @@ try {
     await page.screenshot({ path: screenshot.replace(/\.png$/, "-zoomed.png") });
   }
 
-  // A drag moves the sheet with the pointer.
+  // A drag that starts on nothing moves the sheet with the pointer.
+  await page.mouse.move(box.x + (33.5 - zoomed.x) * zoomed.zoom, box.y + (12.5 - zoomed.y) * zoomed.zoom);
+  at.x = (33.5 - zoomed.x) * zoomed.zoom;
+  at.y = (12.5 - zoomed.y) * zoomed.zoom;
   await page.mouse.down();
   await page.mouse.move(box.x + at.x + 90, box.y + at.y - 40, { steps: 5 });
   await page.mouse.up();
@@ -124,6 +128,69 @@ try {
   expect("after the fit button", await view(), fitted);
   await looksRight("fitted again");
 
+  // Editing. The pointer goes to places on the sheet.
+  const status = () => page.evaluate(() => JSON.parse(document.querySelector("#schematic").dataset.status));
+  const point = async (sheetX, sheetY) => {
+    const { zoom, x, y } = await view();
+    return [box.x + (sheetX - x) * zoom, box.y + (sheetY - y) * zoom];
+  };
+  const press = async (sheetX, sheetY) => {
+    await page.mouse.click(...(await point(sheetX, sheetY)));
+    await settled();
+  };
+  const started = await status();
+  expect("at the start", [started.tool, started.instances, started.wires, started.canUndo], ["select", 4, 9, false]);
+
+  // Select the register and delete it; Ctrl+Z brings it back.
+  await press(24, 9.5);
+  expect("the register is selected", (await status()).selection, ["u_reg"]);
+  await page.keyboard.press("Delete");
+  await settled();
+  expect("after Delete", [(await status()).instances, (await status()).canUndo], [3, true]);
+  expect("where the register was", await pixel(24, 9.5), BACKGROUND);
+  await page.keyboard.press("Control+z");
+  await settled();
+  expect("after Ctrl+Z", [(await status()).instances, (await status()).canRedo], [4, true]);
+  await looksRight("undone");
+
+  // Place an inverter from the palette.
+  await page.click('#tools [data-tool="not"]');
+  await press(30, 20);
+  expect("after placing", [(await status()).tool, (await status()).instances], ["not", 5]);
+  expect("inside the inverter", await pixel(30, 20.4), BODY);
+
+  // Draw a wire from its output into the open, with W and a drag.
+  await page.keyboard.press("w");
+  await page.mouse.move(...(await point(32.2, 20.1)));
+  await settled();
+  expect("the pin under the pointer", (await status()).hover, "not1.Y");
+  await page.mouse.down();
+  await page.mouse.move(...(await point(34, 20)), { steps: 3 });
+  await page.mouse.move(...(await point(36, 20)), { steps: 3 });
+  await page.mouse.up();
+  await settled();
+  const wired = await status();
+  expect("after wiring", [wired.tool, wired.wires, wired.nets, wired.message], ["wire", 10, 3, null]);
+  expect("on the new wire", await pixel(34.5, 20), WIRE);
+
+  // A wire from nothing to nothing is refused, and the page says why.
+  await page.mouse.move(...(await point(34, 22.5)));
+  await page.mouse.down();
+  await page.mouse.move(...(await point(37, 22.5)), { steps: 3 });
+  await page.mouse.up();
+  await settled();
+  expect("a refusal is shown", await page.textContent("#hint"), "a wire must start or end on a pin or on another wire");
+  expect("and nothing was added", (await status()).wires, 10);
+  if (screenshot) {
+    await page.screenshot({ path: screenshot.replace(/\.png$/, "-edited.png") });
+  }
+
+  // Undo both from the toolbar.
+  await page.click("#undo");
+  await page.click("#undo");
+  await settled();
+  expect("after undoing both", [(await status()).instances, (await status()).wires, (await status()).canUndo], [4, 9, false]);
+
   expect("errors on the page", errors, []);
 } finally {
   await browser.close();
@@ -134,4 +201,4 @@ if (failures.length > 0) {
   console.error(`smoke test failed:\n  ${failures.join("\n  ")}`);
   process.exit(1);
 }
-console.log(`smoke test passed: ${url} loads, is cross-origin isolated, draws the schematic from Rust, and pans, zooms and fits`);
+console.log(`smoke test passed: ${url} loads, is cross-origin isolated, draws the schematic from Rust, pans, zooms and fits, and edits`);

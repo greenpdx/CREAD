@@ -214,14 +214,72 @@ One break, a junction drawn where two wires merely meet end to end, was not caug
 - Painting is an item at a time, with no batching by style. It is measured at N7.
 - A sheet shows one module with the starter library; instances of other modules of a project are drawn from N6, when a project can be opened.
 
+## The editor at N4
+
+The editor is a state machine in `creda_schem`. It is told what the pointer and keys did, in screen pixels, and answers with a display list and a short status. Everything it changes goes through the document in groups of commands, so each gesture is one undo step, and a gesture that would leave the drawing wrong is refused with a reason the page shows.
+
+### Tools
+
+| Tool | What it does |
+| --- | --- |
+| Select (`S`) | A press selects an instance, port or wire; with shift it adds or takes away. A drag on what is selected moves it all, wires too, to the grid. A drag that starts on nothing moves the sheet. `R` turns the selected instances, `Delete` removes the selection, `Escape` clears it. |
+| Wire (`W`) | A press on a pin or a wire starts a wire. Each press in the open adds a corner; a press on a pin or wire ends it there. `Enter`, or a second press on the same spot, ends it in the open. A press, drag and release draws a wire in one go. `Escape` gives up the wire, and then the tool. |
+| Place | Chosen from the palette. An outline with its pins follows the pointer; a press puts the instance down and the tool stays for another. `R` turns it first. |
+| Any tool | The middle or right button drags the sheet, the wheel zooms about the pointer, `F` fits, Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. |
+
+### What a wire connects
+
+A wire takes its net from what it starts and ends on, and the netlist is changed to match in the same step:
+
+| Ends on | Result |
+| --- | --- |
+| a net and an unconnected pin | the pin is connected to the net |
+| two unconnected pins | a new net, `n1`, `n2` and so on, as wide as the pin |
+| two different nets | they become one; a port is kept and a net absorbed |
+| two different ports | refused: a wire cannot join two ports |
+| nothing at either end | refused: it would be of no net |
+
+### Snapping is in screen pixels
+
+A wire end goes to the nearest pin within 12 pixels of the pointer, or else the nearest wire within 12 pixels, or else the nearest grid point, and whatever is exactly on that grid point. A wire is picked for selection from within 6 pixels. The pin the pointer would connect to is marked before the button goes down or comes up. Because these are pixels, a pin is as easy to hit at 10% zoom, where a whole inverter is 6 pixels wide, as at 100%.
+
+### Wires of two nets never lie one along the other
+
+This is a fourth rule of agreement between drawing and netlist, checked by the document like the rest, so nothing can break it: not drawing, not moving, not a command from anywhere else. Crossing is allowed. In the wire tool the part of the wire that would break the rule is drawn red before the press, the press is refused with the name of the other net, and the wire stays in hand to go another way. A wire may run along its own net and along the net it ends on.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Gesture tests | select, shift select, move with preview, turn, delete, place with preview and turn, wire to a net, wire between open pins, merge of nets, port to port refused, corners, ending in the open three ways, pan and zoom under every tool, undo and redo keys |
+| ChipInventor row 2 | at 1.6, 5, 16 and 30 pixels a unit, a wire let go 8 pixels from a pin connects to it and ends on it; let go 20 pixels away it does not, and its end is marked dangling |
+| ChipInventor row 4 | a wire drawn along another net is shown red, refused, and changes nothing; the same from a command and from a move |
+| Random gestures | 40 runs of 400 random presses, moves, releases, keys and tool changes: 2,609 edits and 1,475 refusals, the module sound after every one, and everything undone gives the starting file |
+| In the browser | select and delete, Ctrl+Z, place from the palette, a wire by drag with the pin marked first, a refusal shown in the page, undo from the toolbar |
+| Nine deliberate breaks of the editor | all caught |
+
+### Found on the way
+
+- Close in, a grid unit is more pixels than the snapping reach, so a release beside a pin landed on the pin's grid point without being taken for the pin, and was refused. A grid point now counts as whatever is exactly on it.
+- A wire that ended on a net was refused for running along that net's own wire on the way in. It may now run along the net it ends on, since the two become one.
+
+### Left for later
+
+- Wires do not follow an instance that moves; they stay and end in the open. Rubber banding is N5.
+- There is no box selection. A drag on nothing moves the sheet.
+- A net left with nothing on it after a delete stays in the netlist.
+- The toolbar is a row of buttons that runs out of room for the last block. The palette proper is N6.
+- Each change rebuilds the whole scene, and each pointer move in the wire tool looks at every wire. Measured at N7.
+
 ## Crates
 
 ```
 crates/
   creda_schem/     the schematic: model, file format, lowering to the IR
                    (all there since N1), then editing commands, undo, hit
-                   testing, the editor state machine. The view, the grid
-                   index and the display list since N3.
+                   testing, the wire editing of N5. The view, the grid
+                   index and the display list since N3, the
+                   editor state machine since N4.
                    No browser, no file access.
   creda_web/       gains the canvas backend and the editor's bindings
   creda_cli/       gains `check` and reads project folders
@@ -309,7 +367,8 @@ Each ends in a check that either passes or does not.
 | N1 | done Nov 27, 2026 |
 | N2 | done Nov 27, 2026 |
 | N3 | done Nov 27, 2026 |
-| N4 to N7 | not started |
+| N4 | done Nov 27, 2026 |
+| N5 to N7 | not started |
 
 **N0. Web toolchain.** The Vue application in `web/`, loading `creda_web` and drawing a test pattern on a canvas. `cargo xtask web` builds it. Chromium and Playwright installed; a smoke test opens the page and finds the canvas drawn. COOP and COEP headers on the development server.
 *Done when* `cargo xtask ci` builds the application and the smoke test passes from a clean checkout.

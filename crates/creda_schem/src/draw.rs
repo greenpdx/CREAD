@@ -13,9 +13,9 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use crate::geometry::{dangling_ends, on_wire, unrouted};
-use crate::index::Index;
-use crate::model::{Dir, Module, Place};
-use crate::symbol::{Symbol, Symbols};
+use crate::index::{Index, distance};
+use crate::model::{Dir, Id, Module, Place};
+use crate::symbol::{Symbol, Symbols, pin_points};
 use crate::view::{Rect, View};
 
 /// What an item is, for the painter to choose how it looks.
@@ -44,10 +44,18 @@ pub enum Style {
     Dangling,
     Port,
     PortName,
+    /// Around what is selected.
+    Selected,
+    /// What the gesture in hand would make, and the same when it would
+    /// be refused.
+    Preview,
+    Error,
+    /// On the pin or wire the pointer would connect to.
+    Hover,
 }
 
 impl Style {
-    pub const ALL: [Style; 14] = [
+    pub const ALL: [Style; 18] = [
         Style::Grid,
         Style::Body,
         Style::Name,
@@ -62,6 +70,10 @@ impl Style {
         Style::Dangling,
         Style::Port,
         Style::PortName,
+        Style::Selected,
+        Style::Preview,
+        Style::Error,
+        Style::Hover,
     ];
 
     pub fn name(self) -> &'static str {
@@ -80,6 +92,10 @@ impl Style {
             Style::Dangling => "dangling",
             Style::Port => "port",
             Style::PortName => "port-name",
+            Style::Selected => "selected",
+            Style::Preview => "preview",
+            Style::Error => "error",
+            Style::Hover => "hover",
         }
     }
 }
@@ -151,11 +167,14 @@ enum Thing {
         to: Point,
     },
     Segment {
+        wire: Id,
+        net: Id,
         from: Point,
         to: Point,
         bus: bool,
     },
     Instance {
+        id: Id,
         place: Place,
         symbol: Symbol,
         name: String,
@@ -163,6 +182,7 @@ enum Thing {
         connected: Vec<bool>,
     },
     Port {
+        id: Id,
         at: Point,
         name: String,
         dir: Dir,
@@ -222,6 +242,37 @@ impl Thing {
 pub struct Scene {
     things: Vec<Thing>,
     index: Index,
+    pins: Vec<ScenePin>,
+    pin_index: Index,
+}
+
+/// A pin of an instance or a port of the module, where it is on the
+/// sheet.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ScenePin {
+    pub at: (i32, i32),
+    /// Such as `count.D` or `port clk`.
+    pub label: String,
+    /// The port or net it is connected to. A port is its own signal.
+    pub signal: Option<Id>,
+    /// The instance and pin name; `None` for a port.
+    pub pin: Option<(Id, String)>,
+}
+
+/// Something on the sheet that can be selected, by its ID.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Target {
+    Instance(Id),
+    Port(Id),
+    Wire(Id),
+}
+
+impl Target {
+    pub fn id(&self) -> &str {
+        match self {
+            Target::Instance(id) | Target::Port(id) | Target::Wire(id) => id,
+        }
+    }
 }
 
 impl Scene {
@@ -252,6 +303,8 @@ impl Scene {
             let bus = is_bus(&wire.net);
             for pair in wire.path.windows(2) {
                 things.push(Thing::Segment {
+                    wire: wire.id.clone(),
+                    net: wire.net.clone(),
                     from: pair[0],
                     to: pair[1],
                     bus,
@@ -270,6 +323,7 @@ impl Scene {
                 .iter()
                 .map(|pin| pin.optional || instance.conn.contains_key(&pin.name));
             things.push(Thing::Instance {
+                id: instance.id.clone(),
                 place: place.clone(),
                 connected: connected.collect(),
                 symbol,
@@ -280,6 +334,7 @@ impl Scene {
         for port in &module.ports {
             if let Some(place) = place_of(&port.id) {
                 things.push(Thing::Port {
+                    id: port.id.clone(),
                     at: (place.x, place.y),
                     name: port.name.clone(),
                     dir: port.dir,
@@ -319,7 +374,23 @@ impl Scene {
         things.extend(dangling.into_iter().map(|at| Thing::Dangling { at }));
 
         let index = Index::new(things.iter().map(Thing::bounds).collect());
-        Scene { things, index }
+        let pins: Vec<ScenePin> = pin_points(module, symbols)
+            .into_iter()
+            .map(|point| ScenePin {
+                at: point.at,
+                label: point.label,
+                signal: point.signal.map(str::to_owned),
+                pin: point.pin.map(|(instance, pin)| (instance.id.clone(), pin)),
+            })
+            .collect();
+        let spot = |pin: &ScenePin| Rect::around([float(pin.at)]).expect("a point");
+        let pin_index = Index::new(pins.iter().map(spot).collect());
+        Scene {
+            things,
+            index,
+            pins,
+            pin_index,
+        }
     }
 
     /// How many things there are to draw.
@@ -343,6 +414,103 @@ impl Scene {
     /// thing in it.
     pub fn index(&self) -> &Index {
         &self.index
+    }
+
+    pub fn pins(&self) -> &[ScenePin] {
+        &self.pins
+    }
+
+    /// The pin nearest a point of the sheet and within `radius` of it,
+    /// by its number in [`Scene::pins`].
+    pub fn pin_near(&self, point: (f64, f64), radius: f64) -> Option<usize> {
+        let far = |number: &usize| distance(point, self.pin_index.bounds(*number));
+        let near = self.pin_index.near(point, radius);
+        near.into_iter().min_by(|a, b| far(a).total_cmp(&far(b)))
+    }
+
+    /// The grid point of the wire nearest a point of the sheet and
+    /// within `radius` of it, and the net of that wire.
+    pub fn wire_near(&self, point: (f64, f64), radius: f64) -> Option<((i32, i32), &str)> {
+        let mut best: Option<(f64, (i32, i32), &str)> = None;
+        for number in self.index.near(point, radius) {
+            if let Thing::Segment { net, .. } = &self.things[number] {
+                let bounds = self.index.bounds(number);
+                let far = distance(point, bounds);
+                if best.as_ref().is_none_or(|(least, ..)| far < *least) {
+                    // The nearest point of the segment, which has whole
+                    // ends, so rounding keeps it on the segment.
+                    let on = (
+                        point.0.clamp(bounds.x0, bounds.x1),
+                        point.1.clamp(bounds.y0, bounds.y1),
+                    );
+                    best = Some((far, (on.0.round() as i32, on.1.round() as i32), net));
+                }
+            }
+        }
+        best.map(|(_, at, net)| (at, net))
+    }
+
+    /// What a press at a point of the sheet would select: the nearest
+    /// wire within `radius`, or else the instance or port the point is
+    /// on. Wires come first, being thin and otherwise hard to hit.
+    pub fn pick(&self, point: (f64, f64), radius: f64) -> Option<Target> {
+        let near = self.index.near(point, radius);
+        let far = |number: &usize| distance(point, self.index.bounds(*number));
+        let wire = near
+            .iter()
+            .filter(|number| matches!(self.things[**number], Thing::Segment { .. }))
+            .min_by(|a, b| far(a).total_cmp(&far(b)));
+        if let Some(Thing::Segment { wire, .. }) = wire.map(|number| &self.things[*number]) {
+            return Some(Target::Wire(wire.clone()));
+        }
+        near.iter()
+            .filter(|number| far(number) == 0.0)
+            .find_map(|number| match &self.things[*number] {
+                Thing::Instance { id, .. } => Some(Target::Instance(id.clone())),
+                Thing::Port { id, .. } => Some(Target::Port(id.clone())),
+                _ => None,
+            })
+    }
+
+    /// Adds to a display list an outline of each of the things with the
+    /// given IDs, moved by `shift` grid units.
+    pub fn outline(
+        &self,
+        view: &View,
+        ids: &dyn Fn(&str) -> bool,
+        shift: (i32, i32),
+        style: Style,
+        items: &mut Vec<Item>,
+    ) {
+        let shift = float(shift);
+        let moved = |at: (f64, f64)| view.to_screen((at.0 + shift.0, at.1 + shift.1));
+        for (number, thing) in self.things.iter().enumerate() {
+            match thing {
+                Thing::Segment { wire, from, to, .. } if ids(wire) => {
+                    items.push(Item::Line {
+                        from: moved(float(*from)),
+                        to: moved(float(*to)),
+                        style,
+                    });
+                }
+                Thing::Instance { id, .. } | Thing::Port { id, .. } if ids(id) => {
+                    let bounds = self.index.bounds(number).grown(0.25);
+                    let (x, y) = moved((bounds.x0, bounds.y0));
+                    let (width, height) = (
+                        (bounds.x1 - bounds.x0) * view.zoom,
+                        (bounds.y1 - bounds.y0) * view.zoom,
+                    );
+                    items.push(Item::Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                        style,
+                    });
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The display list for this view.
@@ -395,7 +563,7 @@ impl Scene {
                 Thing::Rat { from, to } => {
                     line(&mut items, float(*from), float(*to), Style::Unrouted)
                 }
-                Thing::Segment { from, to, bus } => {
+                Thing::Segment { from, to, bus, .. } => {
                     line(
                         &mut items,
                         float(*from),
@@ -409,6 +577,7 @@ impl Scene {
                     name,
                     kind,
                     connected,
+                    ..
                 } => {
                     let (width, height) = (f64::from(symbol.width), f64::from(symbol.height));
                     let body = Rect::around([
@@ -478,7 +647,7 @@ impl Scene {
                         text(&mut items, at, &pin.name, 0.45, align, Style::PinName);
                     }
                 }
-                Thing::Port { at, name, dir } => {
+                Thing::Port { at, name, dir, .. } => {
                     let (x, y) = float(*at);
                     let (reach, align) = if *dir == Dir::In {
                         (-PORT, Align::End)

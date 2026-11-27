@@ -6,7 +6,9 @@
 //! - where a wire has a corner or an end on a pin, that pin is connected
 //!   to the wire's net;
 //! - where a wire ends on another wire, both are of the same net;
-//! - two pins on the same spot are connected to the same net.
+//! - two pins on the same spot are connected to the same net;
+//! - wires of two nets never run along each other, one on top of the
+//!   other, where they could not be told apart.
 //!
 //! Wires crossing in the middle of both are not connected, whatever
 //! their nets. A connection the netlist has and no wire shows is allowed,
@@ -32,6 +34,45 @@ pub fn on_wire(point: Point, wire: &Wire) -> bool {
     wire.path
         .windows(2)
         .any(|pair| on_segment(point, pair[0], pair[1]))
+}
+
+/// Where two segments run along each other for more than a point, if
+/// they do: the two ends of the shared part.
+fn shared(a: (Point, Point), b: (Point, Point)) -> Option<(Point, Point)> {
+    let span = |low_a: i32, high_a: i32, low_b: i32, high_b: i32| {
+        let low = low_a.min(high_a).max(low_b.min(high_b));
+        let high = low_a.max(high_a).min(low_b.max(high_b));
+        (low < high).then_some((low, high))
+    };
+    let ((a0, a1), (b0, b1)) = (a, b);
+    if a0.1 == a1.1 && b0.1 == b1.1 && a0.1 == b0.1 {
+        let (low, high) = span(a0.0, a1.0, b0.0, b1.0)?;
+        Some(((low, a0.1), (high, a0.1)))
+    } else if a0.0 == a1.0 && b0.0 == b1.0 && a0.0 == b0.0 {
+        let (low, high) = span(a0.1, a1.1, b0.1, b1.1)?;
+        Some(((a0.0, low), (a0.0, high)))
+    } else {
+        None
+    }
+}
+
+/// Where a path would run along a wire of a net that is not `ours`, if
+/// it would: the wire, and the two ends of the shared part.
+pub fn runs_along<'a>(
+    module: &'a Module,
+    path: &[Point],
+    ours: &dyn Fn(&str) -> bool,
+) -> Option<(&'a Wire, Point, Point)> {
+    for wire in module.geometry.wires.iter().filter(|wire| !ours(&wire.net)) {
+        for mine in path.windows(2) {
+            for theirs in wire.path.windows(2) {
+                if let Some((from, to)) = shared((mine[0], mine[1]), (theirs[0], theirs[1])) {
+                    return Some((wire, from, to));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The two ends of a wire.
@@ -95,6 +136,28 @@ pub fn disagreements(module: &Module, symbols: &dyn Symbols) -> Vec<String> {
                         end.1
                     ));
                 }
+            }
+        }
+    }
+    for (index, wire) in wires.iter().enumerate() {
+        for other in wires[index + 1..]
+            .iter()
+            .filter(|other| other.net != wire.net)
+        {
+            let along = wire.path.windows(2).find_map(|ours| {
+                let theirs = &mut other.path.windows(2);
+                theirs.find_map(|theirs| shared((ours[0], ours[1]), (theirs[0], theirs[1])))
+            });
+            if let Some((from, to)) = along {
+                problems.push(format!(
+                    "a wire of `{}` runs along a wire of `{}` from ({}, {}) to ({}, {})",
+                    name(&wire.net),
+                    name(&other.net),
+                    from.0,
+                    from.1,
+                    to.0,
+                    to.1
+                ));
             }
         }
     }

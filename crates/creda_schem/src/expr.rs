@@ -62,6 +62,34 @@ impl Expr {
         Expr::Name(name.to_owned())
     }
 
+    /// The expression with each name replaced by what `with` gives for
+    /// it; a name it gives nothing for is kept.
+    pub fn substitute(&self, with: &dyn Fn(&str) -> Option<Expr>) -> Expr {
+        let both =
+            |a: &Expr, b: &Expr| (Box::new(a.substitute(with)), Box::new(b.substitute(with)));
+        match self {
+            Expr::Int(number) => Expr::Int(*number),
+            Expr::Name(name) => with(name).unwrap_or_else(|| self.clone()),
+            Expr::Add(a, b) => {
+                let (a, b) = both(a, b);
+                Expr::Add(a, b)
+            }
+            Expr::Sub(a, b) => {
+                let (a, b) = both(a, b);
+                Expr::Sub(a, b)
+            }
+            Expr::Mul(a, b) => {
+                let (a, b) = both(a, b);
+                Expr::Mul(a, b)
+            }
+            Expr::Div(a, b) => {
+                let (a, b) = both(a, b);
+                Expr::Div(a, b)
+            }
+            Expr::Clog2(inner) => Expr::Clog2(Box::new(inner.substitute(with))),
+        }
+    }
+
     /// The value, if the expression is a plain number.
     pub fn as_int(&self) -> Option<u64> {
         match self {
