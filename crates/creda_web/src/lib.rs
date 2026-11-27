@@ -188,6 +188,42 @@ fn bench(
     Ok(report)
 }
 
+/// The colors of the test pattern, which the browser test looks for.
+pub const PATTERN_BACKGROUND: &str = "#101418";
+pub const PATTERN_GRID: &str = "#26303a";
+pub const PATTERN_BLOCK: &str = "#1f6feb";
+
+/// Draws a fixed pattern: a grid every 20 pixels, and a filled block from
+/// (40, 40) to (160, 120). It shows that Rust is drawing on the page's
+/// canvas, and gives the browser test something exact to look for. The
+/// schematic view replaces it.
+#[wasm_bindgen]
+pub fn draw_test_pattern(context: &web_sys::CanvasRenderingContext2d, width: f64, height: f64) {
+    context.set_fill_style_str(PATTERN_BACKGROUND);
+    context.fill_rect(0.0, 0.0, width, height);
+
+    context.set_stroke_style_str(PATTERN_GRID);
+    context.set_line_width(1.0);
+    context.begin_path();
+    // Half a pixel in, so a one pixel line covers one row of pixels.
+    let mut x = 0.5;
+    while x < width {
+        context.move_to(x, 0.0);
+        context.line_to(x, height);
+        x += 20.0;
+    }
+    let mut y = 0.5;
+    while y < height {
+        context.move_to(0.0, y);
+        context.line_to(width, y);
+        y += 20.0;
+    }
+    context.stroke();
+
+    context.set_fill_style_str(PATTERN_BLOCK);
+    context.fill_rect(40.0, 40.0, 120.0, 80.0);
+}
+
 /// The version of this build.
 #[wasm_bindgen]
 pub fn version() -> String {

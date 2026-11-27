@@ -27,6 +27,7 @@ usage: cargo xtask <command>
   fuzz [count]     run random netlists on both engines and under Icarus
   wasm             build for WebAssembly and check it against the native build
   bench [loops]    time every simulator on the PicoRV32 benchmark program
+  web              build the web application and test it in a headless browser
 ";
 
 fn main() -> ExitCode {
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
         ["conform"] => conform(None),
         ["conform", cell] => conform(Some(cell)),
         ["wasm"] => wasm(),
+        ["web"] => web(),
         ["bench"] => bench(20_000),
         ["bench", loops] => match loops.parse() {
             Ok(loops) => bench(loops),
@@ -105,7 +107,8 @@ fn ci() -> Result<()> {
     for_each_design(check)?;
     wasm()?;
     // A short run: that the simulators agree, not how fast they are.
-    bench(400)
+    bench(400)?;
+    web()
 }
 
 /// Runs the cell conformance tests, which need Icarus Verilog and so are
@@ -258,6 +261,31 @@ fn wasm() -> Result<()> {
         wasm_ms / native_ms.max(0.001)
     );
     Ok(())
+}
+
+/// Builds the web application in `web/` and runs its browser test: the
+/// WebAssembly package for browsers, the exact npm packages the lock file
+/// names, a type check and bundle, and then a headless Chromium opening
+/// the result.
+fn web() -> Result<()> {
+    let root = root();
+    let app = root.join("web");
+    println!("web: build the WebAssembly package");
+    run(Command::new("wasm-pack")
+        .args(["--quiet", "build"])
+        .arg(root.join("crates/creda_web"))
+        .args(["--release", "--target", "web", "--out-dir"])
+        .arg(app.join("pkg")))?;
+    let npm = |what: &str, args: &[&str]| {
+        println!("web: {what}");
+        run(Command::new("npm").args(args).current_dir(&app))
+    };
+    npm(
+        "install packages",
+        &["ci", "--silent", "--no-audit", "--no-fund"],
+    )?;
+    npm("check types and bundle", &["run", "--silent", "build"])?;
+    npm("test in a browser", &["run", "--silent", "test"])
 }
 
 /// One simulator's run of the benchmark program.

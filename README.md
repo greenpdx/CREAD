@@ -18,6 +18,7 @@ design in `docs/xiangshan-notes.md`.
 | `crates/creda_wave` | signal history, VCD |
 | `crates/creda_cli` | the `creda` binary |
 | `crates/creda_web` | WebAssembly bindings |
+| `web` | the Vue application |
 | `xtask` | automation |
 | `scripts/elab.ys` | the pinned Yosys elaboration passes |
 | `tests/designs` | test designs with Icarus testbenches |
@@ -30,11 +31,22 @@ cargo xtask conform [cell]  check cell kernels against the Yosys models under Ic
 cargo xtask fuzz [count]    run random netlists on both engines and under Icarus
 cargo xtask wasm            build for WebAssembly and check it against the native build
 cargo xtask bench [loops]   time every simulator on the PicoRV32 benchmark program
+cargo xtask web             build the web application and test it in a headless browser
 cargo xtask check <design>  build the references, then check creda against them
 cargo xtask ref <design>    build the references into target/ref/<design>
 ```
 
 Leaving out `<design>` runs `check` or `ref` on every design.
+
+## The web application
+
+```
+cargo xtask web      build everything and run the browser test
+cd web && npm run dev    serve it for development, after one `cargo xtask web`
+```
+
+The development server prints its address. From outside the container, start
+it with `npm run dev -- --host` and use the container's address.
 
 The `creda` binary, on a netlist and reference that `cargo xtask ref` built:
 
@@ -54,5 +66,6 @@ creda power-up target/ref/initvals/design.json   Verilog that sets a reference's
 
 Rust (pinned in `rust-toolchain.toml`), Yosys 0.52, Icarus Verilog 12, for
 test firmware `gcc-riscv64-unknown-elf`, for the WebAssembly check
-`wasm-pack` and Node, and for the benchmark Verilator. The `rustvue` container has all of
+`wasm-pack` and Node, for the benchmark Verilator, and for the web application's
+test `chromium-headless-shell`. The `rustvue` container has all of
 them.

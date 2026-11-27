@@ -30,8 +30,9 @@ Run in the container on Nov 27, 2026.
 | Layout | `ron`'s own writer puts every field on its own line, 60 lines for the 20 line sample, or collapses whole subtrees onto one line; it has no "one record per line" |
 | Errors | carry line and column and name the alternatives: `10:37-10:45: Unexpected variant named Sideways in enum Dir, expected one of In, Out, or InOut` |
 | Canvas from Rust | `web-sys` Canvas2D bindings build for `wasm32-unknown-unknown` in 12 seconds |
-| Web libraries | Vue 3.5, Vite 8.4, TypeScript 7.0, Vitest 5.1, Playwright 1.65, all current on npm with Node 24 |
-| Browser for tests | none installed; `chromium-headless-shell` 156 is a Debian package |
+| Web libraries | Vue 3.5, Vite 8.4, Playwright 1.65, all current on npm with Node 24 |
+| TypeScript | pinned to 6.0: the Vue type checker, `vue-tsc` 3.3, does not run on TypeScript 7 (found at N0) |
+| Browser for tests | `chromium-headless-shell` 156, a Debian package, installed at N0 through `homeshare -c web` |
 
 ## Decisions this plan makes
 
@@ -144,6 +145,11 @@ Enough to draw a counter and a small ALU, each block a thin layer over cells pha
 
 Each ends in a check that either passes or does not.
 
+| Milestone | Status |
+| --- | --- |
+| N0 | done Nov 27, 2026 |
+| N1 to N7 | not started |
+
 **N0. Web toolchain.** The Vue application in `web/`, loading `creda_web` and drawing a test pattern on a canvas. `cargo xtask web` builds it. Chromium and Playwright installed; a smoke test opens the page and finds the canvas drawn. COOP and COEP headers on the development server.
 *Done when* `cargo xtask ci` builds the application and the smoke test passes from a clean checkout.
 
@@ -184,6 +190,5 @@ N1 and N0 are independent. N3 can start once N1's model exists. N2 comes before 
 
 ## What phase 2 needs that is not there yet
 
-- `chromium-headless-shell` in `rustvue`, and Playwright from npm.
 - A decision on the proposals in "Decisions this plan makes".
 - The GitHub repository still does not exist; a web application is a good reason to create it, since reviewing changes to one is easier with a diff viewer.

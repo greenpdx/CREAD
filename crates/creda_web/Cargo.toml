@@ -16,6 +16,7 @@ creda_hdl.workspace = true
 creda_sim.workspace = true
 creda_wave.workspace = true
 wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["CanvasRenderingContext2d"] }
 
 # Not the workspace lints: the bindings wasm-bindgen generates use unsafe.
 [lints.clippy]
