@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
-import { Sheet, blocks, version } from "../pkg/creda_web.js";
+import { Project, version } from "../pkg/creda_web.js";
+import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
 
 interface Status {
+  module: string;
   tool: string;
   selection: string[];
   hover: string | null;
@@ -14,15 +16,82 @@ interface Status {
   instances: number;
   wires: number;
   nets: number;
+  revision: number;
+}
+interface ModuleEntry {
+  name: string;
+  top: boolean;
+  current: boolean;
+}
+interface PaletteEntry {
+  tool: string;
+  label: string;
+  summary: string;
+  group: string;
+}
+interface Field {
+  key: string;
+  label: string;
+  value: string;
+  hint: string;
+  choices: string[];
+  fixed: boolean;
+}
+interface Properties {
+  title: string;
+  id: string;
+  fields: Field[];
+}
+interface Problem {
+  text: string;
+  at: [number, number] | null;
 }
 
-const palette = blocks().split(",");
+const SHORTCUTS: [string, string][] = [
+  ["S", "select and move"],
+  ["W", "draw a wire"],
+  ["R", "turn what is selected, or what is being placed"],
+  ["B, or a double click", "add a point to a wire, or remove a bend"],
+  ["Delete", "remove what is selected"],
+  ["Enter", "end a wire in the open"],
+  ["Escape", "give up the wire, then the tool"],
+  ["F", "show everything"],
+  ["Ctrl+Z, Ctrl+Shift+Z", "undo, redo"],
+  ["Ctrl+S", "save"],
+  ["Ctrl+O", "open a folder"],
+  ["wheel, drag on nothing", "zoom, move the sheet"],
+];
+
 const canvas = ref<HTMLCanvasElement | null>(null);
+const zipInput = ref<HTMLInputElement | null>(null);
 const drawn = ref(false);
 const zoom = ref(0);
 const origin = ref<[number, number]>([0, 0]);
 const items = ref(0);
 const status = ref<Status | null>(null);
+
+// What is around the canvas. Rust is asked for it again only when the
+// project or the selection has changed.
+const projectName = ref("");
+const dirty = ref(false);
+const modules = ref<ModuleEntry[]>([]);
+const palette = ref<PaletteEntry[]>([]);
+const properties = ref<Properties | null>(null);
+const problems = ref<Problem[]>([]);
+const newModule = ref("");
+// Something the page itself has to say: a file that would not open, a
+// save that worked.
+const notice = ref<{ text: string; bad: boolean } | null>(null);
+// Where the project is kept, if it is in a folder, and the folder used
+// last time, which can be opened again.
+const folder = ref<Folder | null>(null);
+const lastFolder = ref<Folder | null>(null);
+const folders = hasFolders();
+
+const groups = computed(() => {
+  const names = ["ports", "blocks", "modules"];
+  return names.map((name) => ({ name, entries: palette.value.filter((entry) => entry.group === name) })).filter((group) => group.entries.length > 0);
+});
 const hint = computed(() => {
   const now = status.value;
   if (!now) {
@@ -31,37 +100,55 @@ const hint = computed(() => {
   if (now.message) {
     return now.message;
   }
+  if (notice.value) {
+    return notice.value.text;
+  }
   if (now.wiring) {
     return now.hover ? `connect to ${now.hover}` : "press for a corner, on a pin to connect, Enter to end here";
   }
   if (now.tool === "wire") {
     return now.hover ? `start at ${now.hover}` : "press on a pin or a wire to start";
   }
+  if (now.tool.startsWith("port:")) {
+    return "press to put a port down";
+  }
   if (now.tool !== "select") {
     return `press to place ${now.tool}; R turns it`;
   }
   if (now.selection.length === 1 && now.selection[0].startsWith("w_")) {
-    return "drag a segment to move it; B at the pointer adds a point, or on a bend removes it; Delete removes the wire";
+    return "drag a segment to move it; a double click adds a point, or on a bend removes it; Delete removes the wire";
   }
   return now.selection.length > 0 ? `${now.selection.length} selected: drag to move, R turns, Delete removes` : "";
 });
 
-// The sheet is Rust's. The page tells it what the pointer and keys did
-// and asks it to draw, at most once a frame.
-let sheet: Sheet | null = null;
+// The project is Rust's. The page tells it what the pointer and keys
+// did and asks it to draw, at most once a frame.
+let project: Project | null = null;
 let frame = 0;
 let observer: ResizeObserver | null = null;
+let seen = "";
 
 function paint() {
   frame = 0;
   const context = canvas.value?.getContext("2d");
-  if (!sheet || !context) {
+  if (!project || !context) {
     return;
   }
-  items.value = sheet.draw(context, window.devicePixelRatio);
-  zoom.value = sheet.zoom();
-  origin.value = [sheet.origin_x(), sheet.origin_y()];
-  status.value = JSON.parse(sheet.status()) as Status;
+  items.value = project.draw(context, window.devicePixelRatio);
+  zoom.value = project.zoom();
+  origin.value = [project.origin_x(), project.origin_y()];
+  const now = JSON.parse(project.status()) as Status;
+  status.value = now;
+  const key = `${now.revision} ${now.module} ${now.selection.join(" ")}`;
+  if (key !== seen) {
+    seen = key;
+    projectName.value = project.name;
+    dirty.value = project.dirty();
+    modules.value = JSON.parse(project.modules()) as ModuleEntry[];
+    palette.value = JSON.parse(project.palette()) as PaletteEntry[];
+    properties.value = JSON.parse(project.properties()) as Properties;
+    problems.value = JSON.parse(project.problems()) as Problem[];
+  }
   drawn.value = true;
 }
 
@@ -71,82 +158,289 @@ function repaint() {
   }
 }
 
+function size(): [number, number] {
+  return [canvas.value?.clientWidth ?? 0, canvas.value?.clientHeight ?? 0];
+}
+
 function resize() {
   const element = canvas.value;
-  if (!element) {
-    return;
-  }
-  const { clientWidth: width, clientHeight: height } = element;
-  if (width === 0 || height === 0) {
+  const [width, height] = size();
+  if (!element || width === 0 || height === 0) {
     return;
   }
   element.width = Math.round(width * window.devicePixelRatio);
   element.height = Math.round(height * window.devicePixelRatio);
-  if (sheet) {
-    sheet.resize(width, height);
+  if (project) {
+    project.resize(width, height);
   } else {
-    sheet = Sheet.sample(width, height, Date.now());
+    project = Project.sample(width, height, Date.now());
   }
   repaint();
 }
 
+function say(text: string, bad = false) {
+  notice.value = { text, bad };
+}
+
+/// Does something that Rust or the browser may refuse, and says why if
+/// it does.
+async function attempt(what: () => void | Promise<void>) {
+  try {
+    await what();
+  } catch (error) {
+    // Leaving a file dialog without choosing is not a failure.
+    if (!(error instanceof DOMException && error.name === "AbortError")) {
+      say(error instanceof Error ? error.message : String(error), true);
+    }
+  }
+  repaint();
+}
+
+// ---- the canvas ----
+
 function wheel(event: WheelEvent) {
   // A notch of a wheel is about 100; a trackpad sends many small ones.
-  sheet?.wheel(event.offsetX, event.offsetY, Math.exp(-event.deltaY * 0.002));
+  project?.wheel(event.offsetX, event.offsetY, Math.exp(-event.deltaY * 0.002));
   repaint();
 }
 
 function down(event: PointerEvent) {
+  (document.activeElement as HTMLElement | null)?.blur?.();
   (event.target as Element).setPointerCapture(event.pointerId);
-  sheet?.pointer_down(event.offsetX, event.offsetY, event.button, event.shiftKey);
+  notice.value = null;
+  project?.pointer_down(event.offsetX, event.offsetY, event.button, event.shiftKey);
   repaint();
 }
 
 function move(event: PointerEvent) {
-  sheet?.pointer_move(event.offsetX, event.offsetY);
+  project?.pointer_move(event.offsetX, event.offsetY);
   repaint();
 }
 
 function up(event: PointerEvent) {
-  sheet?.pointer_up(event.offsetX, event.offsetY);
+  project?.pointer_up(event.offsetX, event.offsetY);
   repaint();
 }
 
+/// A double click on a wire does what B does: a point, or a bend gone.
+function twice(event: MouseEvent) {
+  if (status.value?.tool === "select") {
+    project?.pointer_move(event.offsetX, event.offsetY);
+    project?.key("b", false, false);
+    repaint();
+  }
+}
+
 function key(event: KeyboardEvent) {
-  if (event.target instanceof HTMLInputElement || event.altKey) {
+  const control = event.ctrlKey || event.metaKey;
+  if (control && !event.altKey && (event.key === "s" || event.key === "o")) {
+    event.preventDefault();
+    void attempt(event.key === "s" ? save : openFolder);
     return;
   }
-  if (sheet?.key(event.key, event.ctrlKey || event.metaKey, event.shiftKey)) {
+  const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement;
+  if (typing || event.altKey) {
+    return;
+  }
+  notice.value = null;
+  if (project?.key(event.key, control, event.shiftKey)) {
     event.preventDefault();
     repaint();
   }
 }
 
 function tool(name: string) {
-  sheet?.set_tool(name);
+  project?.set_tool(name);
   repaint();
 }
 
 function act(what: "undo" | "redo" | "fit") {
-  sheet?.[what]();
+  project?.[what]();
   repaint();
 }
 
-onMounted(() => {
+// ---- around the canvas ----
+
+function setField(field: Field, event: Event) {
+  const input = event.target as HTMLInputElement | HTMLSelectElement;
+  if (!project || !properties.value || input.value === field.value) {
+    return;
+  }
+  notice.value = null;
+  if (!project.set(properties.value.id, field.key, input.value)) {
+    // Refused: the field shows again what is so.
+    input.value = field.value;
+  } else if (field.key === "new-param") {
+    input.value = "";
+  }
+  repaint();
+}
+
+function showModule(name: string) {
+  void attempt(() => project?.show_module(name));
+}
+
+function addModule() {
+  void attempt(() => {
+    project?.add_module(newModule.value);
+    newModule.value = "";
+  });
+}
+
+function removeModule(name: string) {
+  void attempt(() => project?.remove_module(name));
+}
+
+function setTop(name: string) {
+  void attempt(() => project?.set_top(name));
+}
+
+function rename(event: Event) {
+  if (project) {
+    project.name = (event.target as HTMLInputElement).value;
+    (event.target as HTMLInputElement).value = project.name;
+    seen = "";
+    repaint();
+  }
+}
+
+function lookAt(problem: Problem) {
+  if (problem.at) {
+    project?.look_at(problem.at[0], problem.at[1]);
+    repaint();
+  }
+}
+
+// ---- files ----
+
+/// True if what is unsaved may be thrown away.
+function mayDiscard(): boolean {
+  return !project?.dirty() || window.confirm(`${project.name} has changes that are not saved. Discard them?`);
+}
+
+/// Puts another project in place of the one on screen.
+function replace(next: Project, kept: Folder | null) {
+  project?.free();
+  project = next;
+  folder.value = kept;
+  seen = "";
+  repaint();
+}
+
+function newProject() {
+  if (mayDiscard()) {
+    replace(Project.empty("untitled", ...size(), Date.now()), null);
+  }
+}
+
+async function load(from: Folder) {
+  if (!(await allowed(from, true))) {
+    throw new Error(`the browser was not allowed to use the folder ${from.name}`);
+  }
+  const { paths, texts } = await readFolder(from);
+  replace(new Project(paths, texts, ...size(), Date.now()), from);
+  lastFolder.value = null;
+  await remember(from);
+  say(`opened ${projectName.value || from.name} from the folder ${from.name}`);
+}
+
+async function openFolder() {
+  if (!folders) {
+    zipInput.value?.click();
+  } else if (mayDiscard()) {
+    await load(await pickFolder());
+  }
+}
+
+async function reopen() {
+  if (lastFolder.value && mayDiscard()) {
+    await load(lastFolder.value);
+  }
+}
+
+async function openZip(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (file && mayDiscard()) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    replace(Project.from_zip(bytes, ...size(), Date.now()), null);
+    say(`opened ${file.name}`);
+  }
+}
+
+function saveZip() {
+  if (project) {
+    download(`${project.folder()}.zip`, project.zip());
+    say(`${project.folder()}.zip has every file of the project`);
+  }
+}
+
+/// Writes what has changed to the project's folder. A project that has
+/// no folder yet is given one, and written there whole.
+async function save() {
+  if (!project) {
+    return;
+  }
+  if (!folders) {
+    saveZip();
+    return;
+  }
+  let to = folder.value;
+  let paths = project.changed_files();
+  let removed = project.removed_files();
+  if (!to) {
+    to = await pickFolder();
+    if (!(await allowed(to, true))) {
+      throw new Error(`the browser was not allowed to write to the folder ${to.name}`);
+    }
+    // Written whole. If a project is there already it is replaced, and
+    // its other modules must go, or they would be read as this one's.
+    paths = project.all_files();
+    const there = (await readFolder(to)).paths;
+    if (there.length > 0 && !window.confirm(`The folder ${to.name} already holds a project. Replace it with ${project.name}?`)) {
+      return;
+    }
+    removed = there.filter((path) => !paths.includes(path));
+  } else if (!(await allowed(to, true))) {
+    throw new Error(`the browser was not allowed to write to the folder ${to.name}`);
+  }
+  const files = paths.map((path): [string, string] => [path, project?.file(path) ?? ""]);
+  await writeFolder(to, files, removed);
+  project.mark_saved();
+  folder.value = to;
+  lastFolder.value = null;
+  seen = "";
+  await remember(to);
+  say(files.length + removed.length === 0 ? "nothing had changed" : `saved to the folder ${to.name}: ${[...paths, ...removed.map((path) => `${path} removed`)].join(", ")}`);
+}
+
+function leaving(event: BeforeUnloadEvent) {
+  if (project?.dirty()) {
+    event.preventDefault();
+  }
+}
+
+onMounted(async () => {
   observer = new ResizeObserver(resize);
   if (canvas.value) {
     observer.observe(canvas.value);
   }
   window.addEventListener("keydown", key);
+  window.addEventListener("beforeunload", leaving);
   resize();
+  if (folders) {
+    lastFolder.value = await recall();
+  }
 });
 
 onBeforeUnmount(() => {
   observer?.disconnect();
   window.removeEventListener("keydown", key);
+  window.removeEventListener("beforeunload", leaving);
   cancelAnimationFrame(frame);
-  sheet?.free();
-  sheet = null;
+  project?.free();
+  project = null;
 });
 </script>
 
@@ -154,42 +448,110 @@ onBeforeUnmount(() => {
   <header>
     <h1>CReda</h1>
     <span id="version">{{ version() }}</span>
+    <span id="dirty" :title="dirty ? 'There are changes that are not saved' : 'Everything is saved'">{{ dirty ? "●" : "" }}</span>
+    <input id="project-name" :value="projectName" :data-dirty="dirty" title="The project's name" spellcheck="false" @change="rename" @keydown.enter="($event.target as HTMLElement).blur()" />
+    <nav id="files">
+      <button id="new" type="button" title="A new, empty project" @click="newProject">New</button>
+      <button v-if="folders" id="open" type="button" title="Open a project's folder (Ctrl+O)" @click="attempt(openFolder)">Open</button>
+      <button v-if="lastFolder" id="reopen" type="button" :title="`Open the folder ${lastFolder.name} again`" @click="attempt(reopen)">Reopen {{ lastFolder.name }}</button>
+      <button id="save" type="button" :title="folders ? (folder ? `Save to the folder ${folder.name} (Ctrl+S)` : 'Save to a folder (Ctrl+S)') : 'Save as a zip (Ctrl+S)'" @click="attempt(save)">Save</button>
+      <button id="open-zip" type="button" title="Open a project from a zip file" @click="zipInput?.click()">Open zip</button>
+      <button id="save-zip" type="button" title="Download the project as a zip file" @click="attempt(saveZip)">Save zip</button>
+      <input id="zip-input" ref="zipInput" type="file" accept=".zip,application/zip" hidden @change="attempt(() => openZip($event))" />
+    </nav>
+    <span class="spacer" />
     <nav id="tools">
       <button type="button" data-tool="select" :class="{ on: status?.tool === 'select' }" title="Select and move (S)" @click="tool('select')">Select</button>
       <button type="button" data-tool="wire" :class="{ on: status?.tool === 'wire' }" title="Draw a wire (W)" @click="tool('wire')">Wire</button>
-      <span class="gap" />
-      <button v-for="block in palette" :key="block" type="button" :data-tool="block" :class="{ on: status?.tool === block }" :title="`Place ${block}`" @click="tool(block)">
-        {{ block }}
-      </button>
     </nav>
-    <span class="spacer" />
     <button id="undo" type="button" title="Undo (Ctrl+Z)" :disabled="!status?.canUndo" @click="act('undo')">Undo</button>
     <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
     <button id="fit" type="button" title="Show everything (F)" @click="act('fit')">Fit</button>
   </header>
   <main>
-    <canvas
-      id="schematic"
-      ref="canvas"
-      :class="status?.tool === 'select' ? 'select' : 'draw'"
-      :data-drawn="drawn"
-      :data-zoom="zoom"
-      :data-origin-x="origin[0]"
-      :data-origin-y="origin[1]"
-      :data-items="items"
-      :data-status="JSON.stringify(status)"
-      @wheel.prevent="wheel"
-      @pointerdown="down"
-      @pointermove="move"
-      @pointerup="up"
-      @pointercancel="up"
-      @contextmenu.prevent
-    />
+    <aside id="left">
+      <section id="modules">
+        <h2>Modules</h2>
+        <ul>
+          <li v-for="entry in modules" :key="entry.name" :class="{ on: entry.current }" :data-module="entry.name">
+            <button type="button" class="name" :title="`Show ${entry.name}`" @click="showModule(entry.name)">{{ entry.name }}</button>
+            <span v-if="entry.top" class="top" title="The top module: simulation starts here">top</span>
+            <template v-else>
+              <button type="button" class="small" data-act="top" :title="`Make ${entry.name} the top module`" @click="setTop(entry.name)">top</button>
+              <button type="button" class="small" data-act="remove" :title="`Remove ${entry.name}`" @click="removeModule(entry.name)">×</button>
+            </template>
+          </li>
+        </ul>
+        <form @submit.prevent="addModule">
+          <input id="new-module" v-model="newModule" placeholder="new module" spellcheck="false" />
+          <button id="add-module" type="submit" title="Add a module with this name">Add</button>
+        </form>
+      </section>
+      <section id="palette">
+        <template v-for="group in groups" :key="group.name">
+          <h2>{{ group.name }}</h2>
+          <div class="entries">
+            <button v-for="entry in group.entries" :key="entry.tool" type="button" :data-tool="entry.tool" :class="{ on: status?.tool === entry.tool }" :title="entry.summary" @click="tool(entry.tool)">
+              {{ entry.label }}
+            </button>
+          </div>
+        </template>
+      </section>
+    </aside>
+    <div id="sheet">
+      <canvas
+        id="schematic"
+        ref="canvas"
+        :class="status?.tool === 'select' ? 'select' : 'draw'"
+        :data-drawn="drawn"
+        :data-zoom="zoom"
+        :data-origin-x="origin[0]"
+        :data-origin-y="origin[1]"
+        :data-items="items"
+        :data-status="JSON.stringify(status)"
+        @wheel.prevent="wheel"
+        @pointerdown="down"
+        @pointermove="move"
+        @pointerup="up"
+        @pointercancel="up"
+        @dblclick="twice"
+        @contextmenu.prevent
+      />
+    </div>
+    <aside id="right">
+      <section id="properties">
+        <h2>{{ properties?.title }}</h2>
+        <label v-for="field in properties?.fields" :key="`${properties?.id} ${field.key} ${field.label}`" :data-field="field.key || field.label">
+          <span>{{ field.label }}</span>
+          <output v-if="field.fixed">{{ field.value }}</output>
+          <select v-else-if="field.choices.length > 0" :value="field.value" @change="setField(field, $event)">
+            <option v-for="choice in field.choices" :key="choice">{{ choice }}</option>
+          </select>
+          <input v-else :value="field.value" :placeholder="field.hint" spellcheck="false" @change="setField(field, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
+        </label>
+      </section>
+      <section id="problems">
+        <h2>Problems <span class="count">{{ problems.length }}</span></h2>
+        <ul>
+          <li v-for="(problem, number) in problems" :key="number" :class="{ place: problem.at }" :title="problem.at ? 'Show where' : ''" @click="lookAt(problem)">{{ problem.text }}</li>
+          <li v-if="problems.length === 0" class="none">nothing unfinished or wrong</li>
+        </ul>
+      </section>
+      <details id="keys">
+        <summary>Keys</summary>
+        <dl>
+          <template v-for="[keys, what] in SHORTCUTS" :key="keys">
+            <dt>{{ keys }}</dt>
+            <dd>{{ what }}</dd>
+          </template>
+        </dl>
+      </details>
+    </aside>
   </main>
   <footer>
-    <span id="hint" :class="{ refused: status?.message }">{{ hint }}</span>
+    <span id="hint" :class="{ refused: status?.message || notice?.bad }">{{ hint }}</span>
     <span class="spacer" />
-    <span id="status">{{ status?.instances }} instances · {{ status?.wires }} wires · {{ Math.round((zoom / 16) * 100) }}% · {{ items }} items</span>
+    <span id="status">{{ status?.module }} · {{ status?.instances }} instances · {{ status?.wires }} wires · {{ Math.round((zoom / 16) * 100) }}% · {{ items }} items</span>
   </footer>
 </template>
 
@@ -252,6 +614,196 @@ button:hover {
 main {
   flex: 1;
   min-height: 0;
+  display: flex;
+}
+/* Whole numbers of pixels wide, as the header is tall. */
+aside {
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  font-size: 0.85rem;
+}
+#left {
+  width: 200px;
+  border-right: 1px solid #26303a;
+}
+#right {
+  width: 260px;
+  border-left: 1px solid #26303a;
+}
+#sheet {
+  flex: 1;
+  min-width: 0;
+}
+section {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid #26303a;
+}
+h2 {
+  margin: 0.25rem 0 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8b949e;
+}
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+input,
+select {
+  box-sizing: border-box;
+  min-width: 0;
+  background: #0b0e11;
+  color: inherit;
+  border: 1px solid #26303a;
+  border-radius: 4px;
+  padding: 0.15rem 0.4rem;
+  font: inherit;
+  font-size: 0.85rem;
+}
+input:focus,
+select:focus {
+  outline: none;
+  border-color: #58a6ff;
+}
+input::placeholder {
+  color: #5c6773;
+}
+#project-name {
+  width: 11rem;
+  border-color: transparent;
+  background: transparent;
+}
+#project-name:hover {
+  border-color: #26303a;
+}
+#dirty {
+  width: 0.6rem;
+  margin-right: -0.6rem;
+  color: #f0b72f;
+  font-size: 0.7rem;
+}
+#files {
+  display: flex;
+  gap: 0.25rem;
+}
+#modules li {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0 -0.25rem;
+  padding: 0 0.25rem;
+  border-radius: 4px;
+}
+#modules li.on {
+  background: #18212b;
+}
+#modules .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  background: none;
+  border-color: transparent;
+  padding-left: 0;
+}
+#modules li.on .name {
+  color: #f0b72f;
+}
+#modules .top {
+  color: #8b949e;
+  font-size: 0.75rem;
+}
+#modules .small {
+  visibility: hidden;
+  padding: 0 0.3rem;
+  font-size: 0.75rem;
+}
+#modules li:hover .small,
+#modules .small:focus {
+  visibility: visible;
+}
+#modules form {
+  display: flex;
+  gap: 0.25rem;
+  margin-top: 0.4rem;
+}
+#modules form input {
+  flex: 1;
+}
+#palette {
+  flex: 1;
+  border-bottom: none;
+}
+#palette .entries {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem;
+  margin-bottom: 0.6rem;
+}
+#palette button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0.15rem 0.2rem;
+  font-size: 0.8rem;
+}
+#properties label {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.25rem;
+}
+#properties label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #8b949e;
+}
+#properties output {
+  overflow-wrap: anywhere;
+}
+#problems {
+  flex: 1;
+}
+#problems .count {
+  color: #e6edf3;
+}
+#problems li {
+  margin-bottom: 0.35rem;
+  overflow-wrap: anywhere;
+  color: #f0b72f;
+}
+#problems li.place {
+  cursor: pointer;
+}
+#problems li.place:hover {
+  text-decoration: underline;
+}
+#problems li.none {
+  color: #5c6773;
+}
+#keys {
+  padding: 0.5rem 0.75rem;
+  color: #8b949e;
+}
+#keys summary {
+  cursor: pointer;
+}
+#keys dl {
+  margin: 0.4rem 0 0;
+}
+#keys dt {
+  color: #e6edf3;
+}
+#keys dd {
+  margin: 0 0 0.3rem;
 }
 canvas {
   display: block;
@@ -265,11 +817,7 @@ canvas.draw {
 #tools {
   display: flex;
   gap: 0.25rem;
-  margin-left: 1rem;
-  overflow: hidden;
-}
-#tools .gap {
-  width: 0.5rem;
+  margin-right: 0.5rem;
 }
 button.on {
   border-color: #f0b72f;
@@ -288,6 +836,11 @@ footer {
   border-top: 1px solid #26303a;
   font-size: 0.85rem;
   color: #8b949e;
+  white-space: nowrap;
+}
+#hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #hint.refused {
   color: #f85149;

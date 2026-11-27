@@ -13,7 +13,7 @@
 
 use crate::expr::Expr;
 use crate::geometry::disagreements;
-use crate::model::{Dir, Id, Instance, Module, Net, Place, Port, Wire};
+use crate::model::{Dir, Id, Instance, Module, Net, ParamDef, Place, Port, Wire};
 use crate::symbol::Symbols;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -108,6 +108,10 @@ pub enum Command {
     SetNote {
         id: Option<Id>,
         note: String,
+    },
+    /// Sets the module's own parameters, all of them, in order.
+    SetModuleParams {
+        params: Vec<ParamDef>,
     },
 }
 
@@ -488,6 +492,10 @@ impl Module {
                     note: before,
                 })
             }
+            Command::SetModuleParams { params } => {
+                let before = std::mem::replace(&mut self.params, params.clone());
+                Ok(Command::SetModuleParams { params: before })
+            }
         }
     }
 }
@@ -518,6 +526,23 @@ impl Document {
         }
     }
 
+    /// Starts editing a module that need only be well formed. Where its
+    /// drawing disagrees with its netlist, as a file changed by hand or
+    /// a module whose parts have changed may, it can still be opened and
+    /// put right; [`Document::apply`] then refuses only what would add
+    /// to what is wrong.
+    pub fn open(mut module: Module) -> Result<Document, String> {
+        module.normalize();
+        match module.problems().into_iter().next() {
+            Some(problem) => Err(problem),
+            None => Ok(Document {
+                module,
+                done: Vec::new(),
+                undone: Vec::new(),
+            }),
+        }
+    }
+
     pub fn module(&self) -> &Module {
         &self.module
     }
@@ -531,13 +556,21 @@ impl Document {
     }
 
     /// Applies a group of commands as one step. If any cannot be applied,
-    /// or the result is not a sound module, nothing changes and the
-    /// reason is returned.
+    /// or the result has something wrong with it that was not wrong
+    /// before, nothing changes and the reason is returned. A module that
+    /// starts sound therefore stays sound.
     pub fn apply(&mut self, group: &[Command], symbols: &dyn Symbols) -> Result<(), String> {
-        let inverse = self.run(group)?;
-        if let Some(problem) = unsound(&self.module, symbols) {
+        let mut inverse = self.run(group)?;
+        let after = faults(&self.module, symbols);
+        if !after.is_empty() {
+            // Seldom reached, so what was wrong before is worked out
+            // only here, by going back to look.
             self.run(&inverse).expect("undoing what was just done");
-            return Err(problem);
+            let before = faults(&self.module, symbols);
+            if let Some(new) = after.into_iter().find(|fault| !before.contains(fault)) {
+                return Err(new);
+            }
+            inverse = self.run(group).expect("doing again what was just done");
         }
         if !group.is_empty() {
             self.done.push(inverse);
@@ -591,12 +624,15 @@ impl Document {
     }
 }
 
-/// The first thing wrong with a module, if anything is: in its own form,
-/// or between its drawing and its netlist.
+/// Everything wrong with a module: in its own form, and between its
+/// drawing and its netlist.
+fn faults(module: &Module, symbols: &dyn Symbols) -> Vec<String> {
+    let mut faults = module.problems();
+    faults.extend(disagreements(module, symbols));
+    faults
+}
+
+/// The first thing wrong with a module, if anything is.
 fn unsound(module: &Module, symbols: &dyn Symbols) -> Option<String> {
-    module
-        .problems()
-        .into_iter()
-        .next()
-        .or_else(|| disagreements(module, symbols).into_iter().next())
+    faults(module, symbols).into_iter().next()
 }

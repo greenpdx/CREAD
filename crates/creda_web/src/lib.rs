@@ -5,7 +5,8 @@
 //! `creda` command uses, so both give the same bytes.
 
 pub mod canvas;
-pub mod sheet;
+pub mod project;
+pub mod zip;
 
 use creda_core::elab::elaborate;
 use creda_sim::{Delay, Engine, Options, PowerUp};

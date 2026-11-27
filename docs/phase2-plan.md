@@ -314,18 +314,98 @@ Until now a pin had to be of a wire's net only where the wire had a corner or an
 - Following wires is decided a wire at a time. Phase 6 routes them properly.
 - `B` is a key only. The page gets a way to do it with the pointer at N6.
 
+## The shell at N6
+
+The page around the canvas: a project of several modules, kept in a folder or a zip, with a palette, the properties of what is selected, and a list of what is unfinished or wrong.
+
+### The page
+
+| Part | What it does |
+| --- | --- |
+| Top bar | The project's name, which can be typed over, with a dot beside it when something is not saved. New, Open, Reopen, Save, Open zip, Save zip. The Select and Wire tools, Undo, Redo, Fit. |
+| Modules | Every module of the project. A press shows one. `top` makes one the top; `×` removes one that is not the top and that nothing uses. A name and Add makes a new, empty one. Each module has its own view and its own undo. |
+| Palette | Input and output ports, the starter blocks, and the other modules of the project. A press chooses what the next press on the sheet puts down. |
+| Properties | Of the one thing selected: an instance's name, parameters, note and what each pin is on; a port's name, direction and width; a net's name, width and note, shown for any of its wires. With nothing selected, the module's note and its parameters, where one can be added, changed, or removed by emptying it. Each change is one undo step, and one that cannot be is refused with the reason. |
+| Problems | What the drawing leaves unfinished or wrong, in sentences. A press on one that has a place brings the place to the middle. |
+| Keys | The list of keys, folded away at the bottom right. |
+
+A double click on a wire does what `B` does.
+
+### Where a project is kept
+
+| Way | How |
+| --- | --- |
+| A folder | Through the File System Access API, in browsers that have it. Open reads `creda.toml` and `modules/*.ron`. Save writes only the files that changed and removes the files of modules that were removed. The first save of a project that has no folder asks for one and writes every file; if that folder holds a project already, the page asks first, and then leaves none of the old project's modules behind. |
+| The folder again | The folder last used is remembered in the browser's own database. After the page is loaded afresh, Reopen opens it; the browser may ask once more for leave. |
+| A zip | Everywhere. Save zip downloads every file, inside a folder named for the project. Open zip reads one, whether packed here or by another program. Where there are no folders, Save and Ctrl+S do this. |
+
+The zip is written and read in Rust, in `creda_web`, with `miniz_oxide` for deflate. The same files always give the same bytes.
+
+A new project that has had nothing done to it counts as saved, so leaving it asks nothing. Leaving, opening or starting anew with unsaved changes asks first.
+
+### What is listed as a problem
+
+| Problem | Where it comes from |
+| --- | --- |
+| The drawing disagrees with the netlist | the four rules of N2 to N5; only in a module that was opened so, since no edit is let to make one |
+| An instance of something that is not a block or a module | a module removed outside the editor |
+| A wire end on nothing | allowed while drawing, and listed with its place |
+| A connection that no wire draws | the same |
+| The project is not yet a circuit | lowering the whole project from its top, as `creda sim` would; the first thing it stops at |
+| A file had comments | they are lost on save; the note goes once the project is saved |
+
+### Changes beneath
+
+- **A module that disagrees can be opened.** Until now a module whose drawing disagreed with its netlist could not be edited at all, so a file changed by hand could not be put right. Now a module need only be well formed to open, what is wrong is listed, and an edit is refused only if it would add something wrong that was not wrong before. A module that starts sound stays sound, as before.
+- **Modules as parts.** The editor draws from the library and from the other modules of the project. A module's symbol follows its ports: when they change, the symbol does the next time a module that uses it is shown. A pin that has moved or gone leaves its wires as loose ends, which the problems list shows.
+- **Ports from the palette**, named `in1`, `out1` and so on, one bit wide.
+- **A command for the module's own parameters**, which N2 left out.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| The milestone, in the browser | a new project is named; two inverters, an input and an output are put down and wired; Save writes `creda.toml` and `modules/main.ron` to a folder; the page is loaded afresh and shows the sample; Reopen brings back two instances, three wires and one net under the name given, with nothing to save, which means that what would be written is what is on disk, byte for byte |
+| The folder, in the browser | a headless browser has no dialog to choose a folder in, so the test hands the page a folder of the browser's private file system from the one function that would have shown the dialog; the page's own code reads, writes and removes real files in it |
+| Only what changed is written | after a rename, Ctrl+S writes the one module file; a new module is one new file |
+| A zip, in the browser | downloaded as `pair.zip`, opened over a new project: the same design, nothing to save; a file that is not a zip is refused in words and the project stays |
+| Saving over another project | the page asks, writes every file, and removes the old project's other module |
+| Properties, in the browser | the register renamed by typing; a name already taken refused and the field put back; a letter typed in a field does not change the tool |
+| Problems, in the browser | a wire removed is listed as a connection not drawn; a press brings it to the middle |
+| Modules, in the browser | added, shown, used as a part, kept while in use, removed once not |
+| Zip against Python's `zipfile` | Python finds ours sound and lists the sizes and methods expected; ours reads one Python wrote, deflated and stored, with a folder entry and a name that is not ASCII |
+| Zip damage | every single byte changed and every length cut off: an error or files, never a panic |
+| Properties natively | thirteen changes to an instance, a net, a port and the module, each one step, the file as expected, all undone to the starting file; nine things that cannot be, each refused with its reason and nothing changed |
+| A module as a part | placed, its parameters and pins those of the module, a net from its bus eight bits wide; ports removed from it, and then the module itself, each shown as a problem |
+| A drawing that disagrees | does not open strictly; opens leniently with the problem listed; an unrelated edit is made, one that would add to it is refused, removing the wire puts it right |
+| Random commands of N2 | now with the module's parameters among them |
+| Seventeen deliberate breaks | sixteen caught; the seventeenth, a zip read without its checksum, caught after a test was added for one byte changed in a file stored as it is |
+
+### Left for later
+
+- A module cannot be renamed, nor a removal of one undone. Adding and removing modules is outside undo.
+- Nothing is saved without being asked. There is no autosave and no recovery of unsaved work after a crash.
+- A folder changed by another program while it is open is not noticed; a save writes over it.
+- A net left with nothing on it after a delete still stays, and there is still no box selection.
+- The state the page holds is a handful of values in one component. Pinia, which the plan named, was not needed and is not used.
+- The palette is a list of names. Symbols drawn in it, search, and dragging from it wait for the full library of phase 5.
+- Lowering the whole project for the problems list happens on every change. Measured at N7.
+
 ## Crates
 
 ```
 crates/
   creda_schem/     the schematic: model, file format, lowering to the IR
                    (all there since N1), then editing commands, undo, hit
-                   testing, hit testing. The view, the grid
+                   testing. The view, the grid
                    index and the display list since N3, the
                    editor state machine since N4, wire
-                   reshaping since N5.
+                   reshaping since N5, properties, problems and
+                   modules as parts since N6.
                    No browser, no file access.
-  creda_web/       gains the canvas backend and the editor's bindings
+  creda_web/       gains the canvas backend and the editor's bindings,
+                   and since N6 the project of several modules and
+                   the zip
   creda_cli/       gains `check` and reads project folders
 web/               the Vue 3 application
 ```
@@ -384,7 +464,7 @@ A grid index over instances and wire segments answers "what is near this point" 
 
 ### The shell
 
-Vue 3 and TypeScript, built with Vite. It owns the page around the canvas and nothing about the design: a toolbar, the library palette, a module list, a properties panel for the selection, and a list of problems. It forwards pointer and key events to the editor and repaints when the display list changes. Pinia holds the little state it has. The development server sends the COOP and COEP headers phase 3 will need, so they are in place from the start.
+Vue 3 and TypeScript, built with Vite. It owns the page around the canvas and nothing about the design: a toolbar, the library palette, a module list, a properties panel for the selection, and a list of problems. It forwards pointer and key events to the editor and repaints when the display list changes. The little state it has is in one component. The development server sends the COOP and COEP headers phase 3 will need, so they are in place from the start.
 
 ### The starter library
 
@@ -413,7 +493,8 @@ Each ends in a check that either passes or does not.
 | N3 | done Nov 27, 2026 |
 | N4 | done Nov 27, 2026 |
 | N5 | done Nov 27, 2026 |
-| N6 to N7 | not started |
+| N6 | done Nov 27, 2026 |
+| N7 | not started |
 
 **N0. Web toolchain.** The Vue application in `web/`, loading `creda_web` and drawing a test pattern on a canvas. `cargo xtask web` builds it. Chromium and Playwright installed; a smoke test opens the page and finds the canvas drawn. COOP and COEP headers on the development server.
 *Done when* `cargo xtask ci` builds the application and the smoke test passes from a clean checkout.

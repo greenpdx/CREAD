@@ -19,11 +19,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::draw::{Item, Scene, Style};
 use crate::edit::{Command, Document};
 use crate::expr::Expr;
-use crate::geometry::runs_along;
-use crate::library;
-use crate::model::{Id, Instance, Module, Net, Wire, fresh_id};
+use crate::geometry::{dangling_ends, disagreements, runs_along, unrouted};
+use crate::model::{Dir, Id, Instance, Module, Net, ParamDef, Port, Wire, fresh_id};
 use crate::reshape;
-use crate::symbol::{LibrarySymbols, Symbols, pin_points, placed};
+use crate::symbol::{Parts, Symbols, pin_points, placed};
 use crate::view::View;
 
 /// How near the pointer must be to a pin or a wire to snap to it, and to
@@ -42,8 +41,45 @@ pub enum Tool {
     Select,
     /// Press on a pin or a wire, then on corners, then on a pin or wire.
     Wire,
-    /// Press to put down an instance of this block.
+    /// Press to put down an instance of this block or module.
     Place(String),
+    /// Press to put down a new port of the module.
+    Port(Dir),
+}
+
+/// One thing that can be read, and perhaps set, about what is selected.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Field {
+    /// What to give [`Editor::set`] to change it.
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    /// What it is when left empty, such as a parameter's default.
+    pub hint: String,
+    /// If not empty, the values it may have.
+    pub choices: Vec<String>,
+    /// True if it is only shown.
+    pub fixed: bool,
+}
+
+/// What can be read and set about what is selected, or about the module
+/// when nothing is.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Properties {
+    /// Such as `instance count` or `port clk`.
+    pub title: String,
+    /// The ID the fields belong to: of an instance, a port or a net,
+    /// or empty for the module.
+    pub id: Id,
+    pub fields: Vec<Field>,
+}
+
+/// Something about the module that is allowed and unfinished, or wrong.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Problem {
+    pub text: String,
+    /// Where on the sheet it is, if it is anywhere.
+    pub at: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,6 +148,7 @@ pub struct Status {
 }
 
 pub struct Editor {
+    parts: Parts,
     document: Document,
     scene: Scene,
     view: View,
@@ -125,6 +162,8 @@ pub struct Editor {
     turn: u16,
     message: Option<String>,
     seed: u64,
+    /// Goes up whenever the module may have changed.
+    revision: u64,
 }
 
 /// The corners of a path from one point to another along the grid: the
@@ -145,9 +184,30 @@ impl Editor {
     /// Starts editing a module, which must be sound, in a view that
     /// shows all of it. New IDs follow from `seed`.
     pub fn new(module: Module, width: f64, height: f64, seed: u64) -> Result<Editor, String> {
-        let document = Document::new(module, &LibrarySymbols)?;
-        let scene = Scene::new(document.module(), &LibrarySymbols);
+        let parts = Parts::library();
+        let document = Document::new(module, &parts)?;
+        Ok(Editor::start(document, parts, width, height, seed))
+    }
+
+    /// Starts editing a module of a project, drawn from the library and
+    /// from `parts`. It need only be well formed: what is wrong between
+    /// its drawing and its netlist is listed by [`Editor::problems`], and
+    /// can be put right.
+    pub fn open(
+        module: Module,
+        parts: Parts,
+        width: f64,
+        height: f64,
+        seed: u64,
+    ) -> Result<Editor, String> {
+        let document = Document::open(module)?;
+        Ok(Editor::start(document, parts, width, height, seed))
+    }
+
+    fn start(document: Document, parts: Parts, width: f64, height: f64, seed: u64) -> Editor {
+        let scene = Scene::new(document.module(), &parts);
         let mut editor = Editor {
+            parts,
             document,
             scene,
             view: View::new(width, height),
@@ -159,9 +219,31 @@ impl Editor {
             turn: 0,
             message: None,
             seed,
+            revision: 0,
         };
         editor.fit();
-        Ok(editor)
+        editor
+    }
+
+    /// A number that goes up whenever the module may have changed, so
+    /// that what is worked out from it need not be worked out again
+    /// until then.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn parts(&self) -> &Parts {
+        &self.parts
+    }
+
+    /// Tells the editor that the other modules of the project have
+    /// changed. Symbols are drawn again from them.
+    pub fn set_parts(&mut self, parts: Parts) {
+        if parts != self.parts {
+            self.parts = parts;
+            self.state = State::Idle;
+            self.changed();
+        }
     }
 
     pub fn module(&self) -> &Module {
@@ -319,7 +401,7 @@ impl Editor {
     /// Applies a group of commands as one step. If it is refused, says
     /// why in the message and returns false.
     fn apply(&mut self, group: &[Command]) -> bool {
-        match self.document.apply(group, &LibrarySymbols) {
+        match self.document.apply(group, &self.parts) {
             Ok(()) => {
                 self.changed();
                 true
@@ -334,7 +416,8 @@ impl Editor {
     /// After the module has changed: draws it again, and forgets
     /// anything selected that is no longer there.
     fn changed(&mut self) {
-        self.scene = Scene::new(self.document.module(), &LibrarySymbols);
+        self.revision += 1;
+        self.scene = Scene::new(self.document.module(), &self.parts);
         let module = self.document.module();
         let known: BTreeSet<&str> = module.ids().collect();
         self.selection.retain(|id| known.contains(id.as_str()));
@@ -373,7 +456,7 @@ impl Editor {
 
     /// Puts down an instance of a block where the pointer is.
     fn place(&mut self, block: &str) {
-        if LibrarySymbols.symbol(block).is_none() {
+        if self.parts.symbol(block).is_none() {
             self.message = Some(format!("there is no block `{block}`"));
             return;
         }
@@ -397,6 +480,37 @@ impl Editor {
         self.apply(&[
             Command::AddInstance { instance },
             Command::SetPlace { of: id, place },
+        ]);
+    }
+
+    /// Puts down a new port of the module where the pointer is.
+    fn place_port(&mut self, dir: Dir) {
+        let id = self.new_id('p', &[]);
+        let module = self.document.module();
+        let stem = match dir {
+            Dir::In => "in",
+            Dir::Out => "out",
+            Dir::InOut => "io",
+        };
+        let signals = module.ports.iter().map(|port| port.name.as_str());
+        let name = Self::new_name(
+            stem,
+            signals.chain(module.nets.iter().map(|net| net.name.as_str())),
+        );
+        let index = module.ports.len();
+        let (x, y) = self.grid(self.pointer);
+        let port = Port {
+            id: id.clone(),
+            name,
+            dir,
+            width: Expr::Int(1),
+        };
+        self.apply(&[
+            Command::AddPort { index, port },
+            Command::SetPlace {
+                of: id,
+                place: Some((x, y, 0)),
+            },
         ]);
     }
 
@@ -436,8 +550,8 @@ impl Editor {
             let _ = after.apply(command);
         }
         let (old, new) = (
-            pin_points(module, &LibrarySymbols),
-            pin_points(&after, &LibrarySymbols),
+            pin_points(module, &self.parts),
+            pin_points(&after, &self.parts),
         );
         let moves: Vec<(Point, Point, &str)> = old
             .iter()
@@ -561,7 +675,7 @@ impl Editor {
                 .iter()
                 .find(|instance| instance.id == place.of)
                 .map(|instance| instance.of.as_str());
-            let symbol = of.and_then(|of| LibrarySymbols.symbol(of))?;
+            let symbol = of.and_then(|of| self.parts.symbol(of))?;
             let turned = crate::model::Place {
                 rot: (place.rot + 90) % 360,
                 ..place.clone()
@@ -726,19 +840,19 @@ impl Editor {
     fn pin_width(&self, instance: &str, pin: &str) -> Expr {
         let module = self.document.module();
         let found = module.instances.iter().find(|each| each.id == instance);
-        let block = found.and_then(|instance| library::block(&instance.of));
-        let (Some(instance), Some(block)) = (found, block) else {
+        let part = found.and_then(|instance| self.parts.part(&instance.of));
+        let (Some(instance), Some(part)) = (found, part) else {
             return Expr::Int(1);
         };
-        let Some(pin) = block.pins.iter().find(|each| each.name == pin) else {
+        let Some((_, _, width, _)) = part.pins.iter().find(|(name, ..)| name == pin) else {
             return Expr::Int(1);
         };
-        pin.width.substitute(&|name| {
-            let default = block
+        width.substitute(&|name| {
+            let default = part
                 .params
                 .iter()
-                .find(|(param, _)| *param == name)
-                .map(|(_, value)| Expr::Int(*value));
+                .find(|(param, _)| param == name)
+                .map(|(_, value)| value.clone());
             instance.params.get(name).cloned().or(default)
         })
     }
@@ -925,6 +1039,7 @@ impl Editor {
                 }
             }
             Tool::Place(block) => self.place(&block),
+            Tool::Port(dir) => self.place_port(dir),
             Tool::Wire => {
                 if matches!(self.state, State::Wiring { .. }) {
                     self.wire_to((x, y), false);
@@ -1095,6 +1210,9 @@ impl Editor {
                 Tool::Select => "select".to_owned(),
                 Tool::Wire => "wire".to_owned(),
                 Tool::Place(block) => block.clone(),
+                Tool::Port(Dir::In) => "port:in".to_owned(),
+                Tool::Port(Dir::Out) => "port:out".to_owned(),
+                Tool::Port(Dir::InOut) => "port:inout".to_owned(),
             },
             selection: self.selection.iter().cloned().collect(),
             hover,
@@ -1165,7 +1283,7 @@ impl Editor {
         }
         match &self.tool {
             Tool::Place(block) => {
-                if let Some(symbol) = LibrarySymbols.symbol(block) {
+                if let Some(symbol) = self.parts.symbol(block) {
                     let (x, y, rot) = self.place_at();
                     let place = crate::model::Place {
                         of: String::new(),
@@ -1229,8 +1347,272 @@ impl Editor {
                     style,
                 });
             }
+            Tool::Port(_) => {
+                items.push(Item::Marker {
+                    at: screen(self.grid(self.pointer)),
+                    radius: 4.0,
+                    style: Style::Preview,
+                });
+            }
             Tool::Select => {}
         }
         items
+    }
+
+    // ---- properties and problems ----
+
+    /// What can be read and set about what is selected, or about the
+    /// module when nothing is.
+    pub fn properties(&self) -> Properties {
+        let module = self.document.module();
+        let text = |key: &str, label: &str, value: &str| Field {
+            key: key.to_owned(),
+            label: label.to_owned(),
+            value: value.to_owned(),
+            ..Field::default()
+        };
+        let fixed = |label: &str, value: &str| Field {
+            label: label.to_owned(),
+            value: value.to_owned(),
+            fixed: true,
+            ..Field::default()
+        };
+        let port_fields = |port: &Port| {
+            let dir = match port.dir {
+                Dir::In => "in",
+                Dir::Out => "out",
+                Dir::InOut => "inout",
+            };
+            vec![
+                text("name", "name", &port.name),
+                Field {
+                    choices: vec!["in".into(), "out".into(), "inout".into()],
+                    ..text("dir", "direction", dir)
+                },
+                text("width", "width", &port.width.to_string()),
+            ]
+        };
+        let signal = |id: &str| -> Properties {
+            if let Some(port) = module.ports.iter().find(|port| port.id == id) {
+                return Properties {
+                    title: format!("port {}", port.name),
+                    id: port.id.clone(),
+                    fields: port_fields(port),
+                };
+            }
+            match module.nets.iter().find(|net| net.id == id) {
+                Some(net) => Properties {
+                    title: format!("net {}", net.name),
+                    id: net.id.clone(),
+                    fields: vec![
+                        text("name", "name", &net.name),
+                        text("width", "width", &net.width.to_string()),
+                        text("note", "note", &net.note),
+                    ],
+                },
+                None => Properties::default(),
+            }
+        };
+
+        let mut selected = self.selection.iter();
+        let (Some(id), None) = (selected.next(), selected.next()) else {
+            if !self.selection.is_empty() {
+                return Properties {
+                    title: format!("{} selected", self.selection.len()),
+                    ..Properties::default()
+                };
+            }
+            let mut fields = vec![text("note", "note", &module.note)];
+            for param in &module.params {
+                fields.push(Field {
+                    hint: "empty removes it".to_owned(),
+                    ..text(
+                        &format!("default:{}", param.name),
+                        &param.name,
+                        &param.default.to_string(),
+                    )
+                });
+            }
+            fields.push(Field {
+                hint: "name".to_owned(),
+                ..text("new-param", "new parameter", "")
+            });
+            return Properties {
+                title: format!("module {}", module.name),
+                id: Id::new(),
+                fields,
+            };
+        };
+        if let Some(wire) = module.geometry.wires.iter().find(|wire| wire.id == *id) {
+            return signal(&wire.net);
+        }
+        if let Some(instance) = module.instances.iter().find(|each| each.id == *id) {
+            let mut fields = vec![
+                text("name", "name", &instance.name),
+                fixed("of", &instance.of),
+            ];
+            let part = self.parts.part(&instance.of);
+            for (name, default) in part.iter().flat_map(|part| &part.params) {
+                let value = instance.params.get(name).map(Expr::to_string);
+                fields.push(Field {
+                    hint: default.to_string(),
+                    ..text(
+                        &format!("param:{name}"),
+                        name,
+                        value.as_deref().unwrap_or(""),
+                    )
+                });
+            }
+            fields.push(text("note", "note", &instance.note));
+            for (pin, ..) in part.iter().flat_map(|part| &part.pins) {
+                let on = instance.conn.get(pin).map(|id| self.signal_name(id));
+                fields.push(fixed(pin, on.as_deref().unwrap_or("not connected")));
+            }
+            return Properties {
+                title: format!("instance {}", instance.name),
+                id: instance.id.clone(),
+                fields,
+            };
+        }
+        signal(id)
+    }
+
+    /// Sets a field of [`Editor::properties`], as one step. If it is
+    /// refused, says why in the message and returns false.
+    pub fn set(&mut self, id: &str, key: &str, value: &str) -> bool {
+        self.message = None;
+        let value = value.trim();
+        let expr = |text: &str| Expr::parse(text).map_err(|error| error.to_string());
+        let identifier = |name: &str| {
+            let mut chars = name.chars();
+            chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let module = self.document.module();
+        let command = match (key, key.split_once(':')) {
+            ("name", _) => Ok(Command::Rename {
+                id: id.to_owned(),
+                name: value.to_owned(),
+            }),
+            ("width", _) => expr(value).map(|width| Command::SetWidth {
+                id: id.to_owned(),
+                width,
+            }),
+            ("dir", _) => match value {
+                "in" => Ok(Dir::In),
+                "out" => Ok(Dir::Out),
+                "inout" => Ok(Dir::InOut),
+                other => Err(format!("`{other}` is not a direction")),
+            }
+            .map(|dir| Command::SetDir {
+                port: id.to_owned(),
+                dir,
+            }),
+            ("note", _) => Ok(Command::SetNote {
+                id: (!id.is_empty()).then(|| id.to_owned()),
+                note: value.to_owned(),
+            }),
+            (_, Some(("param", name))) => match value {
+                "" => Ok(None),
+                value => expr(value).map(Some),
+            }
+            .map(|value| Command::SetParam {
+                instance: id.to_owned(),
+                name: name.to_owned(),
+                value,
+            }),
+            (_, Some(("default", name))) => {
+                let mut params = module.params.clone();
+                match value {
+                    "" => {
+                        params.retain(|param| param.name != name);
+                        Ok(())
+                    }
+                    value => expr(value).map(|default| {
+                        for param in params.iter_mut().filter(|param| param.name == name) {
+                            param.default = default.clone();
+                        }
+                    }),
+                }
+                .map(|()| Command::SetModuleParams { params })
+            }
+            ("new-param", _) if !identifier(value) => Err(format!(
+                "`{value}` cannot name a parameter: letters, digits and `_`, not starting with a digit"
+            )),
+            ("new-param", _) => {
+                let mut params = module.params.clone();
+                params.push(ParamDef {
+                    name: value.to_owned(),
+                    default: Expr::Int(1),
+                });
+                Ok(Command::SetModuleParams { params })
+            }
+            _ => Err(format!("there is nothing called `{key}` to set")),
+        };
+        match command {
+            Ok(command) => self.apply(&[command]),
+            Err(reason) => {
+                self.message = Some(reason);
+                false
+            }
+        }
+    }
+
+    /// What is unfinished or wrong in the module, as far as the module
+    /// alone shows: where the drawing disagrees with the netlist, wire
+    /// ends on nothing, and connections not yet drawn.
+    pub fn problems(&self) -> Vec<Problem> {
+        let module = self.document.module();
+        let mut problems: Vec<Problem> = disagreements(module, &self.parts)
+            .into_iter()
+            .map(|text| Problem { text, at: None })
+            .collect();
+        for instance in &module.instances {
+            if self.parts.part(&instance.of).is_none() {
+                problems.push(Problem {
+                    text: format!(
+                        "instance `{}` is of `{}`, which is not a block or a module of the project",
+                        instance.name, instance.of
+                    ),
+                    at: None,
+                });
+            }
+        }
+        for end in dangling_ends(module, &self.parts) {
+            let net = module
+                .geometry
+                .wires
+                .iter()
+                .find(|wire| wire.id == end.wire);
+            let net = net.map_or(String::new(), |wire| self.signal_name(&wire.net));
+            problems.push(Problem {
+                text: format!(
+                    "a wire of `{net}` ends on nothing at ({}, {})",
+                    end.at.0, end.at.1
+                ),
+                at: Some(end.at),
+            });
+        }
+        for net in unrouted(module, &self.parts) {
+            let pieces: Vec<String> = net.islands.iter().map(|pins| pins.join(", ")).collect();
+            problems.push(Problem {
+                text: format!(
+                    "`{}` is not drawn between {}",
+                    self.signal_name(&net.signal),
+                    pieces.join(" and ")
+                ),
+                at: net.anchors.first().copied(),
+            });
+        }
+        problems
+    }
+
+    /// Moves the view so that a point of the sheet is in the middle.
+    pub fn show(&mut self, at: (i32, i32)) {
+        let (x, y) = self.view.to_screen((f64::from(at.0), f64::from(at.1)));
+        let (width, height) = self.view.size;
+        self.view.pan(width / 2.0 - x, height / 2.0 - y);
     }
 }

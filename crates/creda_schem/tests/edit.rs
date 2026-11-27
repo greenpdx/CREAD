@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use creda_schem::file::{read_module, write_module};
 use creda_schem::geometry::{Dangling, dangling_ends, disagreements, unrouted};
-use creda_schem::model::{Dir, Instance, Module, Net, Port, Wire, fresh_id};
+use creda_schem::model::{Dir, Instance, Module, Net, ParamDef, Port, Wire, fresh_id};
 use creda_schem::symbol::{LibrarySymbols, pin_points};
 use creda_schem::{Command, Document, Expr};
 
@@ -755,6 +755,14 @@ fn random_step(rng: &mut Rng, module: &Module, seed: &mut u64) -> (&'static str,
                     Command::SetNote {
                         id: rng.chance(70).then(|| instance.id.clone()),
                         note: text(rng),
+                    },
+                    Command::SetModuleParams {
+                        params: (0..rng.below(3))
+                            .map(|number| ParamDef {
+                                name: format!("P{number}"),
+                                default: widths[rng.below(3)].clone(),
+                            })
+                            .collect(),
                     },
                 ],
             ),

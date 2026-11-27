@@ -51,6 +51,12 @@ cd web && npm run dev    serve it for development, after one `cargo xtask web`
 The development server prints its address. From outside the container, start
 it with `npm run dev -- --host` and use the container's address.
 
+The page opens on a sample counter. A project is kept in a folder, as
+`creda.toml` and `modules/*.ron`, which Open and Save read and write in
+browsers that can open folders (Chromium ones, and only on `localhost` or
+over HTTPS), or in a zip file, which works in any browser. `creda check
+<folder>` checks a saved project from the command line.
+
 The `creda` binary, on a netlist and reference that `cargo xtask ref` built:
 
 ```

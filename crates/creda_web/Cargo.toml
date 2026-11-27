@@ -17,6 +17,8 @@ creda_schem.workspace = true
 creda_sim.workspace = true
 creda_wave.workspace = true
 js-sys = "0.3"
+miniz_oxide = "0.9"
+serde_json.workspace = true
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["CanvasRenderingContext2d"] }
 

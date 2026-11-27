@@ -7,6 +7,9 @@
 //!
 //! How a symbol is drawn is not decided here, only where things are.
 
+use std::collections::BTreeMap;
+
+use crate::expr::Expr;
 use crate::library;
 use crate::model::{Dir, Instance, Module, Place, Project};
 
@@ -107,6 +110,106 @@ impl Symbols for Project {
                     .map(|port| (port.name.as_str(), port.dir, false)),
             ))
         })
+    }
+}
+
+/// What an instance can be an instance of, as far as the editor needs
+/// to know it: a block of the library or a module of the project.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Part {
+    /// Parameters and their defaults, in declared order.
+    pub params: Vec<(String, Expr)>,
+    /// Pins in declared order: name, direction, width in terms of the
+    /// parameters, and whether it may be left unconnected.
+    pub pins: Vec<(String, Dir, Expr, bool)>,
+}
+
+impl Part {
+    fn of_block(block: &library::Block) -> Part {
+        Part {
+            params: block
+                .params
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), Expr::Int(*value)))
+                .collect(),
+            pins: block
+                .pins
+                .iter()
+                .map(|pin| {
+                    (
+                        pin.name.to_owned(),
+                        pin.dir,
+                        pin.width.clone(),
+                        pin.optional,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub fn of_module(module: &Module) -> Part {
+        Part {
+            params: module
+                .params
+                .iter()
+                .map(|param| (param.name.clone(), param.default.clone()))
+                .collect(),
+            pins: module
+                .ports
+                .iter()
+                .map(|port| (port.name.clone(), port.dir, port.width.clone(), false))
+                .collect(),
+        }
+    }
+
+    pub fn symbol(&self) -> Symbol {
+        Symbol::from_pins(
+            self.pins
+                .iter()
+                .map(|(name, dir, _, optional)| (name.as_str(), *dir, *optional)),
+        )
+    }
+}
+
+/// The parts a module may be drawn from: the starter library, and the
+/// other modules of its project as they were when this was made. A
+/// module of the project with the name of a block is hidden by it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Parts {
+    modules: BTreeMap<String, Part>,
+}
+
+impl Parts {
+    /// The starter library alone.
+    pub fn library() -> Parts {
+        Parts::default()
+    }
+
+    /// The library and these modules.
+    pub fn with_modules<'a>(modules: impl Iterator<Item = &'a Module>) -> Parts {
+        Parts {
+            modules: modules
+                .map(|module| (module.name.clone(), Part::of_module(module)))
+                .collect(),
+        }
+    }
+
+    pub fn part(&self, of: &str) -> Option<Part> {
+        match library::block(of) {
+            Some(block) => Some(Part::of_block(&block)),
+            None => self.modules.get(of).cloned(),
+        }
+    }
+
+    /// The names of the modules, in order.
+    pub fn modules(&self) -> impl Iterator<Item = &str> {
+        self.modules.keys().map(String::as_str)
+    }
+}
+
+impl Symbols for Parts {
+    fn symbol(&self, of: &str) -> Option<Symbol> {
+        self.part(of).map(|part| part.symbol())
     }
 }
 
