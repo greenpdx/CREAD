@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import { Project, version } from "../pkg/creda_web.js";
+import { Simulator } from "./sim";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
 
 interface Status {
@@ -319,6 +320,39 @@ function lookAt(problem: Problem) {
   }
 }
 
+// ---- the simulator ----
+
+// P0 of phase 3: the project as it is now, run in a worker for a
+// thousand cycles of `clk` after a reset, and `q` shown. The controls
+// of P3 and P4 take this button's place.
+let simulator: Simulator | null = null;
+const simResult = ref("");
+const simEcho = ref(0);
+
+async function trial() {
+  if (!project) {
+    return;
+  }
+  simulator ??= new Simulator();
+  const paths = project.all_files();
+  const texts = paths.map((path) => project?.file(path) ?? "");
+  simResult.value = "running";
+  try {
+    const { outcome, ms } = await simulator.trial(paths, texts, "clk", "rst=1 en=0 *2 rst=0 en=1 *1000", "q");
+    const known = /^[01]+$/.test(outcome.value);
+    simResult.value = `q = ${known ? parseInt(outcome.value, 2) : outcome.value} at time ${outcome.time}, ${outcome.cycles} cycles in ${ms.toFixed(1)} ms`;
+    // How long 4 kilobytes take there and back: the middle of 51 trips.
+    const trips: number[] = [];
+    for (let trip = 0; trip < 51; trip += 1) {
+      trips.push(await simulator.echo(4096));
+    }
+    simEcho.value = trips.sort((a, b) => a - b)[25];
+  } catch (error) {
+    simResult.value = "";
+    throw error;
+  }
+}
+
 // ---- files ----
 
 /// True if what is unsaved may be thrown away.
@@ -449,6 +483,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame);
   project?.free();
   project = null;
+  simulator?.stop();
 });
 </script>
 
@@ -560,6 +595,8 @@ onBeforeUnmount(() => {
   <footer>
     <span id="hint" :class="{ refused: status?.message || notice?.bad }">{{ hint }}</span>
     <span class="spacer" />
+    <button id="sim-run" type="button" title="Simulate a thousand clock cycles in a worker: clk as the clock, after two cycles of rst" @click="attempt(trial)">Run 1,000</button>
+    <span id="sim-result" :data-echo="simEcho">{{ simResult }}</span>
     <span id="status">{{ status?.module }} · {{ status?.instances }} instances · {{ status?.wires }} wires · {{ Math.round((zoom / 16) * 100) }}% · {{ items }} items</span>
   </footer>
 </template>
@@ -850,6 +887,16 @@ footer {
 #hint {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+#sim-run {
+  margin-right: 0.5rem;
+  padding: 0 0.5rem;
+  font-size: 0.8rem;
+}
+#sim-result {
+  margin-right: 1rem;
+  color: #e6edf3;
+  font-variant-numeric: tabular-nums;
 }
 #hint.refused {
   color: #f85149;

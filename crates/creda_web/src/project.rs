@@ -43,6 +43,30 @@ fn is_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Reads a project from its files, each a path and its text. Gives the
+/// project, the text of `creda.toml`, and the module files by name.
+#[allow(clippy::type_complexity)]
+pub fn read_files(
+    files: &[(String, String)],
+) -> Result<(creda_schem::Project, String, Vec<(String, String)>), String> {
+    let depth = |path: &str| path.matches('/').count();
+    let project_file = files
+        .iter()
+        .filter(|(path, _)| path == "creda.toml" || path.ends_with("/creda.toml"))
+        .min_by_key(|(path, _)| depth(path))
+        .ok_or("there is no `creda.toml`, so this is not a project")?;
+    let root = project_file.0.strip_suffix("creda.toml").expect("found so");
+    let modules: Vec<(String, String)> = files
+        .iter()
+        .filter_map(|(path, text)| {
+            let name = path.strip_prefix(root)?.strip_prefix("modules/")?;
+            (name.ends_with(".ron") && !name.contains('/')).then(|| (name.to_owned(), text.clone()))
+        })
+        .collect();
+    let project = read_project(&project_file.1, &modules)?;
+    Ok((project, project_file.1.clone(), modules))
+}
+
 #[wasm_bindgen]
 pub struct Project {
     name: String,
@@ -72,24 +96,9 @@ impl Project {
         height: f64,
         seed: u64,
     ) -> Result<Project, String> {
-        let depth = |path: &str| path.matches('/').count();
-        let project_file = files
-            .iter()
-            .filter(|(path, _)| path == "creda.toml" || path.ends_with("/creda.toml"))
-            .min_by_key(|(path, _)| depth(path))
-            .ok_or("there is no `creda.toml`, so this is not a project")?;
-        let root = project_file.0.strip_suffix("creda.toml").expect("found so");
-        let modules: Vec<(String, String)> = files
-            .iter()
-            .filter_map(|(path, text)| {
-                let name = path.strip_prefix(root)?.strip_prefix("modules/")?;
-                (name.ends_with(".ron") && !name.contains('/'))
-                    .then(|| (name.to_owned(), text.clone()))
-            })
-            .collect();
-        let project = read_project(&project_file.1, &modules)?;
+        let (project, project_file, modules) = read_files(files)?;
 
-        let mut saved = BTreeMap::from([("creda.toml".to_owned(), project_file.1.clone())]);
+        let mut saved = BTreeMap::from([("creda.toml".to_owned(), project_file)]);
         let mut notes = Vec::new();
         for (name, text) in modules {
             if has_comments(&text) {

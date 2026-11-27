@@ -11,6 +11,8 @@ const isolation = {
 
 export default defineConfig({
   plugins: [vue()],
+  // The simulator's worker is a module, as the page is.
+  worker: { format: "es" },
   server: { headers: isolation },
   preview: { headers: isolation },
 });

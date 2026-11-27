@@ -1,6 +1,6 @@
 # CReda Phase 3: Live Simulation and Waveforms
 
-Nov 27, 2026 · detailed plan for phase 3 of `system-plan.md` · **draft, nothing here is confirmed yet**
+Nov 27, 2026 · detailed plan for phase 3 of `system-plan.md`
 
 ## Outcome
 
@@ -36,17 +36,23 @@ Already there, from phases 1 and 2:
 
 Not there: anything that keeps history, anything that maps a net of the drawing to a signal of the simulator, a worker, and any way to hold stimulus.
 
-## To confirm before P0 is called done
+## Confirmed at P0
 
-The phase 2 plan began with checks run in `rustvue`. These are the ones phase 3 depends on; none has been run yet.
+Run in `rustvue` on Nov 27, 2026.
 
-| Question | Why it matters |
+| Question | Answer |
 | --- | --- |
-| Does Vite 8 bundle a module worker that loads the same `creda_web` package as the page? | one package instantiated twice is the simplest arrangement; two packages is the fallback |
-| How long does a message with a few kilobytes of values take from worker to page in headless Chromium? | live values go that way every frame |
-| How many bytes does a million cycles of the counter's history take as plain change lists? | decides whether a memory cap is enough for phase 3 or blocks are needed now |
-| Does lowering keep every net of the drawing as a named, public signal after elaboration, or are some merged or dropped? | the map from drawing to simulator rests on it |
-| Do timers in a worker keep running when the tab is in the background? | a run should not stall silently |
+| Does Vite 8 bundle a module worker that loads the same `creda_web` package as the page? | Yes, with `worker: { format: "es" }`. The worker is 11 kB of its own; the one WebAssembly file is fetched once and instantiated twice. |
+| How long does a message of a few kilobytes take from worker to page? | 4 kB handed to the worker and back, not copied: 0.03 ms in the middle of 51 trips, in headless Chromium 156. A frame is 16.7 ms, so messages every frame cost nothing that matters. |
+| How much history is a million cycles of the counter? | 4,007,823 changes: the clock 2,000,004, `q` and `next` 1,000,001 each, `wrap` 7,813, and four between `rst` and `en`. At 16 bytes a change that is 64 MB. **A cap alone is too little.** Two things for P2, both cheap: a clock's history is not stored, since its period says all of it, which halves this; and a time is stored as its distance from the one before, in 4 bytes. That gives about 24 MB for a million cycles of the counter. |
+| Does every net of the drawing stay a named signal after lowering and elaboration? | Yes: for the counter and for a generated grid of 108 gates, every port and net is exactly one public signal with the drawing's own name and width. A test holds it so. |
+| Do timers in a worker keep running when the tab is in the background? | **Not tested**: a headless browser has no background. The design does not depend on it: the run loop of P4 will give way between slices by posting itself a message, not by a timer, and a run stops when the page is hidden. To be looked at by hand at P4. |
+
+Seen on the way, and not asked:
+
+- A thousand and two cycles of the drawn counter take 11 ms in the worker, lowering and elaboration included.
+- An output that nothing drives is not refused by lowering. Its bits read Z, which is right for four-state logic, but the problems list says nothing about it. It should, by P3, when values are shown.
+- A design that is not a circuit is refused with the sentence the problems list already shows.
 
 ## Decisions this plan makes
 
@@ -62,7 +68,7 @@ Each is a proposal until confirmed.
 | Stimulus | the inputs of the top module. Each is a value the person sets, or a clock with a period. Kept in a file of the project, `bench.ron` | the I/O blocks of the system plan are phase 5; inputs are already there and already drawn |
 | Time | whole units, zero delay. A clock's period is in units, 10 unless set. A change made by hand happens now, and time then moves on one unit so that the next is a separate instant | every change must be somewhere in the waveform |
 | What is recorded | every port and net of the top module, always; probes only choose what is displayed | the system plan's rule: a probe added later still shows everything |
-| How history is kept | per signal, a list of times and values, in the worker. A cap on memory; past it, the oldest history is dropped and the page says so | compression and checkpoints are phase 8, and the measurement above says whether the cap is enough |
+| How history is kept | per signal, a list of times and values, in the worker; a time as its distance from the one before, and a clock not at all, since its period gives every edge. A cap on memory; past it, the oldest history is dropped and the page says so | compression and checkpoints are phase 8. Measured at P0: without these two savings a million cycles of the counter would be 64 MB |
 | What the page asks history for | a window of time and a number of pixel columns; it gets, per signal and column, the value and whether it changed within the column | the page never holds the history, only what it draws |
 | Probes | records in the module's file, in display order, each naming a port or net and how its value is written; drawn as a small mark on the net | saved with the design and travelling with it, as the system plan asks. Placing a probe as an object with its own position is left until it is wanted |
 | File format | version 2, since version 1 readers refuse fields they do not know. Version 1 files open unchanged | the version in `creda.toml` was put there for this |
@@ -158,6 +164,11 @@ web/               a worker, run controls, the waveform canvas
 ## Milestones
 
 Each ends in a check that either passes or does not.
+
+| Milestone | Status |
+| --- | --- |
+| P0 | done Nov 27, 2026 |
+| P1 to P7 | not started |
 
 **P0. A worker.** The simulator loaded in a Web Worker by the page, a message there and back. The questions under "To confirm" answered and written into this document.
 *Done when* `cargo xtask ci` runs a browser test in which the worker simulates the counter of `tests/projects` for a thousand cycles and the page shows the value of `q` it reports.

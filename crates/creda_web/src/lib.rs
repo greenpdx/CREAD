@@ -6,6 +6,7 @@
 
 pub mod canvas;
 pub mod project;
+pub mod trial;
 pub mod zip;
 
 use creda_core::elab::elaborate;

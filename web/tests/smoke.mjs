@@ -230,12 +230,48 @@ try {
   await settled();
   expect("after undoing both", [(await status()).instances, (await status()).wires, (await status()).canUndo], [4, 9, false]);
 
-  // ---- The shell ----
-
   const hintIs = async (what, wanted) => {
     await page.waitForFunction((text) => document.querySelector("#hint").textContent === text, wanted, { timeout: 5000 }).catch(() => {});
     expect(what, await page.textContent("#hint"), wanted);
   };
+
+  // ---- The simulator, in a worker ----
+
+  // The counter as drawn, run for a thousand cycles after its reset.
+  await page.click("#sim-run");
+  await page.waitForFunction(() => document.querySelector("#sim-result").textContent.startsWith("q = "), null, { timeout: 15000 });
+  const ran = await page.textContent("#sim-result");
+  expect("the worker's count", ran.replace(/ in [\d.]+ ms$/, ""), "q = 232 at time 10020, 1002 cycles");
+  await page.waitForFunction(() => Number(document.querySelector("#sim-result").dataset.echo) > 0, null, { timeout: 15000 });
+  const echo = Number(await page.getAttribute("#sim-result", "data-echo"));
+  expect("four kilobytes to the worker and back in under a frame", echo < 16, true);
+  console.log(`worker: ${ran}; 4 KB there and back in ${echo.toFixed(2)} ms`);
+  // What cannot be simulated says why, where refusals are shown.
+  // Without its register nothing drives `q`, and the simulator says
+  // so in the way of four-state logic: every bit is Z.
+  await page.click('#tools [data-tool="select"]');
+  await press(24, 9.5);
+  await page.keyboard.press("Delete");
+  await settled();
+  expect("the register is gone", (await status()).instances, 3);
+  await page.click("#sim-run");
+  await page.waitForFunction(() => document.querySelector("#sim-result").textContent.startsWith("q = z"), null, { timeout: 15000 }).catch(() => {});
+  expect("nothing drives q", (await page.textContent("#sim-result")).replace(/ in [\d.]+ ms$/, ""), "q = zzzzzzzz at time 10020, 1002 cycles");
+  await page.keyboard.press("Control+z");
+  await settled();
+  // What is not a circuit is not run, and the page says why: an
+  // inverter with nothing on its input.
+  await page.click('#palette [data-tool="not"]');
+  await press(30, 22);
+  await page.click("#sim-run");
+  await hintIs("a design that is not a circuit", "module `counter`: instance `not1`: input pin `A` is not connected");
+  expect("and no result is shown", await page.textContent("#sim-result"), "");
+  await page.keyboard.press("Control+z");
+  await settled();
+  expect("the counter is as it was", [(await status()).instances, (await status()).canUndo], [4, false]);
+
+  // ---- The shell ----
+
   const onDisk = (path) =>
     page.evaluate(async (path) => {
       const parts = path.split("/");
