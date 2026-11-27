@@ -34,6 +34,28 @@ pub struct ParamDef {
     pub default: Expr,
 }
 
+/// Which side of the symbol a port's pin is on, where the module is
+/// placed as a part: by its direction, inputs on the left and the rest
+/// on the right, unless it is put on one side.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Deserialize)]
+pub enum Side {
+    #[default]
+    Auto,
+    Left,
+    Right,
+}
+
+impl Side {
+    /// True if a pin of this direction is on the left of the symbol.
+    pub fn is_left(self, dir: Dir) -> bool {
+        match self {
+            Side::Auto => dir == Dir::In,
+            Side::Left => true,
+            Side::Right => false,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Port {
@@ -41,6 +63,9 @@ pub struct Port {
     pub name: String,
     pub dir: Dir,
     pub width: Expr,
+    /// A file with a port put on a side is in format 3.
+    #[serde(default)]
+    pub side: Side,
 }
 
 /// An instance of a library block or of another module of the project.
@@ -294,6 +319,12 @@ impl Module {
             for name in names {
                 if name.is_empty() {
                     problems.push(format!("a {what} has no name"));
+                } else if name.contains('.') {
+                    // A dot is what joins the names of a path through
+                    // the instances, as `alu.adder.carry`.
+                    problems.push(format!(
+                        "the {what} name `{name}` has a dot in it, which a name may not"
+                    ));
                 } else if !seen.insert(name) {
                     problems.push(format!("the {what} name `{name}` is used more than once"));
                 }
@@ -405,6 +436,7 @@ mod tests {
             name: name.into(),
             dir: Dir::In,
             width: 1.into(),
+            side: Default::default(),
         };
         let net = |id: &str, name: &str| Net {
             id: id.into(),

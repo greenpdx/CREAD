@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use creda_schem::Expr;
 use creda_schem::file::{has_comments, read_module, write_module};
 use creda_schem::model::{
-    Dir, Geometry, Instance, Module, Net, ParamDef, Place, Port, Probe, Radix, Wire,
+    Dir, Geometry, Instance, Module, Net, ParamDef, Place, Port, Probe, Radix, Side, Wire,
 };
 use proptest::prelude::*;
 
@@ -50,11 +50,12 @@ fn module() -> impl Strategy<Value = Module> {
         0..4,
     );
     let ports = prop::collection::vec(
-        (text(), text(), dir(), expr()).prop_map(|(id, name, dir, width)| Port {
+        (text(), text(), dir(), expr(), 0..3usize).prop_map(|(id, name, dir, width, side)| Port {
             id,
             name,
             dir,
             width,
+            side: [Side::Auto, Side::Left, Side::Right][side],
         }),
         0..5,
     );

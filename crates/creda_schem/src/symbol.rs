@@ -36,13 +36,14 @@ pub struct Symbol {
 }
 
 impl Symbol {
-    /// A symbol for pins given in declared order: inputs on the left,
-    /// everything else on the right.
-    fn from_pins<'a>(pins: impl Iterator<Item = (&'a str, Dir, bool)>) -> Symbol {
+    /// A symbol for pins given in declared order, each on the left or
+    /// the right: for each its name, direction, whether it may be left
+    /// unconnected, and whether it is on the left.
+    fn from_pins<'a>(pins: impl Iterator<Item = (&'a str, Dir, bool, bool)>) -> Symbol {
         let (mut left, mut right) = (0, 0);
         let pins: Vec<Pin> = pins
-            .map(|(name, dir, optional)| {
-                let (side, dx) = if dir == Dir::In {
+            .map(|(name, dir, optional, on_left)| {
+                let (side, dx) = if on_left {
                     (&mut left, 0)
                 } else {
                     (&mut right, WIDTH)
@@ -89,12 +90,9 @@ pub struct LibrarySymbols;
 impl Symbols for LibrarySymbols {
     fn symbol(&self, of: &str) -> Option<Symbol> {
         let block = library::block(of)?;
-        Some(Symbol::from_pins(
-            block
-                .pins
-                .iter()
-                .map(|pin| (pin.name, pin.dir, pin.optional)),
-        ))
+        Some(Symbol::from_pins(block.pins.iter().map(|pin| {
+            (pin.name, pin.dir, pin.optional, pin.dir == Dir::In)
+        })))
     }
 }
 
@@ -103,12 +101,14 @@ impl Symbols for Project {
     fn symbol(&self, of: &str) -> Option<Symbol> {
         LibrarySymbols.symbol(of).or_else(|| {
             let module = self.modules.get(of)?;
-            Some(Symbol::from_pins(
-                module
-                    .ports
-                    .iter()
-                    .map(|port| (port.name.as_str(), port.dir, false)),
-            ))
+            Some(Symbol::from_pins(module.ports.iter().map(|port| {
+                (
+                    port.name.as_str(),
+                    port.dir,
+                    false,
+                    port.side.is_left(port.dir),
+                )
+            })))
         })
     }
 }
@@ -122,6 +122,8 @@ pub struct Part {
     /// Pins in declared order: name, direction, width in terms of the
     /// parameters, and whether it may be left unconnected.
     pub pins: Vec<(String, Dir, Expr, bool)>,
+    /// For each pin, whether it is on the left of the symbol.
+    pub left: Vec<bool>,
 }
 
 impl Part {
@@ -144,6 +146,7 @@ impl Part {
                     )
                 })
                 .collect(),
+            left: block.pins.iter().map(|pin| pin.dir == Dir::In).collect(),
         }
     }
 
@@ -159,6 +162,11 @@ impl Part {
                 .iter()
                 .map(|port| (port.name.clone(), port.dir, port.width.clone(), false))
                 .collect(),
+            left: module
+                .ports
+                .iter()
+                .map(|port| port.side.is_left(port.dir))
+                .collect(),
         }
     }
 
@@ -166,7 +174,8 @@ impl Part {
         Symbol::from_pins(
             self.pins
                 .iter()
-                .map(|(name, dir, _, optional)| (name.as_str(), *dir, *optional)),
+                .zip(&self.left)
+                .map(|((name, dir, _, optional), left)| (name.as_str(), *dir, *optional, *left)),
         )
     }
 }
@@ -177,6 +186,8 @@ impl Part {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Parts {
     modules: BTreeMap<String, Part>,
+    /// The modules that may not be placed, each with why.
+    refused: BTreeMap<String, String>,
 }
 
 impl Parts {
@@ -191,7 +202,21 @@ impl Parts {
             modules: modules
                 .map(|module| (module.name.clone(), Part::of_module(module)))
                 .collect(),
+            refused: BTreeMap::new(),
         }
+    }
+
+    /// The same, with these modules not to be placed, each for the
+    /// reason given: placing one would put a module inside itself. An
+    /// instance of one that is already there is still drawn.
+    pub fn refusing(mut self, refused: BTreeMap<String, String>) -> Parts {
+        self.refused = refused;
+        self
+    }
+
+    /// Why a module may not be placed, if it may not.
+    pub fn refused(&self, of: &str) -> Option<&str> {
+        self.refused.get(of).map(String::as_str)
     }
 
     pub fn part(&self, of: &str) -> Option<Part> {
@@ -201,9 +226,13 @@ impl Parts {
         }
     }
 
-    /// The names of the modules, in order.
+    /// The names of the modules that may be placed, in order.
     pub fn modules(&self) -> impl Iterator<Item = &str> {
-        self.modules.keys().map(String::as_str)
+        let allowed = self
+            .modules
+            .keys()
+            .filter(|name| !self.refused.contains_key(*name));
+        allowed.map(String::as_str)
     }
 }
 

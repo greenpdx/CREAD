@@ -13,7 +13,9 @@
 
 use crate::expr::Expr;
 use crate::geometry::disagreements;
-use crate::model::{Dir, Id, Instance, Module, Net, ParamDef, Place, Port, Probe, Radix, Wire};
+use crate::model::{
+    Dir, Id, Instance, Module, Net, ParamDef, Place, Port, Probe, Radix, Side, Wire,
+};
 use crate::symbol::Symbols;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -112,6 +114,28 @@ pub enum Command {
     /// Sets the module's own parameters, all of them, in order.
     SetModuleParams {
         params: Vec<ParamDef>,
+    },
+    /// Moves a port to `index` in the order of the ports, which is the
+    /// order of the pins down each side of the module's symbol.
+    MovePort {
+        id: Id,
+        index: usize,
+    },
+    /// Puts a port's pin on a side of the module's symbol.
+    SetSide {
+        port: Id,
+        side: Side,
+    },
+    /// Gives the module another name. Whoever does this sees to what
+    /// uses the module by its name: the instances of it, and its file.
+    SetModuleName {
+        name: String,
+    },
+    /// Makes an instance an instance of something else, by name. Its
+    /// parameters and connections stay.
+    SetOf {
+        instance: Id,
+        of: String,
     },
     /// Adds a probe at `index` in the order of the waveform's rows.
     AddProbe {
@@ -560,6 +584,39 @@ impl Module {
                 let before = std::mem::replace(&mut self.params, params.clone());
                 Ok(Command::SetModuleParams { params: before })
             }
+            Command::MovePort { id, index } => {
+                let from = self.ports.iter().position(|port| port.id == *id);
+                let from = from.ok_or(format!("there is no port `{id}`"))?;
+                if *index >= self.ports.len() {
+                    return Err(format!("there is no place {index} among the ports"));
+                }
+                let port = self.ports.remove(from);
+                self.ports.insert(*index, port);
+                Ok(Command::MovePort {
+                    id: id.clone(),
+                    index: from,
+                })
+            }
+            Command::SetSide { port, side } => {
+                let found = port_mut(self, port).ok_or(format!("there is no port `{port}`"))?;
+                let before = std::mem::replace(&mut found.side, *side);
+                Ok(Command::SetSide {
+                    port: port.clone(),
+                    side: before,
+                })
+            }
+            Command::SetModuleName { name } => {
+                let before = std::mem::replace(&mut self.name, name.clone());
+                Ok(Command::SetModuleName { name: before })
+            }
+            Command::SetOf { instance, of } => {
+                let found = instance_mut(self, instance)?;
+                let before = std::mem::replace(&mut found.of, of.clone());
+                Ok(Command::SetOf {
+                    instance: instance.clone(),
+                    of: before,
+                })
+            }
         }
     }
 }
@@ -609,6 +666,11 @@ impl Document {
 
     pub fn module(&self) -> &Module {
         &self.module
+    }
+
+    /// How many steps have been made and not taken back.
+    pub fn steps(&self) -> usize {
+        self.done.len()
     }
 
     pub fn can_undo(&self) -> bool {

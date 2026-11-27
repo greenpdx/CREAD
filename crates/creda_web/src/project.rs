@@ -15,9 +15,8 @@ use creda_schem::editor::{Button, Editor, RADIXES, Tool, radix_name};
 use creda_schem::file::{
     ProjectFile, format_of, has_comments, read_project, write_module, write_project_file,
 };
-use creda_schem::model::{Dir, Module};
-use creda_schem::symbol::Parts;
-use creda_schem::{library, lower};
+use creda_schem::model::Dir;
+use creda_schem::{Workspace, library, lower};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
@@ -35,15 +34,8 @@ const SAMPLE: [(&str, &str); 2] = [
     ),
 ];
 
-/// True if `name` can name a module, and so a file: a letter or `_`,
-/// then letters, digits and `_`.
-fn is_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
+/// The key of the field of a module's properties that is its name.
+const MODULE_NAME: &str = "module-name";
 
 /// Reads a project from its files, each a path and its text. Gives the
 /// project, the text of `creda.toml`, and the module files by name.
@@ -71,20 +63,12 @@ pub fn read_files(
 
 #[wasm_bindgen]
 pub struct Project {
-    name: String,
-    top: String,
-    /// Every module, each with its own view and its own undo.
-    editors: BTreeMap<String, Editor>,
-    /// The module on screen.
-    current: String,
+    /// The modules, each in its editor, and what has been done to them.
+    work: Workspace,
     /// The files as they were last read or written, by path.
     saved: BTreeMap<String, String>,
     /// What the person should know about the files that were opened.
     notes: Vec<String>,
-    size: (f64, f64),
-    seed: u64,
-    /// Goes up when modules come and go, as an editor's does for edits.
-    revision: u64,
 }
 
 impl Project {
@@ -110,50 +94,20 @@ impl Project {
             }
             saved.insert(format!("modules/{name}"), text);
         }
-        let mut opened = Project {
-            name: project.name,
-            current: project.top.clone(),
-            top: project.top,
-            editors: BTreeMap::new(),
+        Ok(Project {
+            work: Workspace::open(&project, width, height, seed)?,
             saved,
             notes,
-            size: (width, height),
-            seed,
-            revision: 0,
-        };
-        for (name, module) in &project.modules {
-            let others = project.modules.values().filter(|other| other.name != *name);
-            let editor = Editor::open(
-                module.clone(),
-                Parts::with_modules(others),
-                width,
-                height,
-                opened.next_seed(),
-            )
-            .map_err(|error| format!("modules/{name}.ron: {error}"))?;
-            opened.editors.insert(name.clone(), editor);
-        }
-        Ok(opened)
+        })
     }
 
     /// A new project of one empty module.
     pub fn blank(name: &str, width: f64, height: f64, seed: u64) -> Result<Project, String> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err("a project needs a name".into());
-        }
         let mut project = Project {
-            name: name.to_owned(),
-            top: "main".to_owned(),
-            editors: BTreeMap::new(),
-            current: "main".to_owned(),
+            work: Workspace::blank(name, width, height, seed)?,
             saved: BTreeMap::new(),
             notes: Vec::new(),
-            size: (width, height),
-            seed,
-            revision: 0,
         };
-        project.add("main")?;
         // Nothing has been drawn, so there is nothing yet to lose. The
         // first save to a folder writes every file whatever this says.
         project.saved = project.files();
@@ -169,11 +123,6 @@ impl Project {
         Project::load(&files, width, height, seed)
     }
 
-    fn next_seed(&mut self) -> u64 {
-        self.seed = self.seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        self.seed
-    }
-
     /// Gives the top module values to draw from JSON: the bits of each
     /// port and net by its ID.
     pub fn values_from(&mut self, values: &str) -> Result<(), String> {
@@ -185,123 +134,70 @@ impl Project {
 
     /// Applies one command to the top module, as one step.
     fn edit_top(&mut self, command: Command) -> bool {
-        match self.editors.get_mut(&self.top) {
-            Some(editor) => editor.run(&[command]),
-            None => false,
-        }
+        let top = self.work.top().to_owned();
+        let done = self.work.edit_in(&top, |editor| editor.run(&[command]));
+        done.unwrap_or(false)
     }
 
     /// Gives the top module's editor values to draw, or takes them away.
     pub fn show_values(&mut self, values: Option<Values>) {
-        if let Some(editor) = self.editors.get_mut(&self.top) {
-            editor.set_values(values);
-        }
+        let top = self.work.top().to_owned();
+        self.work.edit_in(&top, |editor| editor.set_values(values));
     }
 
     pub fn editor(&self) -> &Editor {
-        &self.editors[&self.current]
+        self.work.editor()
     }
 
-    fn editor_mut(&mut self) -> &mut Editor {
-        self.editors
-            .get_mut(&self.current)
-            .expect("the current module is one of the modules")
+    /// The editor of the top module.
+    fn top_editor(&self) -> &Editor {
+        self.work
+            .editor_of(self.work.top())
+            .expect("the top is one of the modules")
     }
 
-    /// The parts a module may be drawn from: every other module, as it
-    /// is now.
-    fn parts_for(&self, name: &str) -> Parts {
-        let others = self.editors.iter().filter(|(other, _)| *other != name);
-        Parts::with_modules(others.map(|(_, editor)| editor.module()))
+    /// The modules and what has been done to them.
+    pub fn work(&self) -> &Workspace {
+        &self.work
     }
 
     /// Puts a module on screen, drawn from the others as they are now.
     pub fn show(&mut self, name: &str) -> Result<(), String> {
-        if !self.editors.contains_key(name) {
-            return Err(format!("there is no module `{name}`"));
-        }
-        let parts = self.parts_for(name);
-        let size = self.size;
-        self.current = name.to_owned();
-        let editor = self.editor_mut();
-        editor.set_parts(parts);
-        editor.resize(size.0, size.1);
-        Ok(())
+        self.work.show(name)
     }
 
     /// Adds an empty module and puts it on screen.
     pub fn add(&mut self, name: &str) -> Result<(), String> {
-        let name = name.trim();
-        if !is_name(name) {
-            return Err(format!(
-                "`{name}` cannot name a module: letters, digits and `_`, not starting with a digit"
-            ));
-        }
-        if library::block(name).is_some() {
-            return Err(format!("`{name}` is a block of the library"));
-        }
-        if self.editors.contains_key(name) {
-            return Err(format!("there is already a module `{name}`"));
-        }
-        let module = Module {
-            name: name.to_owned(),
-            ..Module::default()
-        };
-        let seed = self.next_seed();
-        let editor = Editor::open(module, self.parts_for(name), self.size.0, self.size.1, seed)?;
-        self.editors.insert(name.to_owned(), editor);
-        self.revision += 1;
-        self.show(name)
+        self.work.add(name)
     }
 
     /// Removes a module that is not the top and that no other uses.
     pub fn remove(&mut self, name: &str) -> Result<(), String> {
-        if !self.editors.contains_key(name) {
-            return Err(format!("there is no module `{name}`"));
-        }
-        if name == self.top {
-            return Err(format!(
-                "`{name}` is the top module; make another the top first"
-            ));
-        }
-        let user = self.editors.iter().find(|(other, editor)| {
-            let instances = &editor.module().instances;
-            *other != name && instances.iter().any(|instance| instance.of == name)
-        });
-        if let Some((user, _)) = user {
-            return Err(format!("`{name}` is used in `{user}`"));
-        }
-        self.editors.remove(name);
-        self.revision += 1;
-        let next = if self.current == name {
-            self.top.clone()
-        } else {
-            self.current.clone()
-        };
-        self.show(&next)
+        self.work.remove(name)
     }
 
     pub fn make_top(&mut self, name: &str) -> Result<(), String> {
-        if !self.editors.contains_key(name) {
-            return Err(format!("there is no module `{name}`"));
-        }
-        self.top = name.to_owned();
-        self.revision += 1;
-        Ok(())
+        self.work.make_top(name)
+    }
+
+    /// Gives a module another name, in every module that uses it too.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        self.work.rename(from, to)
     }
 
     /// Every file of the project as it would be written now: its path
     /// from the project's folder, and its text.
     pub fn files(&self) -> BTreeMap<String, String> {
+        let project = self.work.project();
         let project_file = ProjectFile {
-            name: self.name.clone(),
-            top: self.top.clone(),
-            format: format_of(self.editors.values().map(Editor::module)),
+            name: project.name.clone(),
+            top: project.top.clone(),
+            format: format_of(project.modules.values()),
         };
         let mut files =
             BTreeMap::from([("creda.toml".to_owned(), write_project_file(&project_file))]);
-        for (name, editor) in &self.editors {
-            files.insert(format!("modules/{name}.ron"), write_module(editor.module()));
+        for (name, module) in &project.modules {
+            files.insert(format!("modules/{name}.ron"), write_module(module));
         }
         files
     }
@@ -329,15 +225,7 @@ impl Project {
             .into_iter()
             .map(|problem| (problem.text, problem.at))
             .collect();
-        let project = creda_schem::Project {
-            name: self.name.clone(),
-            top: self.top.clone(),
-            modules: self
-                .editors
-                .iter()
-                .map(|(name, editor)| (name.clone(), editor.module().clone()))
-                .collect(),
-        };
+        let project = self.work.project();
         match lower(&project) {
             Err(error) => list.push((format!("not yet a circuit: {error}"), None)),
             // A circuit, but with something read that nothing drives:
@@ -434,17 +322,13 @@ impl Project {
 
     #[wasm_bindgen(getter)]
     pub fn name(&self) -> String {
-        self.name.clone()
+        self.work.name().to_owned()
     }
 
     /// Renames the project. Its modules keep their names.
     #[wasm_bindgen(setter)]
     pub fn set_name(&mut self, name: &str) {
-        let name = name.trim();
-        if !name.is_empty() && name != self.name {
-            self.name = name.to_owned();
-            self.revision += 1;
-        }
+        self.work.set_name(name);
     }
 
     /// The paths of every file of the project.
@@ -495,7 +379,8 @@ impl Project {
     pub fn folder(&self) -> String {
         let safe = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
         let name: String = self
-            .name
+            .work
+            .name()
             .chars()
             .map(|c| if safe(c) { c } else { '_' })
             .collect();
@@ -511,10 +396,10 @@ impl Project {
     /// The modules, as JSON: the name of each, whether it is the top
     /// and whether it is on screen.
     pub fn modules(&self) -> String {
-        let list: Vec<Value> = self
-            .editors
-            .keys()
-            .map(|name| json!({"name": name, "top": *name == self.top, "current": *name == self.current}))
+        let work = &self.work;
+        let list: Vec<Value> = work
+            .modules()
+            .map(|name| json!({"name": name, "top": name == work.top(), "current": name == work.current()}))
             .collect();
         Value::from(list).to_string()
     }
@@ -533,6 +418,12 @@ impl Project {
 
     pub fn set_top(&mut self, name: &str) -> Result<(), JsError> {
         refused(self.make_top(name))
+    }
+
+    /// Gives a module another name: the module, every instance of it,
+    /// and its file. One step, which undo takes back as one.
+    pub fn rename_module(&mut self, from: &str, to: &str) -> Result<(), JsError> {
+        refused(self.rename(from, to))
     }
 
     // ---- around the canvas ----
@@ -569,18 +460,35 @@ impl Project {
     /// What can be read and set about what is selected, as JSON.
     pub fn properties(&self) -> String {
         let properties = self.editor().properties();
-        let fields: Vec<Value> = properties
+        let mut fields: Vec<Value> = properties
             .fields
             .iter()
             .map(|field| json!({"key": field.key, "label": field.label, "value": field.value, "hint": field.hint, "choices": field.choices, "fixed": field.fixed}))
             .collect();
+        // With nothing selected the properties are the module's, and
+        // its name is first among them. Renaming it is the project's
+        // to do: its instances in other modules follow.
+        if properties.id.is_empty() && properties.title.starts_with("module ") {
+            let name = json!({"key": MODULE_NAME, "label": "name", "value": self.work.current(), "hint": "", "choices": [], "fixed": false});
+            fields.insert(0, name);
+        }
         json!({"title": properties.title, "id": properties.id, "fields": fields}).to_string()
     }
 
     /// Sets one of the properties. Returns false if it was refused; the
     /// status then says why.
     pub fn set(&mut self, id: &str, key: &str, value: &str) -> bool {
-        self.editor_mut().set(id, key, value)
+        if id.is_empty() && key == MODULE_NAME {
+            let from = self.work.current().to_owned();
+            return match self.work.rename(&from, value) {
+                Ok(()) => true,
+                Err(why) => {
+                    self.work.say(why);
+                    false
+                }
+            };
+        }
+        self.work.edit(|editor| editor.set(id, key, value))
     }
 
     /// What is unfinished or wrong, as JSON: a sentence each, and where
@@ -598,20 +506,16 @@ impl Project {
 
     /// The name of the top module, the one that is simulated.
     pub fn top(&self) -> String {
-        self.top.clone()
+        self.work.top().to_owned()
     }
 
     /// Everything about the project that the simulator sees, as text:
     /// the modules without their drawing, and which is the top. Two
     /// states of a project with the same text are the same circuit.
     pub fn circuit(&self) -> String {
-        let mut text = format!(
-            "top {}
-",
-            self.top
-        );
-        for editor in self.editors.values() {
-            let mut module = editor.module().clone();
+        let project = self.work.project();
+        let mut text = format!("top {}\n", project.top);
+        for mut module in project.modules.into_values() {
             module.geometry = Default::default();
             module.note.clear();
             module.probes.clear();
@@ -624,7 +528,7 @@ impl Project {
     /// JSON: for each its ID, the ID and the name of the port or net it
     /// is on, and how its value is written.
     pub fn probes(&self) -> String {
-        let module = self.editors[&self.top].module();
+        let module = self.top_editor().module();
         let name = |id: &str| {
             let port = module.ports.iter().find(|port| port.id == id);
             let net = module.nets.iter().find(|net| net.id == id);
@@ -671,15 +575,15 @@ impl Project {
     /// Selects a port or net of the top module on its sheet: every wire
     /// of it. This is how a row of the waveform shows there.
     pub fn select_signal(&mut self, signal: &str) {
-        if let Some(editor) = self.editors.get_mut(&self.top) {
-            editor.select_signal(signal);
-        }
+        let top = self.work.top().to_owned();
+        self.work
+            .edit_in(&top, |editor| editor.select_signal(signal));
     }
 
     /// The probe on the port or net that is selected on the top
     /// module's sheet, if it has one.
     pub fn selected_probe(&self) -> Option<String> {
-        let editor = self.editors.get(&self.top)?;
+        let editor = self.top_editor();
         let signal = editor.selected_signal()?;
         let probes = &editor.module().probes;
         probes
@@ -702,8 +606,9 @@ impl Project {
     /// The name of the input of the top module that was pressed on the
     /// sheet since this was last asked, if one was.
     pub fn pressed_input(&mut self) -> Option<String> {
-        let id = self.editors.get_mut(&self.top)?.take_pressed_input()?;
-        let ports = &self.editors[&self.top].module().ports;
+        let top = self.work.top().to_owned();
+        let id = self.work.edit_in(&top, Editor::take_pressed_input)??;
+        let ports = &self.top_editor().module().ports;
         ports
             .iter()
             .find(|port| port.id == id)
@@ -712,15 +617,14 @@ impl Project {
 
     /// Brings a point of the sheet to the middle of the canvas.
     pub fn look_at(&mut self, x: i32, y: i32) {
-        self.editor_mut().show((x, y));
+        self.work.edit(|editor| editor.show((x, y)));
     }
 
     // ---- the canvas ----
 
     /// Tells the project the size of the canvas, in CSS pixels.
     pub fn resize(&mut self, width: f64, height: f64) {
-        self.size = (width, height);
-        self.editor_mut().resize(width, height);
+        self.work.resize(width, height);
     }
 
     /// A button went down: 0 the left, 1 the middle, 2 the right.
@@ -730,52 +634,54 @@ impl Project {
             1 => Button::Middle,
             _ => Button::Right,
         };
-        self.editor_mut().pointer_down(x, y, button, shift);
+        self.work
+            .edit(|editor| editor.pointer_down(x, y, button, shift));
     }
 
     pub fn pointer_move(&mut self, x: f64, y: f64) {
-        self.editor_mut().pointer_move(x, y);
+        self.work.edit(|editor| editor.pointer_move(x, y));
     }
 
     pub fn pointer_up(&mut self, x: f64, y: f64) {
-        self.editor_mut().pointer_up(x, y);
+        self.work.edit(|editor| editor.pointer_up(x, y));
     }
 
     /// Zooms about a point of the screen.
     pub fn wheel(&mut self, x: f64, y: f64, factor: f64) {
-        self.editor_mut().wheel(x, y, factor);
+        self.work.edit(|editor| editor.wheel(x, y, factor));
     }
 
     /// A key, by its name as the browser gives it. Returns whether it
     /// meant anything.
     pub fn key(&mut self, key: &str, ctrl: bool, shift: bool) -> bool {
-        self.editor_mut().key(key, ctrl, shift)
+        self.work.key(key, ctrl, shift)
     }
 
     /// Chooses a tool: `select`, `wire`, `port:in`, `port:out`, or the
     /// name of a block or module to place.
     pub fn set_tool(&mut self, tool: &str) {
-        self.editor_mut().set_tool(match tool {
+        let tool = match tool {
             "select" => Tool::Select,
             "wire" => Tool::Wire,
             "port:in" => Tool::Port(Dir::In),
             "port:out" => Tool::Port(Dir::Out),
             "port:inout" => Tool::Port(Dir::InOut),
             block => Tool::Place(block.to_owned()),
-        });
+        };
+        self.work.edit(|editor| editor.set_tool(tool));
     }
 
     pub fn undo(&mut self) {
-        self.editor_mut().undo();
+        self.work.undo();
     }
 
     pub fn redo(&mut self) {
-        self.editor_mut().redo();
+        self.work.redo();
     }
 
     /// Shows everything.
     pub fn fit(&mut self) {
-        self.editor_mut().fit();
+        self.work.edit(Editor::fit);
     }
 
     /// Pixels per grid unit.
@@ -800,20 +706,19 @@ impl Project {
         let editor = self.editor();
         let status = editor.status();
         let module = editor.module();
-        let revision: u64 = self.editors.values().map(Editor::revision).sum();
         json!({
-            "module": self.current,
+            "module": self.work.current(),
             "tool": status.tool,
             "selection": status.selection,
             "hover": status.hover,
-            "message": status.message,
+            "message": status.message.or_else(|| self.work.message().map(str::to_owned)),
             "wiring": status.wiring,
-            "canUndo": status.can_undo,
-            "canRedo": status.can_redo,
+            "canUndo": self.work.can_undo(),
+            "canRedo": self.work.can_redo(),
             "instances": module.instances.len(),
             "wires": module.geometry.wires.len(),
             "nets": module.nets.len(),
-            "revision": revision + self.revision,
+            "revision": self.work.revision(),
         })
         .to_string()
     }
@@ -1206,7 +1111,9 @@ mod tests {
         project.show("pair").unwrap();
         let before = project.display_list();
         project.show("counter").unwrap();
-        assert!(has(&project, "pair") && !has(&project, "counter"));
+        // Neither can go in the counter: not itself, and not the pair,
+        // which holds it.
+        assert!(!has(&project, "pair") && !has(&project, "counter"));
         assert!(project.set("p_wrap", "name", "full"));
         project.show("pair").unwrap();
         let after = project.display_list();
@@ -1219,15 +1126,72 @@ mod tests {
         // Saved, then a module removed: one file to remove.
         project.make_top("counter").unwrap();
         project.mark_saved();
-        project.show("pair").unwrap();
-        project.key("a", true, false);
-        project.undo();
-        project.undo();
         project.show("counter").unwrap();
         project.remove("pair").unwrap();
         assert_eq!(project.removed_files(), ["modules/pair.ron"]);
         assert!(project.changed_files().is_empty());
         assert!(project.dirty());
+        // Undo is the project's: it brings the module back, with what
+        // was in it, and puts it on screen.
+        project.undo();
+        let status = json(&project.status());
+        assert_eq!(
+            (&status["module"], &status["instances"], &status["message"]),
+            (&json!("pair"), &json!(2), &json!("undone in `pair`"))
+        );
+        assert!(!project.dirty());
+        project.redo();
+        assert_eq!(json(&project.status())["module"], "counter");
+        assert_eq!(project.removed_files(), ["modules/pair.ron"]);
+    }
+
+    #[test]
+    fn a_module_is_renamed_from_its_properties() {
+        let mut project = sample();
+        project.add("pair").unwrap();
+        project.set_tool("counter");
+        project.pointer_down(100.0, 100.0, 0, false);
+        project.pointer_up(100.0, 100.0);
+        project.key("Escape", false, false);
+        project.show("counter").unwrap();
+        project.mark_saved();
+
+        // With nothing selected, the module's own name is the first
+        // of its properties.
+        let properties = json(&project.properties());
+        assert_eq!(properties["title"], "module counter");
+        assert_eq!(
+            properties["fields"][0],
+            json!({"key": "module-name", "label": "name", "value": "counter", "hint": "", "choices": [], "fixed": false})
+        );
+        assert!(project.set("", "module-name", "count8"));
+        assert_eq!(json(&project.properties())["title"], "module count8");
+        assert_eq!(json(&project.status())["module"], "count8");
+        assert_eq!(project.top(), "count8");
+        // Its file goes and another comes; the module that holds one
+        // and the project's own file change.
+        assert_eq!(project.removed_files(), ["modules/counter.ron"]);
+        assert_eq!(
+            project.changed_files(),
+            ["creda.toml", "modules/count8.ron", "modules/pair.ron"]
+        );
+        assert!(
+            project
+                .file("modules/pair.ron")
+                .unwrap()
+                .contains("of: \"count8\"")
+        );
+
+        // A name that is taken is refused, and the page is told why.
+        assert!(!project.set("", "module-name", "pair"));
+        assert_eq!(
+            json(&project.status())["message"],
+            "there is already a module `pair`"
+        );
+        // One undo, by the key, and no file differs from what is kept.
+        project.key("z", true, false);
+        assert_eq!(json(&project.status())["module"], "counter");
+        assert!(!project.dirty());
     }
 
     #[test]

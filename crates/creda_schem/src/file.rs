@@ -23,21 +23,27 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 
 use crate::expr::Expr;
-use crate::model::{Dir, Module, Project, Radix};
+use crate::model::{Dir, Module, Project, Radix, Side};
 
 /// The version of the file format this code writes. A project written by
 /// a later version says so in `creda.toml`.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// The format a project is written in: the lowest that holds what it
 /// has, so that a project without what a later format added is still
 /// read by earlier versions, and its files do not change. Format 2
-/// added probes.
+/// added probes. Format 3 added the side of a port.
 pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
-    match modules.into_iter().any(|module| !module.probes.is_empty()) {
-        true => 2,
-        false => 1,
-    }
+    let needs = |module: &Module| {
+        if module.ports.iter().any(|port| port.side != Side::Auto) {
+            3
+        } else if !module.probes.is_empty() {
+            2
+        } else {
+            1
+        }
+    };
+    modules.into_iter().map(needs).max().unwrap_or(1)
 }
 
 /// An expression is a number, or text in quotes.
@@ -164,8 +170,13 @@ pub fn write_module(module: &Module) -> String {
             Dir::Out => "Out",
             Dir::InOut => "InOut",
         };
+        let side = match port.side {
+            Side::Auto => "",
+            Side::Left => ", side: Left",
+            Side::Right => ", side: Right",
+        };
         format!(
-            "Port(id: {}, name: {}, dir: {dir}, width: {})",
+            "Port(id: {}, name: {}, dir: {dir}, width: {}{side})",
             quoted(&port.id),
             quoted(&port.name),
             expr(&port.width)
@@ -472,7 +483,7 @@ mod tests {
         assert_eq!(read_project_file(&text).unwrap(), file);
         let error = read_project_file("name = \"x\"\ntop = \"y\"\nformat = 9\n").unwrap_err();
         assert!(
-            error.contains("format 9") && error.contains("up to format 2"),
+            error.contains("format 9") && error.contains("up to format 3"),
             "{error}"
         );
         assert!(

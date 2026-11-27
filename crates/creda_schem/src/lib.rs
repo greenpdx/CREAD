@@ -18,8 +18,10 @@ pub mod model;
 pub mod reshape;
 pub mod symbol;
 pub mod view;
+pub mod workspace;
 
 pub use edit::{Command, Document};
 pub use expr::{Expr, ExprError};
 pub use lower::{LowerError, lower};
 pub use model::{Module, Project};
+pub use workspace::Workspace;

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use creda_schem::file::{read_module, write_module};
 use creda_schem::geometry::{Dangling, dangling_ends, disagreements, unrouted};
 use creda_schem::model::{
-    Dir, Instance, Module, Net, ParamDef, Port, Probe, Radix, Wire, fresh_id,
+    Dir, Instance, Module, Net, ParamDef, Port, Probe, Radix, Side, Wire, fresh_id,
 };
 use creda_schem::symbol::{LibrarySymbols, pin_points};
 use creda_schem::{Command, Document, Expr};
@@ -777,6 +777,7 @@ fn random_step(rng: &mut Rng, module: &Module, seed: &mut u64) -> (&'static str,
                 name: text(rng),
                 dir: [Dir::In, Dir::Out, Dir::InOut][rng.below(3)],
                 width: widths[rng.below(3)].clone(),
+                side: Default::default(),
             };
             let (x, y) = rng.spot();
             let index = rng.below(module.ports.len() + 1);
@@ -785,8 +786,19 @@ fn random_step(rng: &mut Rng, module: &Module, seed: &mut u64) -> (&'static str,
                 vec![
                     Command::AddPort { index, port },
                     Command::SetPlace {
-                        of: id,
+                        of: id.clone(),
                         place: Some((x, y, 0)),
+                    },
+                    Command::MovePort {
+                        id: id.clone(),
+                        index: rng.below(module.ports.len() + 1),
+                    },
+                    Command::SetSide {
+                        port: id,
+                        side: [Side::Auto, Side::Left, Side::Right][rng.below(3)],
+                    },
+                    Command::SetModuleName {
+                        name: format!("m{}", rng.below(3)),
                     },
                 ],
             )

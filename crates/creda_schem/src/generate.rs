@@ -39,6 +39,7 @@ pub fn grid(name: &str, columns: i32, rows: i32) -> Module {
             name: format!("in{row}"),
             dir: Dir::In,
             width: one(),
+            side: Default::default(),
         });
         places.push((input.clone(), -4, y + 1));
         places.push((output.clone(), columns * PITCH.0 + 2, y + 1));
@@ -113,6 +114,7 @@ pub fn grid(name: &str, columns: i32, rows: i32) -> Module {
             name: format!("out{row}"),
             dir: Dir::Out,
             width: one(),
+            side: Default::default(),
         });
     }
     module.geometry.places = places
@@ -152,6 +154,7 @@ pub fn registers(name: &str, columns: i32, rows: i32) -> Module {
         name: "clk".into(),
         dir: Dir::In,
         width: one(),
+        side: Default::default(),
     });
     let mut wire = |id: String, net: &str, path: Vec<(i32, i32)>| {
         module.geometry.wires.push(Wire {
@@ -263,6 +266,7 @@ pub fn registers(name: &str, columns: i32, rows: i32) -> Module {
             name: format!("out{row}"),
             dir: Dir::Out,
             width: one(),
+            side: Default::default(),
         });
     }
     module.geometry.places = places

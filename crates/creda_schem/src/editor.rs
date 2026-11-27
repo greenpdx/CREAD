@@ -20,7 +20,9 @@ use crate::draw::{Item, Scene, Style, Values};
 use crate::edit::{Command, Document};
 use crate::expr::Expr;
 use crate::geometry::{dangling_ends, disagreements, runs_along, unrouted};
-use crate::model::{Dir, Id, Instance, Module, Net, ParamDef, Port, Probe, Radix, Wire, fresh_id};
+use crate::model::{
+    Dir, Id, Instance, Module, Net, ParamDef, Port, Probe, Radix, Side, Wire, fresh_id,
+};
 use crate::reshape;
 use crate::symbol::{Parts, Symbols, pin_points, placed};
 use crate::view::View;
@@ -469,6 +471,11 @@ impl Editor {
         self.selection.retain(|id| known.contains(id.as_str()));
     }
 
+    /// How many steps have been made and not taken back.
+    pub fn steps(&self) -> usize {
+        self.document.steps()
+    }
+
     pub fn undo(&mut self) -> bool {
         self.state = State::Idle;
         let done = self.document.undo();
@@ -512,6 +519,10 @@ impl Editor {
 
     /// Puts down an instance of a block where the pointer is.
     fn place(&mut self, block: &str, more: bool) {
+        if let Some(why) = self.parts.refused(block) {
+            self.message = Some(why.to_owned());
+            return;
+        }
         if self.parts.symbol(block).is_none() {
             self.message = Some(format!("there is no block `{block}`"));
             return;
@@ -566,6 +577,7 @@ impl Editor {
             name,
             dir,
             width: Expr::Int(1),
+            side: Default::default(),
         };
         let group = [
             Command::AddPort { index, port },
@@ -1568,6 +1580,32 @@ impl Editor {
                     ..text("dir", "direction", dir)
                 },
                 text("width", "width", &port.width.to_string()),
+                // Where its pin is on the module's symbol: which of the
+                // ports it is, counted from the first, and which side.
+                Field {
+                    hint: format!("1 to {}", module.ports.len()),
+                    ..text(
+                        "place",
+                        "place among the ports",
+                        &module
+                            .ports
+                            .iter()
+                            .position(|each| each.id == port.id)
+                            .map_or(String::new(), |place| (place + 1).to_string()),
+                    )
+                },
+                Field {
+                    choices: vec!["auto".into(), "left".into(), "right".into()],
+                    ..text(
+                        "side",
+                        "side of the symbol",
+                        match port.side {
+                            Side::Auto => "auto",
+                            Side::Left => "left",
+                            Side::Right => "right",
+                        },
+                    )
+                },
             ]
         };
         // Whether it is in the waveform, and how its value is written.
@@ -1706,6 +1744,26 @@ impl Editor {
             .map(|dir| Command::SetDir {
                 port: id.to_owned(),
                 dir,
+            }),
+            ("place", _) => match value.parse::<usize>() {
+                Ok(place) if (1..=module.ports.len()).contains(&place) => Ok(Command::MovePort {
+                    id: id.to_owned(),
+                    index: place - 1,
+                }),
+                _ => Err(format!(
+                    "`{value}` is not a place among the ports: 1 to {}",
+                    module.ports.len()
+                )),
+            },
+            ("side", _) => match value {
+                "auto" => Ok(Side::Auto),
+                "left" => Ok(Side::Left),
+                "right" => Ok(Side::Right),
+                other => Err(format!("`{other}` is not a side: auto, left or right")),
+            }
+            .map(|side| Command::SetSide {
+                port: id.to_owned(),
+                side,
             }),
             ("probe", _) => {
                 let probe = module.probes.iter().find(|probe| probe.of == id);

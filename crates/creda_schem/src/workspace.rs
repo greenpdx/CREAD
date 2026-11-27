@@ -1,0 +1,645 @@
+//! A project being edited: its modules, each in an editor of its own,
+//! and one list of what has been done across all of them.
+//!
+//! Most steps change one module. Some change several, or make or remove
+//! one: renaming a module changes it, every module that holds an
+//! instance of it, and the name it is kept under. Such a step is done
+//! and taken back as one. Undo goes back through the steps in the order
+//! they were made, whichever module each was in, and shows the module
+//! it changed.
+
+use std::collections::BTreeMap;
+
+use crate::edit::Command;
+use crate::editor::Editor;
+use crate::library;
+use crate::model::{Module, Project};
+use crate::symbol::Parts;
+
+/// True if `name` can name a module: letters, digits and `_`, not
+/// starting with a digit.
+pub fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The modules that may not be placed in `name`, each with why: it is
+/// `name`, or it holds `name` somewhere inside it.
+fn refused_in(modules: &BTreeMap<&str, &Module>, name: &str) -> BTreeMap<String, String> {
+    /// The way from `from` down to `to` through instances, if there is
+    /// one.
+    fn way(
+        modules: &BTreeMap<&str, &Module>,
+        from: &str,
+        to: &str,
+        seen: &mut Vec<String>,
+    ) -> Option<Vec<String>> {
+        if from == to {
+            return Some(vec![from.to_owned()]);
+        }
+        if seen.iter().any(|each| each == from) {
+            return None;
+        }
+        seen.push(from.to_owned());
+        modules.get(from)?.instances.iter().find_map(|instance| {
+            let mut rest = way(modules, &instance.of, to, seen)?;
+            rest.insert(0, from.to_owned());
+            Some(rest)
+        })
+    }
+    let mut refused = BTreeMap::new();
+    for other in modules.keys() {
+        if let Some(way) = way(modules, other, name, &mut Vec::new()) {
+            let why = match way.len() {
+                1 => format!("`{name}` cannot hold itself"),
+                _ => {
+                    let holds: Vec<String> = way.iter().map(|each| format!("`{each}`")).collect();
+                    format!(
+                        "`{name}` cannot hold `{other}`: {}, which would then hold itself",
+                        holds.join(" holds ")
+                    )
+                }
+            };
+            refused.insert((*other).to_owned(), why);
+        }
+    }
+    refused
+}
+
+/// The parts the module `name` may be drawn from, among these modules:
+/// every other, with those that would make a loop marked as refused.
+fn parts_among(modules: &BTreeMap<&str, &Module>, name: &str) -> Parts {
+    let others = modules.values().filter(|module| module.name != name);
+    Parts::with_modules(others.copied()).refusing(refused_in(modules, name))
+}
+
+/// One thing done as part of a step, kept as what takes it back. Each
+/// but the first is undone by doing it, which leaves what does it again.
+enum Change {
+    /// One step of this module's own list: undone going back, done
+    /// again going forward.
+    Edit(String),
+    /// A module to put into the project, or with `None` to take out.
+    Module(String, Option<Box<Editor>>),
+    /// A module to keep under another name.
+    Name { from: String, to: String },
+    /// The module to make the top.
+    Top(String),
+}
+
+/// A step: the changes that take it back, or that do it again, in the
+/// order to make them.
+struct Entry(Vec<Change>);
+
+pub struct Workspace {
+    name: String,
+    top: String,
+    /// Every module, each with its own view.
+    editors: BTreeMap<String, Editor>,
+    /// The module on screen.
+    current: String,
+    size: (f64, f64),
+    seed: u64,
+    /// Goes up when modules come and go, as an editor's does for edits.
+    revision: u64,
+    done: Vec<Entry>,
+    undone: Vec<Entry>,
+    /// How many steps each editor had when last looked at.
+    counts: BTreeMap<String, usize>,
+    /// What the last undo or redo did, or why something was refused,
+    /// when that is not in the module on screen.
+    message: Option<String>,
+}
+
+impl Workspace {
+    /// Starts editing a project. Each module need only be well formed.
+    pub fn open(
+        project: &Project,
+        width: f64,
+        height: f64,
+        seed: u64,
+    ) -> Result<Workspace, String> {
+        let mut opened = Workspace {
+            name: project.name.clone(),
+            current: project.top.clone(),
+            top: project.top.clone(),
+            editors: BTreeMap::new(),
+            size: (width, height),
+            seed,
+            revision: 0,
+            done: Vec::new(),
+            undone: Vec::new(),
+            counts: BTreeMap::new(),
+            message: None,
+        };
+        let modules: BTreeMap<&str, &Module> = project
+            .modules
+            .iter()
+            .map(|(name, module)| (name.as_str(), module))
+            .collect();
+        for (name, module) in &project.modules {
+            let seed = opened.next_seed();
+            let parts = parts_among(&modules, name);
+            let editor = Editor::open(module.clone(), parts, width, height, seed)
+                .map_err(|error| format!("modules/{name}.ron: {error}"))?;
+            opened.editors.insert(name.clone(), editor);
+        }
+        if !opened.editors.contains_key(&opened.top) {
+            return Err(format!("there is no module `{}`", opened.top));
+        }
+        Ok(opened)
+    }
+
+    /// A new project of one empty module, `main`.
+    pub fn blank(name: &str, width: f64, height: f64, seed: u64) -> Result<Workspace, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("a project needs a name".into());
+        }
+        let main = Module {
+            name: "main".to_owned(),
+            ..Module::default()
+        };
+        let project = Project {
+            name: name.to_owned(),
+            top: "main".to_owned(),
+            modules: BTreeMap::from([("main".to_owned(), main)]),
+        };
+        Workspace::open(&project, width, height, seed)
+    }
+
+    fn next_seed(&mut self) -> u64 {
+        self.seed = self.seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        self.seed
+    }
+
+    // ---- what there is ----
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Renames the project. Its modules keep their names.
+    pub fn set_name(&mut self, name: &str) {
+        let name = name.trim();
+        if !name.is_empty() && name != self.name {
+            self.name = name.to_owned();
+            self.revision += 1;
+        }
+    }
+
+    pub fn top(&self) -> &str {
+        &self.top
+    }
+
+    /// The name of the module on screen.
+    pub fn current(&self) -> &str {
+        &self.current
+    }
+
+    /// The names of the modules, in order.
+    pub fn modules(&self) -> impl Iterator<Item = &str> {
+        self.editors.keys().map(String::as_str)
+    }
+
+    pub fn module(&self, name: &str) -> Option<&Module> {
+        self.editors.get(name).map(Editor::module)
+    }
+
+    /// The project as it is now.
+    pub fn project(&self) -> Project {
+        Project {
+            name: self.name.clone(),
+            top: self.top.clone(),
+            modules: self
+                .editors
+                .iter()
+                .map(|(name, editor)| (name.clone(), editor.module().clone()))
+                .collect(),
+        }
+    }
+
+    /// A number that goes up whenever the project may have changed.
+    pub fn revision(&self) -> u64 {
+        let edits: u64 = self.editors.values().map(Editor::revision).sum();
+        edits + self.revision
+    }
+
+    /// What the last undo or redo did, or why the last thing asked of
+    /// the project was refused, if there is anything to say.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// Leaves something to be said about the project, such as why what
+    /// was asked of it was refused.
+    pub fn say(&mut self, message: String) {
+        self.message = Some(message);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.done.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.undone.is_empty()
+    }
+
+    // ---- the editors ----
+
+    /// The editor of the module on screen.
+    pub fn editor(&self) -> &Editor {
+        &self.editors[&self.current]
+    }
+
+    pub fn editor_of(&self, name: &str) -> Option<&Editor> {
+        self.editors.get(name)
+    }
+
+    /// Does something with the editor of the module on screen. A step
+    /// it makes there joins the project's list.
+    pub fn edit<T>(&mut self, act: impl FnOnce(&mut Editor) -> T) -> T {
+        let name = self.current.clone();
+        self.edit_in(&name, act)
+            .expect("the module on screen is one of the modules")
+    }
+
+    /// The same with the editor of any module, if there is such a one.
+    pub fn edit_in<T>(&mut self, name: &str, act: impl FnOnce(&mut Editor) -> T) -> Option<T> {
+        let editor = self.editors.get_mut(name)?;
+        let result = act(editor);
+        self.message = None;
+        self.note(name);
+        Some(result)
+    }
+
+    /// Takes into the project's list the steps an editor has made since
+    /// it was last looked at.
+    fn note(&mut self, name: &str) {
+        let steps = self.editors[name].steps();
+        let before = self.counts.get(name).copied().unwrap_or(0);
+        for _ in before..steps {
+            self.done.push(Entry(vec![Change::Edit(name.to_owned())]));
+            self.undone.clear();
+        }
+        self.counts.insert(name.to_owned(), steps);
+        if steps != before {
+            // The module may look different from outside now: every
+            // sheet that holds it is drawn from it as it is.
+            self.refresh_parts();
+        }
+    }
+
+    /// A key: undo and redo are the project's, and anything else goes
+    /// to the editor of the module on screen. Returns whether it meant
+    /// anything.
+    pub fn key(&mut self, key: &str, ctrl: bool, shift: bool) -> bool {
+        match (key, ctrl) {
+            ("z" | "Z", true) if !shift => {
+                self.undo();
+                true
+            }
+            ("z" | "Z" | "y", true) => {
+                self.redo();
+                true
+            }
+            _ => self.edit(|editor| editor.key(key, ctrl, shift)),
+        }
+    }
+
+    pub fn resize(&mut self, width: f64, height: f64) {
+        self.size = (width, height);
+        self.edit(|editor| editor.resize(width, height));
+    }
+
+    // ---- parts ----
+
+    /// The parts a module may be drawn from: every module as it is now,
+    /// with those that would make a loop marked as refused.
+    fn parts_for(&self, name: &str) -> Parts {
+        let modules: BTreeMap<&str, &Module> = self
+            .editors
+            .iter()
+            .map(|(name, editor)| (name.as_str(), editor.module()))
+            .collect();
+        parts_among(&modules, name)
+    }
+
+    /// Gives every editor the modules as they are now.
+    fn refresh_parts(&mut self) {
+        let names: Vec<String> = self.editors.keys().cloned().collect();
+        for name in names {
+            let parts = self.parts_for(&name);
+            self.editors
+                .get_mut(&name)
+                .expect("one of the names")
+                .set_parts(parts);
+        }
+    }
+
+    // ---- modules ----
+
+    /// Puts a module on screen, drawn from the others as they are now.
+    pub fn show(&mut self, name: &str) -> Result<(), String> {
+        if !self.editors.contains_key(name) {
+            return Err(format!("there is no module `{name}`"));
+        }
+        self.refresh_parts();
+        let size = self.size;
+        self.current = name.to_owned();
+        let editor = self.editors.get_mut(name).expect("just seen");
+        editor.resize(size.0, size.1);
+        Ok(())
+    }
+
+    /// Why `name` cannot be the name of a new module, if it cannot.
+    fn bad_name(&self, name: &str) -> Option<String> {
+        if !is_name(name) {
+            return Some(format!(
+                "`{name}` cannot name a module: letters, digits and `_`, not starting with a digit"
+            ));
+        }
+        if library::block(name).is_some() {
+            return Some(format!("`{name}` is a block of the library"));
+        }
+        self.editors
+            .contains_key(name)
+            .then(|| format!("there is already a module `{name}`"))
+    }
+
+    /// The modules that hold an instance of `name`, in order.
+    fn users(&self, name: &str) -> Vec<String> {
+        let users = self.editors.iter().filter(|(other, editor)| {
+            let instances = &editor.module().instances;
+            *other != name && instances.iter().any(|instance| instance.of == name)
+        });
+        users.map(|(user, _)| user.clone()).collect()
+    }
+
+    /// Adds an empty module and puts it on screen.
+    pub fn add(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if let Some(why) = self.bad_name(name) {
+            return Err(why);
+        }
+        let module = Module {
+            name: name.to_owned(),
+            ..Module::default()
+        };
+        let seed = self.next_seed();
+        let editor = Editor::open(module, Parts::library(), self.size.0, self.size.1, seed)?;
+        self.step(vec![Change::Module(
+            name.to_owned(),
+            Some(Box::new(editor)),
+        )])?;
+        self.show(name)
+    }
+
+    /// Removes a module that is not the top and that no other uses.
+    pub fn remove(&mut self, name: &str) -> Result<(), String> {
+        if !self.editors.contains_key(name) {
+            return Err(format!("there is no module `{name}`"));
+        }
+        if name == self.top {
+            return Err(format!(
+                "`{name}` is the top module; make another the top first"
+            ));
+        }
+        if let Some(user) = self.users(name).first() {
+            return Err(format!("`{name}` is used in `{user}`"));
+        }
+        self.step(vec![Change::Module(name.to_owned(), None)])?;
+        let next = self.current.clone();
+        self.show(&next)
+    }
+
+    pub fn make_top(&mut self, name: &str) -> Result<(), String> {
+        if !self.editors.contains_key(name) {
+            return Err(format!("there is no module `{name}`"));
+        }
+        if name == self.top {
+            return Ok(());
+        }
+        self.step(vec![Change::Top(name.to_owned())])
+    }
+
+    /// Gives a module another name: the module itself, every instance
+    /// of it in every other module, and the top if it is the top. One
+    /// step, taken back as one.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let to = to.trim();
+        if !self.editors.contains_key(from) {
+            return Err(format!("there is no module `{from}`"));
+        }
+        if from == to {
+            return Ok(());
+        }
+        if let Some(why) = self.bad_name(to) {
+            return Err(why);
+        }
+        let users = self.users(from);
+        // The name it is kept under first, so that when its instances
+        // are turned to the new name there is a module of that name.
+        let mut changes = vec![
+            Change::Name {
+                from: from.to_owned(),
+                to: to.to_owned(),
+            },
+            Change::Edit(to.to_owned()),
+        ];
+        changes.extend(users.iter().cloned().map(Change::Edit));
+        let mut groups = vec![vec![Command::SetModuleName {
+            name: to.to_owned(),
+        }]];
+        for user in &users {
+            let instances = &self.editors[user].module().instances;
+            let turned = instances.iter().filter(|instance| instance.of == from);
+            groups.push(
+                turned
+                    .map(|instance| Command::SetOf {
+                        instance: instance.id.clone(),
+                        of: to.to_owned(),
+                    })
+                    .collect(),
+            );
+        }
+        self.step_with(changes, groups)
+    }
+
+    // ---- steps ----
+
+    /// Makes a step of changes none of which is an edit.
+    fn step(&mut self, changes: Vec<Change>) -> Result<(), String> {
+        self.step_with(changes, Vec::new())
+    }
+
+    /// Makes a step: the changes in order, where each that is an edit
+    /// to a module applies the next of `groups` to it. If any is
+    /// refused, what was done is taken back, and the reason returned.
+    fn step_with(&mut self, changes: Vec<Change>, groups: Vec<Vec<Command>>) -> Result<(), String> {
+        let mut groups = groups.into_iter();
+        let mut back = Vec::new();
+        for change in changes {
+            let made = match change {
+                Change::Edit(name) => {
+                    self.refresh_parts();
+                    let group = groups.next().expect("a group for each edit");
+                    let editor = self
+                        .editors
+                        .get_mut(&name)
+                        .expect("a module of the project");
+                    match editor.run(&group) {
+                        true => {
+                            self.counts.insert(name.clone(), editor.steps());
+                            Ok(Change::Edit(name))
+                        }
+                        false => Err(editor
+                            .message()
+                            .unwrap_or("the change was refused")
+                            .to_owned()),
+                    }
+                }
+                other => Ok(self.turn(other, true)),
+            };
+            match made {
+                Ok(undo) => back.push(undo),
+                Err(why) => {
+                    // What an edit just made is the last step of its
+                    // module, and undoing takes it off again.
+                    for undo in back.into_iter().rev() {
+                        self.turn(undo, true);
+                    }
+                    self.refresh_parts();
+                    return Err(why);
+                }
+            }
+        }
+        back.reverse();
+        self.done.push(Entry(back));
+        self.undone.clear();
+        self.revision += 1;
+        self.refresh_parts();
+        Ok(())
+    }
+
+    /// Makes one change, going back or forward, and returns the change
+    /// that goes the other way.
+    fn turn(&mut self, change: Change, back: bool) -> Change {
+        match change {
+            Change::Edit(name) => {
+                let editor = self
+                    .editors
+                    .get_mut(&name)
+                    .expect("a module of the project");
+                match back {
+                    true => editor.undo(),
+                    false => editor.redo(),
+                };
+                self.counts.insert(name.clone(), editor.steps());
+                Change::Edit(name)
+            }
+            Change::Module(name, Some(editor)) => {
+                self.counts.insert(name.clone(), editor.steps());
+                self.editors.insert(name.clone(), *editor);
+                Change::Module(name, None)
+            }
+            Change::Module(name, None) => {
+                let editor = self.editors.remove(&name).expect("a module of the project");
+                self.counts.remove(&name);
+                if self.current == name {
+                    self.current = self.top.clone();
+                }
+                Change::Module(name, Some(Box::new(editor)))
+            }
+            Change::Name { from, to } => {
+                let editor = self.editors.remove(&from).expect("a module of the project");
+                self.editors.insert(to.clone(), editor);
+                if let Some(count) = self.counts.remove(&from) {
+                    self.counts.insert(to.clone(), count);
+                }
+                for held in [&mut self.top, &mut self.current] {
+                    if *held == from {
+                        *held = to.clone();
+                    }
+                }
+                // What is in the lists under the old name is now under
+                // the new one.
+                for entry in self.done.iter_mut().chain(&mut self.undone) {
+                    for change in &mut entry.0 {
+                        if let Change::Edit(name) = change
+                            && *name == from
+                        {
+                            *name = to.clone();
+                        }
+                    }
+                }
+                Change::Name { from: to, to: from }
+            }
+            Change::Top(name) => Change::Top(std::mem::replace(&mut self.top, name)),
+        }
+    }
+
+    /// Makes the changes of an entry in order, and returns the entry
+    /// that goes the other way. `touched` gets the modules it changed.
+    fn play(&mut self, entry: Entry, back: bool, touched: &mut Vec<String>) -> Entry {
+        let mut other = Vec::new();
+        for change in entry.0 {
+            let turned = self.turn(change, back);
+            match &turned {
+                Change::Edit(name) | Change::Module(name, None) => touched.push(name.clone()),
+                Change::Name { from, .. } => touched.push(from.clone()),
+                Change::Module(_, Some(_)) | Change::Top(_) => {}
+            }
+            other.push(turned);
+        }
+        other.reverse();
+        Entry(other)
+    }
+
+    /// After an undo or redo: every editor sees the modules as they now
+    /// are, and the module that was changed is on screen.
+    fn after(&mut self, touched: Vec<String>, what: &str) {
+        self.revision += 1;
+        self.refresh_parts();
+        self.message = None;
+        let there = |name: &&String| self.editors.contains_key(*name);
+        let changed: Vec<&String> = touched.iter().filter(there).collect();
+        if !changed.is_empty() && !changed.contains(&&self.current) {
+            let shown = changed[0].clone();
+            self.message = Some(format!("{what} in `{shown}`"));
+            let _ = self.show(&shown);
+        } else if !self.editors.contains_key(&self.current) {
+            let top = self.top.clone();
+            let _ = self.show(&top);
+        }
+    }
+
+    /// Takes back the last step, whichever module it was in. Returns
+    /// false if there is none.
+    pub fn undo(&mut self) -> bool {
+        let Some(entry) = self.done.pop() else {
+            return false;
+        };
+        let mut touched = Vec::new();
+        let redo = self.play(entry, true, &mut touched);
+        self.undone.push(redo);
+        self.after(touched, "undone");
+        true
+    }
+
+    /// Does again the last step taken back. Returns false if there is
+    /// none.
+    pub fn redo(&mut self) -> bool {
+        let Some(entry) = self.undone.pop() else {
+            return false;
+        };
+        let mut touched = Vec::new();
+        let undo = self.play(entry, false, &mut touched);
+        self.done.push(undo);
+        self.after(touched, "done again");
+        true
+    }
+}
