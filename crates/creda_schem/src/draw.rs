@@ -9,7 +9,7 @@
 //! a test reading it, needs to know nothing about schematics. Each item
 //! has a [`Style`], which the painter turns into a color and a thickness.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 use crate::geometry::{dangling_ends, on_wire, unrouted};
@@ -378,7 +378,19 @@ impl Target {
 }
 
 impl Scene {
+    /// The scene of a module with its own default parameters.
     pub fn new(module: &Module, symbols: &dyn Symbols) -> Scene {
+        Scene::of_instance(module, symbols, &module.default_params())
+    }
+
+    /// The scene of a module as one instance of it: with the values
+    /// that instance gives its parameters, which decide which of its
+    /// wires are buses.
+    pub fn of_instance(
+        module: &Module,
+        symbols: &dyn Symbols,
+        params: &BTreeMap<String, u64>,
+    ) -> Scene {
         let mut things = Vec::new();
         let wires = &module.geometry.wires;
         let places: HashMap<&str, &crate::model::Place> = module
@@ -400,11 +412,10 @@ impl Scene {
 
         // A wire of more than one bit is a bus. A width that cannot be
         // worked out is drawn as one, since most are.
-        let params = module.default_params();
         let is_bus = |signal: &str| {
             let width = module
                 .signal_width(signal)
-                .and_then(|width| width.eval(&params).ok());
+                .and_then(|width| width.eval(params).ok());
             width != Some(1)
         };
         // By net: the wires of each, and whether it is a bus.

@@ -60,6 +60,14 @@ port and press P). Save VCD keeps the run so far as a file for GTKWave or
 Surfer; Save bench keeps what was done to the inputs, as a `bench.ron` that
 `creda play` runs again from the command line, to the same VCD.
 
+A design is built of modules that hold instances of other modules. Double
+click an instance, or select it and press Enter, to go into it; `U` goes up,
+and the path above the sheet and the tree at the left go anywhere. While
+simulating, the wires inside show that instance's values. Undo is the
+project's: it takes back the last step in whichever module it was made.
+`?project=levels` after the address opens a design of three levels to try
+this on.
+
 `?grid=50x40` after the address opens a schematic of 2,000 gates made by
 rule, and `?registers=50x40` one with registers in which every net changes
 every cycle (to be run powered up as 0), for seeing how a large one does.

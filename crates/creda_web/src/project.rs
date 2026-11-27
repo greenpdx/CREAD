@@ -34,6 +34,26 @@ const SAMPLE: [(&str, &str); 2] = [
     ),
 ];
 
+/// The design of `tests/projects/levels`: three levels.
+const LEVELS: [(&str, &str); 4] = [
+    (
+        "creda.toml",
+        include_str!("../../../tests/projects/levels/creda.toml"),
+    ),
+    (
+        "modules/acc.ron",
+        include_str!("../../../tests/projects/levels/modules/acc.ron"),
+    ),
+    (
+        "modules/levels.ron",
+        include_str!("../../../tests/projects/levels/modules/levels.ron"),
+    ),
+    (
+        "modules/step.ron",
+        include_str!("../../../tests/projects/levels/modules/step.ron"),
+    ),
+];
+
 /// The key of the field of a module's properties that is its name.
 const MODULE_NAME: &str = "module-name";
 
@@ -123,8 +143,8 @@ impl Project {
         Project::load(&files, width, height, seed)
     }
 
-    /// Gives the top module values to draw from JSON: the bits of each
-    /// port and net by its ID.
+    /// Gives the module on screen values to draw from JSON: the bits of
+    /// each port and net by its ID.
     pub fn values_from(&mut self, values: &str) -> Result<(), String> {
         let bits: std::collections::HashMap<String, String> =
             serde_json::from_str(values).map_err(|error| error.to_string())?;
@@ -139,10 +159,41 @@ impl Project {
         done.unwrap_or(false)
     }
 
-    /// Gives the top module's editor values to draw, or takes them away.
+    /// Gives the module on screen values to draw, if it is looked at as
+    /// an instance, or takes them away.
     pub fn show_values(&mut self, values: Option<Values>) {
-        let top = self.work.top().to_owned();
-        self.work.edit_in(&top, |editor| editor.set_values(values));
+        self.work.show_values(values);
+    }
+
+    /// The instances of modules below the top, as a tree: for each its
+    /// name, the module it is of, its path, whether it is the one being
+    /// looked at, and what is inside it.
+    fn tree_under(&self, module: &str, path: &[String], depth: usize) -> Vec<Value> {
+        let Some(module) = self.work.module(module) else {
+            return Vec::new();
+        };
+        // A file may hold a loop; nothing sound is this deep.
+        if depth > 32 {
+            return Vec::new();
+        }
+        let inside = module
+            .instances
+            .iter()
+            .filter(|instance| self.work.module(&instance.of).is_some());
+        inside
+            .map(|instance| {
+                let mut path = path.to_vec();
+                path.push(instance.id.clone());
+                let children = self.tree_under(&instance.of, &path, depth + 1);
+                json!({
+                    "name": instance.name,
+                    "of": instance.of,
+                    "current": self.work.path() == Some(&path[..]),
+                    "path": path,
+                    "children": children,
+                })
+            })
+            .collect()
     }
 
     pub fn editor(&self) -> &Editor {
@@ -265,6 +316,26 @@ impl Project {
         seed: f64,
     ) -> Result<Project, JsError> {
         let files: Vec<(String, String)> = paths.into_iter().zip(texts).collect();
+        Project::load(&files, width, height, seed as u64).map_err(|error| JsError::new(&error))
+    }
+
+    /// A project kept with the application, by its name: `counter`, or
+    /// `levels`, a design of three levels with two modules each used at
+    /// two widths.
+    pub fn kept(name: &str, width: f64, height: f64, seed: f64) -> Result<Project, JsError> {
+        let files: Vec<(String, String)> = match name {
+            "counter" => SAMPLE
+                .map(|(path, text)| (path.to_owned(), text.to_owned()))
+                .to_vec(),
+            "levels" => LEVELS
+                .map(|(path, text)| (path.to_owned(), text.to_owned()))
+                .to_vec(),
+            other => {
+                return Err(JsError::new(&format!(
+                    "there is no project `{other}` kept here"
+                )));
+            }
+        };
         Project::load(&files, width, height, seed as u64).map_err(|error| JsError::new(&error))
     }
 
@@ -606,13 +677,49 @@ impl Project {
     /// The name of the input of the top module that was pressed on the
     /// sheet since this was last asked, if one was.
     pub fn pressed_input(&mut self) -> Option<String> {
-        let top = self.work.top().to_owned();
-        let id = self.work.edit_in(&top, Editor::take_pressed_input)??;
+        // Only the top's own inputs are driven by hand: an input of an
+        // instance inside is whatever is connected to it.
+        let id = self.work.edit(Editor::take_pressed_input)?;
+        if self.work.path() != Some(&[]) {
+            return None;
+        }
         let ports = &self.top_editor().module().ports;
         ports
             .iter()
             .find(|port| port.id == id)
             .map(|port| port.name.clone())
+    }
+
+    // ---- in and out ----
+
+    /// A double click on the canvas: on an instance of a module it goes
+    /// in, and returns true. On anything else it does nothing here.
+    pub fn double_click(&mut self, x: f64, y: f64) -> bool {
+        self.work.double_click(x, y)
+    }
+
+    /// Goes up one, to the module that holds the instance being looked
+    /// at. Returns false at the top.
+    pub fn leave(&mut self) -> bool {
+        self.work.leave()
+    }
+
+    /// Shows the module at the end of a path of instance IDs from the
+    /// top, as the instance there. The empty path is the top.
+    pub fn go(&mut self, path: Vec<String>) -> Result<(), JsError> {
+        refused(self.work.go(&path))
+    }
+
+    /// The instances of modules below the top, as JSON: a tree.
+    pub fn tree(&self) -> String {
+        Value::from(self.tree_under(self.work.top(), &[], 0)).to_string()
+    }
+
+    /// What names the level being looked at to the simulator: the IDs
+    /// of the path joined by `/`, empty for the top. Nothing when the
+    /// module on screen is looked at as no instance.
+    pub fn sim_path(&self) -> Option<String> {
+        self.work.path().map(|path| path.join("/"))
     }
 
     /// Brings a point of the sheet to the middle of the canvas.
@@ -708,6 +815,15 @@ impl Project {
         let module = editor.module();
         json!({
             "module": self.work.current(),
+            // The instance it is looked at as: the IDs from the top, or
+            // null for none; the names on the way; and, for none, the
+            // ways there are in.
+            "path": self.work.path(),
+            "trail": self.work.trail().into_iter().map(|(name, of)| json!({"name": name, "of": of})).collect::<Vec<_>>(),
+            "ways": match self.work.path() {
+                Some(_) => Vec::new(),
+                None => self.work.ways_to(self.work.current(), 12).into_iter().map(|(path, label)| json!({"path": path, "label": label})).collect(),
+            },
             "tool": status.tool,
             "selection": status.selection,
             "hover": status.hover,
@@ -785,7 +901,7 @@ mod tests {
         let mut project = sample();
         assert_eq!(
             json(&project.status()),
-            json!({"module": "counter", "tool": "select", "selection": [], "hover": null, "message": null, "wiring": false, "canUndo": false, "canRedo": false, "instances": 4, "wires": 9, "nets": 2, "revision": 0})
+            json!({"module": "counter", "tool": "select", "selection": [], "hover": null, "message": null, "wiring": false, "canUndo": false, "canRedo": false, "instances": 4, "wires": 9, "nets": 2, "revision": 0, "path": [], "trail": [{"name": "counter", "of": "counter"}], "ways": []})
         );
         // Select the clock port and try to delete it.
         let zoom = project.zoom();
@@ -1143,6 +1259,125 @@ mod tests {
         project.redo();
         assert_eq!(json(&project.status())["module"], "counter");
         assert_eq!(project.removed_files(), ["modules/pair.ron"]);
+    }
+
+    #[test]
+    fn the_page_is_told_where_it_is_in_the_design() {
+        let mut project = Project::load(
+            &LEVELS.map(|(path, text)| (path.to_owned(), text.to_owned())),
+            800.0,
+            600.0,
+            1,
+        )
+        .unwrap();
+        let at = |project: &Project| {
+            let status = json(&project.status());
+            (
+                status["module"].clone(),
+                status["path"].clone(),
+                status["trail"].clone(),
+                status["ways"].clone(),
+            )
+        };
+        assert_eq!(
+            at(&project),
+            (
+                json!("levels"),
+                json!([]),
+                json!([{"name": "levels", "of": "levels"}]),
+                json!([])
+            )
+        );
+        assert_eq!(project.sim_path().as_deref(), Some(""));
+        // The tree of what is under the top.
+        let tree = json(&project.tree());
+        let names = |nodes: &Value| -> Vec<String> {
+            let nodes = nodes.as_array().unwrap().iter();
+            nodes
+                .map(|node| format!("{} {} {}", node["name"], node["of"], node["path"]))
+                .collect()
+        };
+        assert_eq!(
+            names(&tree),
+            [
+                "\"big\" \"acc\" [\"u_big\"]",
+                "\"little\" \"acc\" [\"u_small\"]"
+            ]
+        );
+        assert_eq!(
+            names(&tree[1]["children"]),
+            ["\"calc\" \"step\" [\"u_small\",\"u_calc\"]"]
+        );
+        assert_eq!(tree[0]["current"], false);
+
+        // Values go to what is on screen, as the instance it is.
+        project.values_from(r#"{"p_wide": "00000001"}"#).unwrap();
+        assert!(project.editor().values().is_some());
+        project.go(vec!["u_small".into(), "u_calc".into()]).unwrap();
+        assert_eq!(project.sim_path().as_deref(), Some("u_small/u_calc"));
+        assert_eq!(
+            json(&project.status())["trail"].as_array().unwrap().len(),
+            3
+        );
+        assert_eq!(json(&project.tree())[1]["children"][0]["current"], true);
+        assert!(
+            project.editor().values().is_none(),
+            "none yet for this level"
+        );
+        project.values_from(r#"{"n_sum": "0010"}"#).unwrap();
+        assert!(project.editor().values().is_some());
+        assert!(
+            project
+                .work()
+                .editor_of("levels")
+                .unwrap()
+                .values()
+                .is_none()
+        );
+        assert!(project.leave());
+        assert_eq!(project.sim_path().as_deref(), Some("u_small"));
+        assert!(project.work().editor_of("step").unwrap().values().is_none());
+
+        // Looked at as no instance, a module takes no values, and the
+        // ways in are told.
+        project.show("step").unwrap();
+        let (module, path, trail, ways) = at(&project);
+        assert_eq!(
+            (module, path, trail),
+            (json!("step"), Value::Null, json!([]))
+        );
+        let mut labels: Vec<&str> = ways
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|way| way["label"].as_str().unwrap())
+            .collect();
+        labels.sort_unstable();
+        assert_eq!(labels, ["big.calc", "little.calc"]);
+        assert_eq!(project.sim_path(), None);
+        project.values_from(r#"{"n_sum": "0010"}"#).unwrap();
+        assert!(project.editor().values().is_none());
+
+        // A press on an input port changes it only at the top: inside,
+        // an input is whatever is connected to it.
+        let press = |project: &mut Project, x: f64, y: f64| {
+            let (zoom, ox, oy) = (project.zoom(), project.origin_x(), project.origin_y());
+            let at = ((x - ox) * zoom, (y - oy) * zoom);
+            project.pointer_down(at.0, at.1, 0, false);
+            project.pointer_up(at.0, at.1);
+            project.pressed_input()
+        };
+        project.go(Vec::new()).unwrap();
+        project.values_from("{}").unwrap();
+        assert_eq!(press(&mut project, 1.2, 6.0).as_deref(), Some("rst"));
+        project.go(vec!["u_big".into()]).unwrap();
+        project.values_from("{}").unwrap();
+        assert_eq!(press(&mut project, 1.2, 15.0), None, "rst of the instance");
+        // A double click goes in, by the page's own call.
+        project.go(Vec::new()).unwrap();
+        let (zoom, ox, oy) = (project.zoom(), project.origin_x(), project.origin_y());
+        assert!(project.double_click((22.0 - ox) * zoom, (15.5 - oy) * zoom));
+        assert_eq!(json(&project.status())["path"], json!(["u_small"]));
     }
 
     #[test]

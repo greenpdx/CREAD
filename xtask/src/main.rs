@@ -295,6 +295,10 @@ fn web() -> Result<()> {
     )?;
     npm("check types and bundle", &["run", "--silent", "build"])?;
     npm("test in a browser", &["run", "--silent", "test"])?;
+    println!("web: hierarchy in a browser");
+    run(Command::new("node")
+        .arg("tests/levels.mjs")
+        .current_dir(&app))?;
     // What is drawn is what is simulated: the browser draws two designs
     // and saves them, and each must then behave as its Verilog does.
     let drawn = root.join("target/drawn");

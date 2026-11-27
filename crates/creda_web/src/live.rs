@@ -32,6 +32,9 @@ pub struct Live {
     session: Session,
     /// The name of the top module, which a VCD file has as its scope.
     top: String,
+    /// The level whose values the page is given: the IDs of the
+    /// instances from the top down to it. The top, to begin with.
+    look: Vec<String>,
 }
 
 impl Live {
@@ -58,6 +61,7 @@ impl Live {
         Ok(Live {
             session,
             top: project.top,
+            look: Vec::new(),
         })
     }
 
@@ -106,11 +110,12 @@ impl Live {
         self.session.reset(power_up)
     }
 
-    /// What every port and net carried at a time, by its ID.
+    /// What every port and net of the level being looked at carried at
+    /// a time, by its ID.
     pub fn values_at_json(&self, time: u64) -> Json {
         let session = &self.session;
         let bits: serde_json::Map<String, Json> = session
-            .level(&[])
+            .level(&self.look)
             .filter_map(|(number, signal)| {
                 let value = session.value_at(number, time)?;
                 Some((signal.id.clone(), Json::from(value.to_string())))
@@ -152,10 +157,23 @@ impl Live {
             .level(&[])
             .map(|(number, signal)| (signal, session.value(number)))
             .collect();
-        let bits: serde_json::Map<String, Json> = values
-            .iter()
-            .map(|(signal, value)| (signal.id.clone(), Json::from(value.to_string())))
-            .collect();
+        // What is drawn: the level being looked at, which may be one
+        // below the top.
+        let bits: serde_json::Map<String, Json> = match self.look.is_empty() {
+            true => values
+                .iter()
+                .map(|(signal, value)| (signal.id.clone(), Json::from(value.to_string())))
+                .collect(),
+            false => session
+                .level(&self.look)
+                .map(|(number, signal)| {
+                    (
+                        signal.id.clone(),
+                        Json::from(session.value(number).to_string()),
+                    )
+                })
+                .collect(),
+        };
         let value_of = |id: &str| {
             let found = values.iter().find(|(signal, _)| signal.id == id);
             found.map(|(_, value)| value)
@@ -214,6 +232,8 @@ impl Live {
             // The memory the worker has taken in all, in bytes.
             "memory": memory(),
             "values": bits,
+            // Which level those are of: its path, as it was asked for.
+            "look": self.look.join("/"),
             "inputs": inputs,
             "outputs": outputs,
         })
@@ -284,6 +304,17 @@ impl Live {
     /// at that time is left out.
     pub fn values_at(&self, time: f64) -> String {
         self.values_at_json(time as u64).to_string()
+    }
+
+    /// Chooses the level whose values the state has: the IDs of the
+    /// instances from the top down to it, joined by `/`, or nothing
+    /// for the top. A path that leads nowhere has no values.
+    pub fn look(&mut self, path: &str) {
+        self.look = path
+            .split('/')
+            .filter(|step| !step.is_empty())
+            .map(str::to_owned)
+            .collect();
     }
 
     /// The run so far as a VCD file.
@@ -436,6 +467,77 @@ mod tests {
             "{bench}"
         );
         assert!(bench.contains("until: 2"), "{bench}");
+    }
+
+    fn levels() -> Vec<(String, String)> {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/levels");
+        let read = |path: &str| {
+            (
+                path.to_owned(),
+                std::fs::read_to_string(dir.join(path)).unwrap(),
+            )
+        };
+        [
+            "creda.toml",
+            "modules/acc.ron",
+            "modules/levels.ron",
+            "modules/step.ron",
+        ]
+        .map(read)
+        .to_vec()
+    }
+
+    #[test]
+    fn the_values_are_those_of_the_level_looked_at() {
+        let mut live = Live::open(&levels(), false, &[]).unwrap();
+        live.clock("clk", 10).unwrap();
+        live.set("rst", "1").unwrap();
+        live.cycles(2).unwrap();
+        live.set("rst", "0").unwrap();
+        live.set("d", "0x13").unwrap();
+        live.cycles(5).unwrap();
+        // The top, to begin with: its own ports and nets, by ID.
+        let top = live.state_json();
+        assert_eq!(top["look"], "");
+        assert_eq!(top["values"].as_object().unwrap().len(), 10);
+        assert_eq!(top["values"]["p_wide"], "01011111");
+
+        // One level down, each of the two: the same IDs, other values,
+        // and of other widths.
+        live.look("u_big");
+        let big = live.state_json();
+        assert_eq!(big["look"], "u_big");
+        assert_eq!(big["values"].as_object().unwrap().len(), 8);
+        assert_eq!(big["values"]["p_q"], "01011111");
+        live.look("u_small");
+        let little = live.state_json();
+        assert_eq!(little["values"]["p_q"], "1111");
+        assert_ne!(big["values"]["n_next"], little["values"]["n_next"]);
+        // Two down.
+        live.look("u_small/u_calc");
+        let step = live.state_json();
+        assert_eq!(
+            (&step["look"], &step["values"]["n_sum"]),
+            (&json!("u_small/u_calc"), &json!("0010"))
+        );
+        // The inputs and outputs are the top's whatever is looked at.
+        assert_eq!(step["inputs"], top["inputs"]);
+        assert_eq!(step["outputs"], top["outputs"]);
+        assert_eq!(step["time"], 70);
+
+        // The past is of the level looked at too.
+        live.look("u_big");
+        assert_eq!(live.values_at_json(4)["p_q"], "xxxxxxxx");
+        assert_eq!(live.values_at_json(30)["p_q"], "00010011");
+        live.look("");
+        assert_eq!(live.values_at_json(30)["p_wide"], "00010011");
+        assert_eq!(live.values_at_json(30).as_object().unwrap().len(), 10);
+        // A path to nowhere has no values, and is no error.
+        live.look("u_gone/u_calc");
+        let nowhere = live.state_json();
+        assert_eq!(nowhere["values"].as_object().unwrap().len(), 0);
+        assert_eq!(nowhere["time"], 70);
     }
 
     #[test]

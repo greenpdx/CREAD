@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::draw::{Item, Scene, Style, Values};
+use crate::draw::{Item, Scene, Style, Target, Values};
 use crate::edit::{Command, Document};
 use crate::expr::Expr;
 use crate::geometry::{dangling_ends, disagreements, runs_along, unrouted};
@@ -191,6 +191,10 @@ pub struct Editor {
     /// The input port last pressed and let go where it was, while
     /// simulating, until it is asked for.
     pressed_input: Option<Id>,
+    /// The values of the module's parameters as the instance it is
+    /// being looked at as, if it is looked at as one. Without, its own
+    /// defaults.
+    context: Option<BTreeMap<String, u64>>,
 }
 
 /// The corners of a path from one point to another along the grid: the
@@ -250,6 +254,7 @@ impl Editor {
             revision: 0,
             values: None,
             pressed_input: None,
+            context: None,
         };
         editor.fit();
         editor
@@ -296,6 +301,62 @@ impl Editor {
 
     pub fn module(&self) -> &Module {
         self.document.module()
+    }
+
+    /// Shows the module as an instance of it: its parameters have these
+    /// values, and its widths follow from them. With `None`, as itself,
+    /// with its defaults.
+    pub fn set_context(&mut self, context: Option<BTreeMap<String, u64>>) {
+        // Drawn again only if the values are other than they were: as
+        // the top, or as an instance that gives none, they are the
+        // defaults it had.
+        let before = self.params();
+        self.context = context;
+        if self.params() != before {
+            self.changed();
+        }
+    }
+
+    /// The values of the module's parameters as it is being shown.
+    pub fn params(&self) -> BTreeMap<String, u64> {
+        match &self.context {
+            Some(context) => context.clone(),
+            None => self.document.module().default_params(),
+        }
+    }
+
+    /// The instance drawn at a point of the screen, if one is there.
+    pub fn instance_at(&self, x: f64, y: f64) -> Option<Id> {
+        let found = self
+            .scene
+            .pick(self.view.to_sheet((x, y)), PICK / self.view.zoom);
+        match found {
+            Some(Target::Instance(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The one instance that is selected, if one is and nothing else.
+    pub fn selected_instance(&self) -> Option<&Id> {
+        let mut selected = self.selection.iter();
+        let (Some(id), None) = (selected.next(), selected.next()) else {
+            return None;
+        };
+        let instances = &self.document.module().instances;
+        instances.iter().any(|each| each.id == *id).then_some(id)
+    }
+
+    /// Selects one thing by its ID, if it is there, and nothing else.
+    pub fn select(&mut self, id: &str) {
+        self.selection.clear();
+        if self.document.module().ids().any(|each| each == id) {
+            self.selection.insert(id.to_owned());
+        }
+    }
+
+    /// True while a wire is being drawn.
+    pub fn wiring(&self) -> bool {
+        matches!(self.state, State::Wiring { .. })
     }
 
     pub fn view(&self) -> &View {
@@ -465,7 +526,7 @@ impl Editor {
     /// anything selected that is no longer there.
     fn changed(&mut self) {
         self.revision += 1;
-        self.scene = Scene::new(self.document.module(), &self.parts);
+        self.scene = Scene::of_instance(self.document.module(), &self.parts, &self.params());
         let module = self.document.module();
         let known: BTreeSet<&str> = module.ids().collect();
         self.selection.retain(|id| known.contains(id.as_str()));
@@ -1620,9 +1681,23 @@ impl Editor {
                 )
             }
         };
+        // A width that is in terms of the parameters, worked out: for
+        // the instance the module is looked at as, or with its defaults.
+        let params = self.params();
+        let width_here = |width: &Expr| match (width, width.eval(&params)) {
+            (Expr::Int(_), _) | (_, Err(_)) => None,
+            (_, Ok(bits)) => Some(fixed(
+                match self.context {
+                    Some(_) => "width here",
+                    None => "width by default",
+                },
+                &bits.to_string(),
+            )),
+        };
         let signal = |id: &str| -> Properties {
             if let Some(port) = module.ports.iter().find(|port| port.id == id) {
                 let mut fields = port_fields(port);
+                fields.extend(width_here(&port.width));
                 fields.push(probe_field(id));
                 return Properties {
                     title: format!("port {}", port.name),
@@ -1634,12 +1709,16 @@ impl Editor {
                 Some(net) => Properties {
                     title: format!("net {}", net.name),
                     id: net.id.clone(),
-                    fields: vec![
-                        text("name", "name", &net.name),
-                        text("width", "width", &net.width.to_string()),
-                        text("note", "note", &net.note),
-                        probe_field(id),
-                    ],
+                    fields: [
+                        Some(text("name", "name", &net.name)),
+                        Some(text("width", "width", &net.width.to_string())),
+                        width_here(&net.width),
+                        Some(text("note", "note", &net.note)),
+                        Some(probe_field(id)),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
                 },
                 None => Properties::default(),
             }

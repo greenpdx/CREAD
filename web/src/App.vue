@@ -18,6 +18,20 @@ interface Status {
   wires: number;
   nets: number;
   revision: number;
+  /// The instance the module is looked at as: the IDs of the instances
+  /// from the top, or null for none.
+  path: string[] | null;
+  /// The names on the way there, the top's first.
+  trail: { name: string; of: string }[];
+  /// The ways in, where it is looked at as none.
+  ways: { path: string[]; label: string }[];
+}
+interface TreeNode {
+  name: string;
+  of: string;
+  path: string[];
+  current: boolean;
+  children: TreeNode[];
 }
 interface ModuleEntry {
   name: string;
@@ -53,6 +67,8 @@ const SHORTCUTS: [string, string][] = [
   ["W", "draw a wire"],
   ["R", "turn what is selected, or what is being placed"],
   ["B, or a double click", "add a point to a wire, or remove a bend"],
+  ["Enter, or a double click", "go into the selected instance of a module"],
+  ["U", "go up, out of the instance"],
   ["Delete", "remove what is selected"],
   ["Enter", "end a wire in the open"],
   ["Escape, or the right button", "give up the wire, then the tool"],
@@ -79,6 +95,19 @@ const status = ref<Status | null>(null);
 const projectName = ref("");
 const dirty = ref(false);
 const modules = ref<ModuleEntry[]>([]);
+const tree = ref<TreeNode[]>([]);
+// The tree of instances as rows, each with how deep it is.
+const treeRows = computed(() => {
+  const rows: { node: TreeNode; depth: number }[] = [];
+  const walk = (nodes: TreeNode[], depth: number) => {
+    for (const node of nodes) {
+      rows.push({ node, depth });
+      walk(node.children, depth + 1);
+    }
+  };
+  walk(tree.value, 0);
+  return rows;
+});
 const palette = ref<PaletteEntry[]>([]);
 const properties = ref<Properties | null>(null);
 const problems = ref<Problem[]>([]);
@@ -149,9 +178,11 @@ function paint() {
   origin.value = [project.origin_x(), project.origin_y()];
   const now = JSON.parse(project.status()) as Status;
   status.value = now;
-  const key = `${now.revision} ${now.module} ${now.selection.join(" ")}`;
+  const where = now.path === null ? "-" : now.path.join("/");
+  const key = `${now.revision} ${now.module} ${where} ${now.selection.join(" ")}`;
   if (key !== seen) {
     seen = key;
+    tree.value = JSON.parse(project.tree()) as TreeNode[];
     projectName.value = project.name;
     dirty.value = project.dirty();
     modules.value = JSON.parse(project.modules()) as ModuleEntry[];
@@ -169,6 +200,9 @@ function paint() {
     // The circuit changed under a simulation: it starts again.
     if (simulating.value && project.circuit() !== simCircuit) {
       void openSim();
+    } else if (simulating.value && where !== looking) {
+      // Another level is on the sheet: its values are asked for.
+      void look();
     }
   }
   drawn.value = true;
@@ -201,11 +235,16 @@ function resize() {
     // net changing every cycle, to see how a large one simulates.
     const made = (name: string) => /^(\d+)x(\d+)$/.exec(new URLSearchParams(location.search).get(name) ?? "");
     const [grid, registers] = [made("grid"), made("registers")];
+    // `?project=levels` opens a project kept with the application: a
+    // design of three levels.
+    const kept = new URLSearchParams(location.search).get("project");
     project = grid
       ? Project.grid(Number(grid[1]), Number(grid[2]), width, height, Date.now())
       : registers
         ? Project.registers(Number(registers[1]), Number(registers[2]), width, height, Date.now())
-        : Project.sample(width, height, Date.now());
+        : kept
+          ? Project.kept(kept, width, height, Date.now())
+          : Project.sample(width, height, Date.now());
   }
   repaint();
 }
@@ -261,11 +300,19 @@ function up(event: PointerEvent) {
   repaint();
 }
 
+/// Goes to the module at the end of a path of instances from the top.
+function go(path: string[]) {
+  void attempt(() => project?.go(path));
+}
+
+/// A double click on an instance of a module goes into it.
 /// A double click on a wire does what B does: a point, or a bend gone.
 function twice(event: MouseEvent) {
-  if (status.value?.tool === "select") {
-    project?.pointer_move(event.offsetX, event.offsetY);
-    project?.key("b", false, false);
+  if (status.value?.tool === "select" && project) {
+    if (!project.double_click(event.offsetX, event.offsetY)) {
+      project.pointer_move(event.offsetX, event.offsetY);
+      project.key("b", false, false);
+    }
     repaint();
   }
 }
@@ -373,6 +420,9 @@ const simLag = ref(0);
 // The circuit the worker has, as the text Rust gives for it, and whether
 // a newer one is on its way.
 let simCircuit = "";
+// The level the worker was last asked to give the values of: its path,
+// or "-" for none.
+let looking = "";
 let opening = false;
 let asked = 0;
 
@@ -392,11 +442,43 @@ function show(state: SimState | null) {
 const sheetTime = ref<number | null>(null);
 let showing = 0;
 
+/// Tells the worker which level is on the sheet, and shows what it
+/// answers. A module looked at as no instance has no values.
+async function look() {
+  if (!project || !simulator || !sim.value || simError.value) {
+    return;
+  }
+  const path = project.sim_path() ?? null;
+  looking = path ?? "-";
+  if (path === null) {
+    project.clear_values();
+    repaint();
+    return;
+  }
+  try {
+    const state = await simulator.look(path);
+    // While a run is going its own messages show where it has got to.
+    if (!running.value) {
+      show(state);
+    }
+  } catch {
+    // The simulation went away under the request.
+  }
+}
+
 /// Puts values on the sheet: what the signals carry now, or, with the
 /// waveform's cursor in the past, what they carried then.
 async function showValues() {
   const state = sim.value;
   if (!state || !project || !simulator) {
+    return;
+  }
+  // What the worker sent is of one level. If another is on the sheet
+  // now, or none, it is not drawn; the values asked for are on their
+  // way.
+  if (project.sim_path() !== state.look) {
+    project.clear_values();
+    repaint();
     return;
   }
   const mine = ++showing;
@@ -460,6 +542,11 @@ async function openSim() {
     try {
       show(await simulator.open(paths, texts, sim.value?.zero ?? false, keep));
       simError.value = "";
+      // A simulation opens looking at the top.
+      looking = "";
+      if (project.sim_path() !== "") {
+        void look();
+      }
     } catch (error) {
       // Not a circuit as it stands. The sheet shows no values, and the
       // next change to it is tried again.
@@ -983,6 +1070,18 @@ onBeforeUnmount(() => {
           <button id="add-module" type="submit" title="Add a module with this name">Add</button>
         </form>
       </section>
+      <section v-if="treeRows.length > 0" id="tree">
+        <h2>Instances</h2>
+        <ul>
+          <li :class="{ on: status?.path?.length === 0 }">
+            <button type="button" class="name" title="The top module" @click="go([])">{{ status?.trail[0]?.name ?? modules.find((entry) => entry.top)?.name }}</button>
+          </li>
+          <li v-for="row in treeRows" :key="row.node.path.join('/')" :class="{ on: row.node.current }" :data-path="row.node.path.join('/')" :style="{ paddingLeft: `${0.25 + (row.depth + 1) * 0.75}rem` }">
+            <button type="button" class="name" :title="`Go into ${row.node.name}, a ${row.node.of}`" @click="go(row.node.path)">{{ row.node.name }}</button>
+            <span class="top">{{ row.node.of }}</span>
+          </li>
+        </ul>
+      </section>
       <section id="palette">
         <template v-for="group in groups" :key="group.name">
           <h2>{{ group.name }}</h2>
@@ -1014,6 +1113,20 @@ onBeforeUnmount(() => {
         @dblclick="twice"
         @contextmenu.prevent
       />
+      <nav v-if="status && (status.path === null || status.path.length > 0)" id="trail">
+        <template v-if="status.path !== null">
+          <template v-for="(step, index) in status.trail" :key="index">
+            <span v-if="index > 0" class="sep">›</span>
+            <button type="button" :class="{ on: index === status.trail.length - 1 }" :title="index === 0 ? 'The top module' : `${step.name}, a ${step.of}`" @click="go(status.path.slice(0, index))">{{ step.name }}</button>
+          </template>
+          <span class="note">{{ status.module }} · U goes up</span>
+        </template>
+        <template v-else>
+          <span class="note">{{ status.module }}, as no one instance<template v-if="status.ways.length > 0">; go in through</template></span>
+          <button v-for="way in status.ways" :key="way.path.join('/')" type="button" :data-way="way.path.join('/')" @click="go(way.path)">{{ way.label }}</button>
+          <span v-if="status.ways.length === 0" class="note">: it is not used under the top</span>
+        </template>
+      </nav>
       <div v-if="simulating" id="wave" :style="{ height: `${waveHeight}px` }">
         <div id="wave-divider" title="Drag to make the waveform taller or shorter" @pointerdown="($event.target as Element).setPointerCapture($event.pointerId)" @pointermove="divide" />
         <div id="wave-bar">
@@ -1076,7 +1189,8 @@ onBeforeUnmount(() => {
           <p v-if="sim.cycle === null" class="note">make an input a clock to step or run</p>
         </div>
         <p v-if="simError" id="sim-error">{{ simError }}</p>
-        <p v-else-if="sim && status?.module !== project?.top()" class="note">values are on the top module</p>
+        <p v-else-if="sim && status?.path === null" id="sim-nowhere" class="note">{{ status.module }} is shown as no one instance of it, so there are no values on its wires: choose one above the sheet</p>
+        <p v-else-if="sim && status && status.path !== null && status.path.length > 0" id="sim-inside" class="note">the wires show the values inside {{ status.trail.slice(1).map((step) => step.name).join(".") }}; the inputs and outputs here are the top module's</p>
         <p v-if="sim && sim.from > 0" id="sim-from" class="note">the history starts at time {{ sim.from }}: what was before it was dropped to keep it to {{ Math.round(sim.history / 1048576) }} MB</p>
         <p v-if="sheetTime !== null" id="sim-then">
           the sheet shows time {{ sheetTime }}, where the cursor is
@@ -1206,6 +1320,66 @@ aside {
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+#sheet {
+  position: relative;
+}
+/* Over the top of the sheet, so that the canvas is the size it was. */
+#trail {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid #26303a;
+  border-radius: 4px;
+  background: #101418e0;
+  font-size: 0.8rem;
+}
+#trail button {
+  padding: 0 0.35rem;
+  font-size: 0.8rem;
+}
+#trail button.on {
+  color: #f0b72f;
+}
+#trail .sep,
+#trail .note {
+  color: #8b949e;
+}
+#tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+#tree li {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 4px;
+}
+#tree li.on {
+  background: #18212b;
+}
+#tree .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  background: none;
+  border-color: transparent;
+  padding-left: 0.25rem;
+}
+#tree li.on .name {
+  color: #f0b72f;
+}
+#tree .top {
+  color: #8b949e;
+  font-size: 0.75rem;
+  padding-right: 0.25rem;
 }
 #sheet > canvas {
   flex: 1;

@@ -10,10 +10,11 @@
 
 use std::collections::BTreeMap;
 
+use crate::draw::Values;
 use crate::edit::Command;
 use crate::editor::Editor;
 use crate::library;
-use crate::model::{Module, Project};
+use crate::model::{Id, Module, Project};
 use crate::symbol::Parts;
 
 /// True if `name` can name a module: letters, digits and `_`, not
@@ -101,6 +102,12 @@ pub struct Workspace {
     editors: BTreeMap<String, Editor>,
     /// The module on screen.
     current: String,
+    /// The instance the module on screen is looked at as: the IDs of
+    /// the instances from the top down to it, none for the top itself.
+    /// `None` when it is looked at as no instance, as a module is that
+    /// was opened by its name and is used more than once, or not at
+    /// all.
+    view: Option<Vec<Id>>,
     size: (f64, f64),
     seed: u64,
     /// Goes up when modules come and go, as an editor's does for edits.
@@ -127,6 +134,7 @@ impl Workspace {
             current: project.top.clone(),
             top: project.top.clone(),
             editors: BTreeMap::new(),
+            view: Some(Vec::new()),
             size: (width, height),
             seed,
             revision: 0,
@@ -150,6 +158,7 @@ impl Workspace {
         if !opened.editors.contains_key(&opened.top) {
             return Err(format!("there is no module `{}`", opened.top));
         }
+        opened.settle();
         Ok(opened)
     }
 
@@ -306,13 +315,66 @@ impl Workspace {
                 self.redo();
                 true
             }
+            // Into the one instance that is selected, if it is of a
+            // module; and up one.
+            ("Enter", false) if !self.editor().wiring() => {
+                match self.editor().selected_instance().cloned() {
+                    Some(instance) => self.enter_or_say(&instance),
+                    None => false,
+                }
+            }
+            ("u" | "U", false) if !self.editor().wiring() => self.leave(),
             _ => self.edit(|editor| editor.key(key, ctrl, shift)),
+        }
+    }
+
+    /// Goes into an instance, or leaves why not to be read.
+    fn enter_or_say(&mut self, instance: &str) -> bool {
+        match self.enter(instance) {
+            Ok(()) => true,
+            Err(why) => {
+                self.message = Some(why);
+                false
+            }
+        }
+    }
+
+    /// A double click at a point of the screen: on an instance of a
+    /// module it goes in. Returns false if it was on anything else,
+    /// which is then the editor's to deal with.
+    pub fn double_click(&mut self, x: f64, y: f64) -> bool {
+        let Some(instance) = self.editor().instance_at(x, y) else {
+            return false;
+        };
+        let module = self.editor().module();
+        let of = module.instances.iter().find(|each| each.id == instance);
+        match of.is_some_and(|instance| self.editors.contains_key(&instance.of)) {
+            true => self.enter_or_say(&instance),
+            false => false,
         }
     }
 
     pub fn resize(&mut self, width: f64, height: f64) {
         self.size = (width, height);
         self.edit(|editor| editor.resize(width, height));
+    }
+
+    /// Gives the module on screen what its ports and nets carry, to
+    /// draw on its wires, if it is looked at as an instance; and takes
+    /// values away from every other module, and from this one with
+    /// `None`.
+    pub fn show_values(&mut self, values: Option<Values>) {
+        let shown = match self.view {
+            Some(_) => values,
+            None => None,
+        };
+        for (name, editor) in &mut self.editors {
+            if *name != self.current && editor.values().is_some() {
+                editor.set_values(None);
+            }
+        }
+        let editor = self.editors.get_mut(&self.current);
+        editor.expect("the module on screen").set_values(shown);
     }
 
     // ---- parts ----
@@ -330,6 +392,11 @@ impl Workspace {
 
     /// Gives every editor the modules as they are now.
     fn refresh_parts(&mut self) {
+        self.refresh_parts_only();
+        self.settle();
+    }
+
+    fn refresh_parts_only(&mut self) {
         let names: Vec<String> = self.editors.keys().cloned().collect();
         for name in names {
             let parts = self.parts_for(&name);
@@ -343,16 +410,211 @@ impl Workspace {
     // ---- modules ----
 
     /// Puts a module on screen, drawn from the others as they are now.
+    /// It is looked at as the instance it was being looked at as, if it
+    /// was; or else as the top, if it is the top; or as its one
+    /// instance, if the design has just one; or as none.
     pub fn show(&mut self, name: &str) -> Result<(), String> {
         if !self.editors.contains_key(name) {
             return Err(format!("there is no module `{name}`"));
         }
-        self.refresh_parts();
+        self.refresh_parts_only();
         let size = self.size;
-        self.current = name.to_owned();
+        let before = (
+            std::mem::replace(&mut self.current, name.to_owned()),
+            self.view.clone(),
+        );
         let editor = self.editors.get_mut(name).expect("just seen");
         editor.resize(size.0, size.1);
+        self.settle();
+        if before != (self.current.clone(), self.view.clone()) {
+            // What is on screen is something else now: the values that
+            // were being drawn are not its values.
+            self.show_values(None);
+        }
         Ok(())
+    }
+
+    // ---- in and out ----
+
+    /// The instance the module on screen is looked at as: the IDs of
+    /// the instances from the top down to it, none for the top itself.
+    /// `None` when it is looked at as no instance.
+    pub fn path(&self) -> Option<&[Id]> {
+        self.view.as_deref()
+    }
+
+    /// The module at the end of a path from the top, with the values
+    /// of its parameters there, if the path leads anywhere.
+    fn at(&self, path: &[Id]) -> Option<(&str, BTreeMap<String, u64>)> {
+        let mut module = self.editors.get(&self.top)?.module();
+        let mut values = module.default_params();
+        for step in path {
+            let instance = module.instances.iter().find(|each| each.id == *step)?;
+            let child = self.editors.get(&instance.of)?.module();
+            // What the instance gives, worked out where it is, and the
+            // child's own defaults for the rest.
+            let mut inside = BTreeMap::new();
+            for param in &child.params {
+                let given = instance.params.get(&param.name);
+                let value = match given {
+                    Some(given) => given.eval(&values).ok()?,
+                    None => param.default.eval(&inside).ok()?,
+                };
+                inside.insert(param.name.clone(), value);
+            }
+            (module, values) = (child, inside);
+        }
+        Some((module.name.as_str(), values))
+    }
+
+    /// Every way from the top down to a module: for each, the IDs of
+    /// the instances, and their names joined by dots. At most `most`
+    /// of them.
+    pub fn ways_to(&self, name: &str, most: usize) -> Vec<(Vec<Id>, String)> {
+        let mut ways = Vec::new();
+        if name == self.top {
+            ways.push((Vec::new(), String::new()));
+        }
+        let mut open = vec![(self.top.as_str(), Vec::new(), String::new(), 0)];
+        while let Some((module, path, label, depth)) = open.pop() {
+            // A file may hold a loop; nothing sound is this deep.
+            if depth > 64 || ways.len() >= most {
+                break;
+            }
+            let Some(module) = self.editors.get(module).map(Editor::module) else {
+                continue;
+            };
+            for instance in module.instances.iter().rev() {
+                if !self.editors.contains_key(&instance.of) {
+                    continue;
+                }
+                let mut path: Vec<Id> = path.clone();
+                path.push(instance.id.clone());
+                let label = match label.is_empty() {
+                    true => instance.name.clone(),
+                    false => format!("{label}.{}", instance.name),
+                };
+                open.push((instance.of.as_str(), path, label, depth + 1));
+            }
+            // What was just pushed is looked at next; note those that
+            // are instances of the module asked for.
+            for instance in &module.instances {
+                if instance.of == name && self.editors.contains_key(name) {
+                    let mut way: Vec<Id> = path.clone();
+                    way.push(instance.id.clone());
+                    let label = match label.is_empty() {
+                        true => instance.name.clone(),
+                        false => format!("{label}.{}", instance.name),
+                    };
+                    ways.push((way, label));
+                }
+            }
+        }
+        ways.truncate(most);
+        ways
+    }
+
+    /// The way to what is on screen, from the top: for each step the
+    /// name of the instance, or of the top module for the first, and
+    /// the module it is an instance of. Empty when the module on screen
+    /// is looked at as no instance.
+    pub fn trail(&self) -> Vec<(String, String)> {
+        let Some(path) = &self.view else {
+            return Vec::new();
+        };
+        let mut trail = vec![(self.top.clone(), self.top.clone())];
+        let mut module = self.editors.get(&self.top).map(Editor::module);
+        for step in path {
+            let instance =
+                module.and_then(|module| module.instances.iter().find(|each| each.id == *step));
+            let Some(instance) = instance else {
+                break;
+            };
+            trail.push((instance.name.clone(), instance.of.clone()));
+            module = self.editors.get(&instance.of).map(Editor::module);
+        }
+        trail
+    }
+
+    /// Goes into an instance of the module on screen: the module it is
+    /// an instance of is shown, as that instance. An instance of a
+    /// block of the library has nothing inside to show.
+    pub fn enter(&mut self, instance: &str) -> Result<(), String> {
+        let module = self.editor().module();
+        let found = module.instances.iter().find(|each| each.id == instance);
+        let found = found.ok_or_else(|| format!("there is no instance `{instance}` here"))?;
+        if !self.editors.contains_key(&found.of) {
+            return Err(match library::block(&found.of) {
+                Some(_) => format!(
+                    "`{}` is a `{}`, a block of the library: there is nothing inside it to show",
+                    found.name, found.of
+                ),
+                None => format!("there is no module `{}`", found.of),
+            });
+        }
+        let (of, id) = (found.of.clone(), found.id.clone());
+        // Entered from a module looked at as no instance, what is
+        // inside is looked at as none either.
+        let inside = self.view.clone().map(|mut path| {
+            path.push(id);
+            path
+        });
+        self.view = inside;
+        self.show(&of)
+    }
+
+    /// Goes up one: the module that holds the instance being looked at
+    /// is shown, with that instance selected. Returns false at the top,
+    /// or where nothing is looked at as an instance.
+    pub fn leave(&mut self) -> bool {
+        let Some(mut path) = self.view.clone() else {
+            return false;
+        };
+        let Some(left) = path.pop() else {
+            return false;
+        };
+        if self.go(&path).is_err() {
+            return false;
+        }
+        self.edit(|editor| editor.select(&left));
+        true
+    }
+
+    /// Shows the module at the end of a path from the top, as the
+    /// instance there.
+    pub fn go(&mut self, path: &[Id]) -> Result<(), String> {
+        let (name, _) = self.at(path).ok_or("there is no such instance")?;
+        let name = name.to_owned();
+        self.view = Some(path.to_vec());
+        self.show(&name)
+    }
+
+    /// Holds the view to what there is: after anything that may have
+    /// changed the modules, or which is on screen. The module on screen
+    /// is given the values of its parameters as it is looked at.
+    fn settle(&mut self) {
+        let leads_here =
+            |path: &Vec<Id>| self.at(path).is_some_and(|(name, _)| name == self.current);
+        if !self.view.as_ref().is_some_and(leads_here) {
+            let mut ways = self.ways_to(&self.current, 2);
+            self.view = match ways.len() {
+                1 => ways.pop().map(|(path, _)| path),
+                _ => None,
+            };
+        }
+        let context = self
+            .view
+            .as_ref()
+            .and_then(|path| self.at(path))
+            .map(|(_, values)| values);
+        let editors = self.editors.iter_mut();
+        for (name, editor) in editors {
+            // Only what is on screen is looked at as anything.
+            editor.set_context(match *name == self.current {
+                true => context.clone(),
+                false => None,
+            });
+        }
     }
 
     /// Why `name` cannot be the name of a new module, if it cannot.

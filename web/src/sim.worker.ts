@@ -30,6 +30,10 @@ export type Request =
   /// The run so far as the text of a VCD file, or what has been done to
   /// the inputs as the text of a bench file. A run in hand goes on.
   | { id: number; kind: "vcd" }
+  /// Chooses the level whose values the state has: the IDs of the
+  /// instances from the top down to it, joined by `/`. A run in hand
+  /// goes on.
+  | { id: number; kind: "look"; path: string }
   | { id: number; kind: "bench" }
   | { id: number; kind: "close" };
 
@@ -122,6 +126,14 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       }
       const text = request.kind === "at" ? live.values_at(request.time) : request.kind === "vcd" ? live.vcd() : request.kind === "bench" ? live.bench() : live.window(request.request);
       post({ id: request.id, window: text });
+      return;
+    }
+    if (request.kind === "look") {
+      if (!live) {
+        throw new Error("nothing is being simulated");
+      }
+      live.look(request.path);
+      post({ id: request.id, state: live.state() });
       return;
     }
     // Whatever else is asked, a run in hand ends first.

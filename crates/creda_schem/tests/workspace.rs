@@ -384,3 +384,247 @@ fn a_module_is_not_placed_inside_itself_however_far_down() {
     assert_eq!(work.module("middle").unwrap().instances.len(), 0);
     assert_eq!(place(&mut work, "leaf", "middle"), (1, None));
 }
+
+/// The value of a field of what is selected, by its label.
+fn field(work: &Workspace, label: &str) -> Option<String> {
+    let fields = work.editor().properties().fields;
+    let found = fields.into_iter().find(|field| field.label == label);
+    found.map(|field| field.value)
+}
+
+fn ids(path: &[&str]) -> Vec<String> {
+    path.iter().map(|step| (*step).to_owned()).collect()
+}
+
+#[test]
+fn an_instance_is_entered_and_left_and_the_way_is_kept() {
+    let mut work = open(&levels());
+    let trail = |work: &Workspace| -> Vec<String> {
+        let steps = work.trail().into_iter();
+        steps.map(|(name, of)| format!("{name}:{of}")).collect()
+    };
+    assert_eq!((work.current(), work.path()), ("levels", Some(&[][..])));
+    assert_eq!(trail(&work), ["levels:levels"]);
+
+    // Into `big`, an `acc`, and into the `step` inside it.
+    work.enter("u_big").unwrap();
+    assert_eq!(work.current(), "acc");
+    assert_eq!(work.path(), Some(&ids(&["u_big"])[..]));
+    work.enter("u_calc").unwrap();
+    assert_eq!(work.current(), "step");
+    assert_eq!(work.path(), Some(&ids(&["u_big", "u_calc"])[..]));
+    assert_eq!(trail(&work), ["levels:levels", "big:acc", "calc:step"]);
+
+    // Up one, and the instance that was left is what is selected.
+    assert!(work.leave());
+    assert_eq!((work.current(), trail(&work).len()), ("acc", 2));
+    assert_eq!(work.editor().selection().collect::<Vec<_>>(), ["u_calc"]);
+    assert!(work.leave());
+    assert_eq!(work.current(), "levels");
+    assert_eq!(work.editor().selection().collect::<Vec<_>>(), ["u_big"]);
+    assert!(!work.leave(), "the top is not left");
+
+    // Straight to anywhere by its path, as the path above the sheet
+    // and the tree of instances do.
+    work.go(&ids(&["u_small", "u_calc"])).unwrap();
+    assert_eq!(trail(&work), ["levels:levels", "little:acc", "calc:step"]);
+    assert_eq!(
+        work.go(&ids(&["u_calc"])).unwrap_err(),
+        "there is no such instance"
+    );
+    assert_eq!(
+        work.go(&ids(&["u_small", "u_gone"])).unwrap_err(),
+        "there is no such instance"
+    );
+    assert_eq!(work.current(), "step", "a path to nowhere changes nothing");
+
+    // What has nothing inside is not entered, and why is said.
+    work.go(&[]).unwrap();
+    assert_eq!(
+        work.enter("u_and").unwrap_err(),
+        "`and_both` is a `and`, a block of the library: there is nothing inside it to show"
+    );
+    assert_eq!(
+        work.enter("u_gone").unwrap_err(),
+        "there is no instance `u_gone` here"
+    );
+    assert_eq!(work.current(), "levels");
+}
+
+#[test]
+fn a_module_is_drawn_with_the_widths_of_the_instance_it_is_entered_through() {
+    let mut work = open(&levels());
+    let widths = |work: &mut Workspace| {
+        work.edit(|editor| editor.select_signal("n_next"));
+        (
+            field(work, "width").unwrap(),
+            field(work, "width here"),
+            field(work, "width by default"),
+        )
+    };
+    // Through `big`, eight bits; through `little`, four. The width as
+    // it is written is the same for both: it is the module's.
+    work.enter("u_big").unwrap();
+    assert_eq!(widths(&mut work), ("W".into(), Some("8".into()), None));
+    assert_eq!(work.editor().params()["W"], 8);
+    work.enter("u_calc").unwrap();
+    work.edit(|editor| editor.select_signal("n_sum"));
+    assert_eq!(
+        field(&work, "width here").as_deref(),
+        Some("8"),
+        "and so on down"
+    );
+    work.go(&ids(&["u_small"])).unwrap();
+    assert_eq!(widths(&mut work), ("W".into(), Some("4".into()), None));
+    work.enter("u_calc").unwrap();
+    work.edit(|editor| editor.select_signal("p_y"));
+    assert_eq!(field(&work, "width here").as_deref(), Some("4"));
+    // A width that is a plain number needs no working out.
+    work.edit(|editor| editor.select_signal("p_sub"));
+    assert_eq!(
+        (field(&work, "width").as_deref(), field(&work, "width here")),
+        (Some("1"), None)
+    );
+
+    // A parameter set to one makes its buses wires, where it is one:
+    // the drawing of the same module differs by the way in.
+    let buses = |work: &Workspace| {
+        let items = creda_schem::draw::dump(&work.editor().items());
+        items
+            .lines()
+            .filter(|line| line.starts_with("line bus "))
+            .count()
+    };
+    work.go(&ids(&["u_small"])).unwrap();
+    let four = buses(&work);
+    assert!(four > 0);
+    work.go(&[]).unwrap();
+    assert!(work.edit(|editor| editor.set("u_small", "param:W", "1")));
+    work.go(&ids(&["u_small"])).unwrap();
+    assert_eq!(buses(&work), 0, "one bit wide, nothing in it is a bus");
+    work.go(&ids(&["u_big"])).unwrap();
+    assert_eq!(buses(&work), four, "and through the other it is as it was");
+    assert!(work.undo());
+}
+
+#[test]
+fn a_module_opened_by_its_name_is_seen_as_its_one_instance_or_as_none() {
+    let mut work = open(&levels());
+    // `acc` is used twice: opened by name it is no one of them.
+    work.show("acc").unwrap();
+    assert_eq!(work.path(), None);
+    assert!(work.trail().is_empty());
+    work.edit(|editor| editor.select_signal("n_next"));
+    assert_eq!(
+        (
+            field(&work, "width here"),
+            field(&work, "width by default").as_deref()
+        ),
+        (None, Some("4"))
+    );
+    // The ways in are there to choose from.
+    let ways = |work: &Workspace, name: &str| -> Vec<String> {
+        let ways = work.ways_to(name, 10).into_iter();
+        ways.map(|(path, label)| format!("{label} {}", path.join("/")))
+            .collect()
+    };
+    let mut to_acc = ways(&work, "acc");
+    to_acc.sort();
+    assert_eq!(to_acc, ["big u_big", "little u_small"]);
+    let mut to_step = ways(&work, "step");
+    to_step.sort();
+    assert_eq!(
+        to_step,
+        ["big.calc u_big/u_calc", "little.calc u_small/u_calc"]
+    );
+    assert_eq!(ways(&work, "levels"), [" "]);
+    assert_eq!(work.ways_to("step", 1).len(), 1);
+    // Entered from where nothing is an instance, what is inside is
+    // none either; and there is nowhere up to go.
+    work.enter("u_calc").unwrap();
+    assert_eq!((work.current(), work.path()), ("step", None));
+    assert!(!work.leave());
+
+    // The top by name is the top. A module used once is that instance.
+    work.show("levels").unwrap();
+    assert_eq!(work.path(), Some(&[][..]));
+    work.edit(|editor| {
+        editor.select("u_small");
+        editor.key("Delete", false, false)
+    });
+    assert_eq!(ways(&work, "acc"), ["big u_big"]);
+    work.show("acc").unwrap();
+    assert_eq!(work.path(), Some(&ids(&["u_big"])[..]));
+    work.show("step").unwrap();
+    assert_eq!(work.path(), Some(&ids(&["u_big", "u_calc"])[..]));
+    // The instance looked through is taken away: undo brings back the
+    // other, and now there are two, and this is neither.
+    work.show("levels").unwrap();
+    work.go(&ids(&["u_big"])).unwrap();
+    assert!(work.undo());
+    assert_eq!(work.current(), "levels", "the step undone was there");
+    work.go(&ids(&["u_small"])).unwrap();
+    assert!(work.redo());
+    assert_eq!(work.current(), "levels");
+    assert!(work.undo());
+}
+
+#[test]
+fn what_is_done_inside_one_instance_is_done_to_the_module_and_so_to_every_instance() {
+    let mut work = open(&levels());
+    work.go(&ids(&["u_big"])).unwrap();
+    assert!(work.edit(|editor| editor.set("n_any", "name", "some_set")));
+    // Through the other instance it is the same module, changed.
+    work.go(&ids(&["u_small"])).unwrap();
+    work.edit(|editor| editor.select_signal("n_any"));
+    assert_eq!(field(&work, "name").as_deref(), Some("some_set"));
+    assert_eq!(work.path(), Some(&ids(&["u_small"])[..]));
+    // Undone from here, it is undone there, and the way in is kept.
+    assert!(work.undo());
+    assert_eq!(work.path(), Some(&ids(&["u_small"])[..]));
+    work.go(&ids(&["u_big"])).unwrap();
+    work.edit(|editor| editor.select_signal("n_any"));
+    assert_eq!(field(&work, "name").as_deref(), Some("any"));
+}
+
+#[test]
+fn keys_and_a_double_click_go_in_and_out() {
+    let mut work = open(&levels());
+    // Where `big` is on the screen: the middle of its body.
+    let spot = |work: &Workspace, x: f64, y: f64| {
+        let view = work.editor().view();
+        (
+            (x - view.origin.0) * view.zoom,
+            (y - view.origin.1) * view.zoom,
+        )
+    };
+    let (x, y) = spot(&work, 22.0, 5.0);
+    assert_eq!(work.editor().instance_at(x, y).as_deref(), Some("u_big"));
+    assert!(work.double_click(x, y));
+    assert_eq!(work.path(), Some(&ids(&["u_big"])[..]));
+    // `U` goes up; Enter, with an instance selected, goes in.
+    assert!(work.key("u", false, false));
+    assert_eq!(work.current(), "levels");
+    assert!(work.key("Enter", false, false), "what was left is selected");
+    assert_eq!(work.path(), Some(&ids(&["u_big"])[..]));
+    assert!(work.key("U", false, false));
+    assert!(!work.key("u", false, false), "nowhere up from the top");
+
+    // A double click on a block of the library, on a wire or on
+    // nothing is not the project's: the editor has it, to bend a wire.
+    let (x, y) = spot(&work, 32.0, 9.0);
+    assert_eq!(work.editor().instance_at(x, y).as_deref(), Some("u_and"));
+    assert!(!work.double_click(x, y));
+    let (x, y) = spot(&work, 30.0, 4.0);
+    assert!(!work.double_click(x, y), "a wire");
+    let (x, y) = spot(&work, 35.0, 20.0);
+    assert!(!work.double_click(x, y), "nothing");
+    assert_eq!(work.current(), "levels");
+    // Enter on a block says why not; with nothing selected it is not a key
+    // of the project's at all.
+    work.edit(|editor| editor.select("u_and"));
+    assert!(!work.key("Enter", false, false));
+    assert!(work.message().unwrap().contains("nothing inside it"));
+    work.edit(|editor| editor.select("w_wide"));
+    assert!(!work.key("Enter", false, false));
+}

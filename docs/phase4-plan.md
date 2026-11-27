@@ -1,6 +1,6 @@
 # CReda Phase 4 Plan: Hierarchy
 
-Agreed Nov 27, 2026. H0, H1 and H2 are done.
+Agreed Nov 27, 2026. H0 to H3 are done.
 
 ## Outcome
 
@@ -168,6 +168,80 @@ Deliberate breaks: 7, all caught.
 - The page still shows values and probes of the top only. H3 and H4.
 - `creda play` prints the final value of every signal at every level, which for a large design is long.
 
+## In and out at H3
+
+### Going in, and back
+
+| To do this | Do this |
+| --- | --- |
+| Go into an instance of a module | double click it; or select it and press Enter; or press its name in the tree of instances, at the left |
+| Go up one | `U`; the instance that was left is then what is selected |
+| Go anywhere on the way | press its name in the path above the sheet |
+| See a module as one of its instances | open it by its name; if the design has several instances of it, the ways in are offered above the sheet |
+
+The path is shown above the sheet whenever what is on it is not the top: `levels › big › calc`, each a button. It lies over the top of the canvas, which is the size it was.
+
+A double click on a wire still adds or removes a bend, and on a block of the library does nothing: there is nothing inside one.
+
+### What an instance is to the page
+
+What is on the sheet is a module, looked at as an instance: the IDs of the instances from the top down to it. That decides two things.
+
+- **Widths.** A width written in terms of the module's parameters is worked out with the values that instance gives them. A wire that is a bus through one instance may be a single wire through another. The properties of a port or net show the width as it is written, which is the module's, and under it the width here.
+- **Values.** While simulating, the wires carry the values of that instance. The inputs and outputs in the panel are the top module's whatever is on the sheet, and the panel says whose values the wires show.
+
+A module opened by its name is looked at as the top, if it is the top; as its one instance, if the design has one only; and otherwise as none, with its default parameters and no values. The panel says why there are none.
+
+An edit made inside is an edit to the module, so to every instance of it. It restarts a run or not by the rule of phase 3, and the sheet stays where it was.
+
+A press on an input port changes it only at the top. Inside an instance an input is whatever is connected to it outside.
+
+### How the values get there
+
+The worker is told which level is on the sheet, by its path, and from then on its state has the values of that level, with the path so that the page can tell an answer that is for a level it has since left. Telling it does not end a run. The cursor of the waveform, moved into the past, shows the level on the sheet as it was then.
+
+### Also here
+
+- `?project=levels` after the address opens the design of three levels, which is kept with the application as the counter is.
+
+### Checks
+
+Natively (`creda_schem/tests/workspace.rs`, and the tests of `creda_web`):
+
+| What | Result |
+| --- | --- |
+| Into `big`, into the `step` inside it, and up twice | the module and the path at each point; what was left is selected; the top is not left |
+| Straight to a path; a path to nowhere | there; refused, and nothing changes |
+| A block of the library entered | refused: "there is nothing inside it to show" |
+| `next` of `acc`, through `big` and through `little` | width `W` both times; 8 here, 4 there; and so on down into each `step` |
+| `little` given a width of one | nothing in it is drawn as a bus; through `big` it is drawn as before |
+| `acc` opened by its name | no instance, no path, the default width, and the two ways in; with one instance taken away, it is the one that is left |
+| A net renamed through `big` | renamed through `little`; undone from there, undone here, and the way in kept |
+| `U`, Enter, and a double click on an instance, a block, a wire and nothing | in and out as the table above says |
+| The worker's state looking at the top, at each `acc`, at a `step`, and at nowhere | the IDs of that level with its values: `q` is 0x5f in one and 0xf in the other; the past likewise; nowhere has none |
+| A press on `rst` at the top, and on the `rst` of an instance | the first is an input pressed; the second is not |
+
+In a browser (`web/tests/levels.mjs`, run by `cargo xtask ci`):
+
+| What | Result |
+| --- | --- |
+| `step` renamed from its properties; a taken name; Ctrl+Z | the list of modules follows; refused with why; every name as it was and nothing unsaved |
+| `sub` made the first port of `acc`; Ctrl+Z | the sheet of `levels` lists what no longer meets; undone, it shows `acc` and says so, and the sheet above is whole |
+| With 0x30 in the wide register and nothing in the narrow: into `big`, out by the path, into `little` | the wire `any` is bright in one and dim in the other, read from its pixels; `next` is 8 bits here and 4 there |
+| Down again into the `step` of `little`; `U`; Enter | the path has three steps; up one with the step selected; in again |
+| The net `any` renamed inside `little` | the run starts again and the sheet is still inside `little`; through `big`, by the tree, it has the new name; undone, the old |
+| `acc` opened by its name from another module | no instance: plain wires, the panel says why, the two ways in; through one, its values are back |
+| A run at 100 cycles a second, watched from inside `big`, then from inside `little` | the run goes on across the move, and each shows its own |
+
+Deliberate breaks: 18, all caught: 17 by the native tests, and one in the worker, which no longer took the level it was told, by the browser test.
+
+### Left for later
+
+- A probe is still of the top module. `P` inside an instance puts a probe in that module's file, which shows only if it is the top. H4.
+- The tree of instances does not fold. A design with hundreds of instances of modules is a long list.
+- A module looked at as no instance is not simulated at all there; choosing a way in is one press, but the page could choose the first.
+- Going in keeps the view the module had when it was last on screen, not one that follows the instance on the sheet above.
+
 ## Decisions this plan makes
 
 Each is a suggestion until the plan is agreed.
@@ -278,7 +352,7 @@ H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. 
 | H0 | done Nov 27, 2026 |
 | H1 | done Nov 27, 2026 |
 | H2 | done Nov 27, 2026 |
-| H3 | not started |
+| H3 | done Nov 27, 2026 |
 | H4 | not started |
 | H5 | not started |
 | H6 | not started |

@@ -40,8 +40,11 @@ export interface SimState {
   from: number;
   /// The memory the worker has taken in all, in bytes.
   memory: number;
-  /// The bits of every port and net of the top module, by ID.
+  /// The bits of every port and net of the level being looked at, by
+  /// ID, and which level that is: its path, the IDs of the instances
+  /// from the top joined by `/`, empty for the top.
   values: Record<string, string>;
+  look: string;
   inputs: SimInput[];
   outputs: SimOutput[];
 }
@@ -108,6 +111,12 @@ export class Simulator {
   /// its ID. A run in hand goes on.
   async at(time: number): Promise<Record<string, string>> {
     return JSON.parse((await this.ask({ kind: "at", time })) as string) as Record<string, string>;
+  }
+
+  /// Chooses the level whose values the state has, by its path. A run
+  /// in hand goes on.
+  async look(path: string): Promise<SimState> {
+    return (await this.ask({ kind: "look", path })) as SimState;
   }
 
   /// The run so far as the text of a VCD file, and what has been done
