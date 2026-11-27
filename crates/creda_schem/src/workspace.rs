@@ -565,17 +565,9 @@ impl Workspace {
                         *held = to.clone();
                     }
                 }
-                // What is in the lists under the old name is now under
-                // the new one.
-                for entry in self.done.iter_mut().chain(&mut self.undone) {
-                    for change in &mut entry.0 {
-                        if let Change::Edit(name) = change
-                            && *name == from
-                        {
-                            *name = to.clone();
-                        }
-                    }
-                }
+                // Steps made under the old name are not looked at again
+                // until this one is taken back, and it has that name
+                // again: the lists are gone through in order.
                 Change::Name { from: to, to: from }
             }
             Change::Top(name) => Change::Top(std::mem::replace(&mut self.top, name)),

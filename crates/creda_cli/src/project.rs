@@ -81,19 +81,39 @@ pub fn play(dir: &Path, bench: &Path, vcd: Option<&Path>) -> Result<(), String> 
 }
 
 /// Compares the ports of a project's top module in a VCD file with a
-/// reference.
-pub fn same(dir: &Path, vcd: &Path, reference: &Path, scope: &str) -> Result<(), String> {
+/// reference; with `inside`, also every port and net of every instance
+/// below the top that the reference names by the same path.
+pub fn same(
+    dir: &Path,
+    vcd: &Path,
+    reference: &Path,
+    scope: &str,
+    inside: bool,
+) -> Result<(), String> {
     let (_, project) = read(dir)?;
     let top = project
         .modules
         .get(&project.top)
         .ok_or_else(|| format!("there is no module `{}`", project.top))?;
-    let names: Vec<String> = top.ports.iter().map(|port| port.name.clone()).collect();
+    let mut names: Vec<String> = top.ports.iter().map(|port| port.name.clone()).collect();
     let parsed = |path: &Path| -> Result<Vcd, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Vcd::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     };
     let (ours, theirs) = (parsed(vcd)?, parsed(reference)?);
+    let ports = names.len();
+    if inside {
+        // Every name a session of the project has, by its path, that
+        // the reference has too. The top's ports are held to above.
+        let session = creda_live::Session::new(&project, creda_sim::PowerUp::X)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        for signal in session.signals() {
+            let known = theirs.code(&format!("{scope}.{}", signal.name)).is_some();
+            if known && !names.contains(&signal.name) {
+                names.push(signal.name.clone());
+            }
+        }
+    }
     let same = creda_wave::same::compare(&ours, &project.top, &theirs, scope, &names)?;
     match same.difference {
         Some(difference) => Err(format!(
@@ -102,9 +122,13 @@ pub fn same(dir: &Path, vcd: &Path, reference: &Path, scope: &str) -> Result<(),
             same.instants
         )),
         None => {
+            let more = match same.signals - ports {
+                0 => String::new(),
+                more => format!(" and {more} signals inside"),
+            };
             println!(
-                "same: {} ports at {} instants, to time {} {}",
-                same.signals, same.instants, same.last_time, theirs.timescale
+                "same: {ports} ports{more} at {} instants, to time {} {}",
+                same.instants, same.last_time, theirs.timescale
             );
             Ok(())
         }

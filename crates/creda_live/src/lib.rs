@@ -16,4 +16,4 @@ pub mod wave;
 
 pub use bench::{Bench, Step, What, parse_value};
 pub use history::{Column, History};
-pub use session::{Drive, Input, Session, Signal};
+pub use session::{Drive, Input, Session, Signal, key};

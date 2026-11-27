@@ -110,15 +110,12 @@ pub fn window(session: &Session, request: &Request) -> Window {
         .signals
         .iter()
         .map(|id| {
-            let number = session
-                .signals()
-                .iter()
-                .position(|signal| signal.id == *id)?;
+            let number = session.find(id)?;
             let columns =
-                history.window(number, request.from, request.to, request.columns as usize);
+                session.window(number, request.from, request.to, request.columns as usize);
             let at_cursor = request
                 .cursor
-                .and_then(|time| history.value_at(number, time))
+                .and_then(|time| session.value_at(number, time))
                 .map(|value| value.to_string());
             Some(Trace {
                 width: session.signals()[number].width,

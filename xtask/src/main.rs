@@ -706,16 +706,46 @@ fn project_in(dir: &Path, name: &str) -> Result<()> {
     );
 
     // A bench kept with the project must play, from the command line.
+    // What it writes must be what Icarus has, at every level: the
+    // top's ports, and whatever inside the reference names by the same
+    // path. A bench is of registers that power up as X.
     let bench = dir.join("bench.ron");
     if bench.is_file() {
+        let out = root.join("target/played");
+        fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let vcd = out.join(format!("{name}.vcd"));
         let played = must(
             "play",
-            &["play".as_ref(), dir.as_os_str(), bench.as_os_str()],
+            &[
+                "play".as_ref(),
+                dir.as_os_str(),
+                bench.as_os_str(),
+                "--vcd".as_ref(),
+                vcd.as_os_str(),
+            ],
         )?;
         println!(
             "project {name}: {}",
             played.lines().next().unwrap_or_default()
         );
+        let reference = root.join("target/ref").join(name).join("ref.vcd");
+        if reference.is_file() {
+            let same = must(
+                "the bench played, against the reference",
+                &[
+                    "same".as_ref(),
+                    dir.as_os_str(),
+                    vcd.as_os_str(),
+                    "--ref".as_ref(),
+                    reference.as_os_str(),
+                    "--inside".as_ref(),
+                ],
+            )?;
+            println!(
+                "project {name}: the bench played: {}",
+                same.lines().next().unwrap_or_default()
+            );
+        }
     }
 
     let design = root.join("tests/designs").join(name);

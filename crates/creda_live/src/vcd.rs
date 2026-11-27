@@ -12,9 +12,10 @@ use crate::session::Session;
 pub const TIMESCALE: &str = "1ns";
 
 /// Writes the history of a session to `out` as a VCD: every port and
-/// net of the top module, all of them at the time the history starts,
-/// and after that each one when it changes. The scope is `scope`, the
-/// top module's name. The file ends with the time the run has reached.
+/// net of the top module and of every instance below it, all of them at
+/// the time the history starts, and after that each one when it
+/// changes. The outer scope is `scope`, the top module's name, and each
+/// instance is a scope inside the one that holds it. The file ends with the time the run has reached.
 pub fn export(session: &Session, scope: &str, out: impl Write) -> io::Result<()> {
     let paths: Vec<String> = session
         .signals()
@@ -28,9 +29,13 @@ pub fn export(session: &Session, scope: &str, out: impl Write) -> io::Result<()>
         .collect();
     let mut writer = Writer::new(out, TIMESCALE, &vars)?;
     let mut failure = None;
-    session.history().each_change(&mut |time, signal, value| {
-        if failure.is_none() {
-            failure = writer.change(time, signal, &value).err();
+    // A change is of a track, and is written for every signal that has
+    // that track: each name in the file has its own line.
+    session.history().each_change(&mut |time, track, value| {
+        for signal in session.signals_of(track) {
+            if failure.is_none() {
+                failure = writer.change(time, *signal, &value).err();
+            }
         }
     });
     if let Some(error) = failure {

@@ -5,6 +5,7 @@
 //! again. Everything about simulating is in `creda_live`; this is its
 //! face to JavaScript.
 
+use creda_core::value::Value;
 use creda_live::Session;
 use creda_live::bench::write_value;
 use creda_live::session::Drive;
@@ -107,10 +108,13 @@ impl Live {
 
     /// What every port and net carried at a time, by its ID.
     pub fn values_at_json(&self, time: u64) -> Json {
-        let values = self.session.history().values_at(time);
-        let signals = self.session.signals().iter().zip(values);
-        let bits: serde_json::Map<String, Json> = signals
-            .filter_map(|(signal, value)| Some((signal.id.clone(), Json::from(value?.to_string()))))
+        let session = &self.session;
+        let bits: serde_json::Map<String, Json> = session
+            .level(&[])
+            .filter_map(|(number, signal)| {
+                let value = session.value_at(number, time)?;
+                Some((signal.id.clone(), Json::from(value.to_string())))
+            })
             .collect();
         Json::from(bits)
     }
@@ -143,16 +147,18 @@ impl Live {
     /// with their values as they are to be shown.
     pub fn state_json(&self) -> Json {
         let session = &self.session;
-        let values = session.values();
-        let bits: serde_json::Map<String, Json> = session
-            .signals()
+        // The top module's own: what is below it is asked for by level.
+        let values: Vec<(&creda_live::Signal, Value)> = session
+            .level(&[])
+            .map(|(number, signal)| (signal, session.value(number)))
+            .collect();
+        let bits: serde_json::Map<String, Json> = values
             .iter()
-            .zip(&values)
             .map(|(signal, value)| (signal.id.clone(), Json::from(value.to_string())))
             .collect();
         let value_of = |id: &str| {
-            let number = session.signals().iter().position(|signal| signal.id == id);
-            number.map(|number| &values[number])
+            let found = values.iter().find(|(signal, _)| signal.id == id);
+            found.map(|(_, value)| value)
         };
         let inputs: Vec<Json> = session
             .inputs()
@@ -180,10 +186,8 @@ impl Live {
             .collect();
         // The ports that are not inputs, in the order of the drawing:
         // signals are ports first, then nets, whose IDs begin with `n`.
-        let outputs: Vec<Json> = session
-            .signals()
+        let outputs: Vec<Json> = values
             .iter()
-            .zip(&values)
             .filter(|(signal, _)| {
                 signal.id.starts_with("p_")
                     && !session.inputs().iter().any(|input| input.id == signal.id)

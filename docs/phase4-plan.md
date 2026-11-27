@@ -1,6 +1,6 @@
 # CReda Phase 4 Plan: Hierarchy
 
-Agreed Nov 27, 2026. H0 is done; the rest is not started.
+Agreed Nov 27, 2026. H0, H1 and H2 are done.
 
 ## Outcome
 
@@ -76,6 +76,97 @@ Found on the way: `creda power-up` wrote Verilog that did not parse when an inst
 | What does a double click do now, and which keys are free? | A double click with the Select tool adds a bend to the wire under it, and on anything else says there is no wire there. Enter is used only while a wire is being drawn. `U` is free | As decided: a double click on an instance of a module enters it, on a wire it still bends; Enter with an instance selected enters; `U` leaves |
 | How much history do all levels make? | By signal, not much more than the top makes now, since most names below the top are signals the level above already has. What decides it is the design's size. From the reference waveform of PicoRV32 running its benchmark: about 530 bytes a cycle for its 559 named signals, so the cap of 256 MB holds about 480,000 cycles | Record everything, as decided. A design the size of a small processor keeps its last half million cycles; the measurement on a generated hierarchy stays at H8 |
 | Can lowering put a Yosys netlist in place of an instance? | Yes, and with little new. The reader of Yosys JSON gives the same bit level form that lowering a drawing gives, with ports in their declared order, memories and initial values among what it carries; that is how every design of `tests/designs` reaches the simulator. A Verilog block is its modules added to the design, and an instance whose kind is its top | H7 is the command, the two files, the part and its symbol, and the check that the two files agree. Yosys's own names for modules with parameters (`$paramod...`) stay inside the block and are not shown |
+
+## Steps across modules at H1
+
+### The workspace
+
+The modules being edited, each in its editor, are now held in `creda_schem` (`Workspace`), not in the page's wrapper, with one list of what has been done across all of them. Everything about it is tested natively.
+
+| What | How it is now |
+| --- | --- |
+| Undo and redo | the project's. Ctrl+Z takes back the last step whichever module it was in, shows that module, and says so when it was not the one on screen. It was each module's own |
+| Adding and removing a module, changing the top | steps like any other, and undone like any other. A module brought back by undo has what was in it, and its own earlier steps |
+| Renaming a module | one step: the module's name, the `of` of every instance of it in every other module, the name it is kept under and so its file, and the top if it is the top. In the page it is the first of a module's properties, shown when nothing is selected |
+| A name that cannot be | refused with why, and nothing changes: taken, a block of the library, not letters digits and `_` |
+| Every sheet that holds a module | is drawn from it as it is after every step, not only when it is next shown |
+
+### The interface of a module
+
+| What | How |
+| --- | --- |
+| The order of the ports | a port's properties have its place among the ports, from 1; setting it moves the port. The order of the ports is the order of the pins down each side of the symbol, and the order in the file |
+| The side of a pin | a port's properties have a side: auto, left or right. Auto is by direction, inputs left and the rest right, as before |
+| On the sheets that hold the module | the pins move. A wire that no longer meets its pin is listed among that sheet's problems, as after any change to a module under its instances. No connection is lost: they are by name |
+| In the file | `side: Left` or `side: Right` on the port's line, and nothing when it is auto. A project with one is format 3; without, it is written as before |
+
+### What is refused
+
+- **A module inside itself.** Placing one is refused, however far down the loop would close, and the refusal names the way round: "`leaf` cannot hold `main`: `main` holds `middle` holds `leaf`, which would then hold itself". Such modules are not in the palette of the module they cannot go in. An instance already in a file is still drawn.
+- **A dot in a name** of a port, net or instance, since a dot is what joins the names of a path.
+
+### Checks
+
+| What | Result |
+| --- | --- |
+| `acc` of `levels`, which is used twice, renamed | its file under the new name; two lines of `levels` change and nothing else; the same circuit. One undo: every file as it was. Redo: renamed again |
+| The top renamed | still the top, still on screen; undone, as it was |
+| Seven steps in three modules and across them, then undone one by one and redone | at each point every file is what it was at that point; each undo shows the module it changed; a new step forgets what was undone |
+| `sub` made the first port of `acc` | the first pin on the left of both instances on the sheet of `levels`, the others each one down; that sheet lists what no longer meets; undone, it is whole |
+| `zero` put on the left | last on the left; the file has `side: Left`, reads back the same, and the project is format 3; set to auto, format 1 again |
+| `main` placed in `leaf`, which `middle` holds, which `main` holds | refused, with the way round; so is each on the way, and `leaf` in itself. With the instance that made the way undone, it is allowed |
+| In the page's wrapper: a module renamed from its properties | the files to remove and to write are the right ones; a taken name is refused and the status says why; Ctrl+Z leaves nothing unsaved |
+| Random edits, undone exactly | now with ports moved, put on sides, and the module renamed among them |
+
+Deliberate breaks: 20. 19 were caught. The one that was not took away a part of renaming that turned out to do nothing: steps kept under a module's old name were being rewritten to the new, but undo goes back through the steps in order, so a step is never looked at while the name it was made under is not the module's name. That code is gone.
+
+### Left for later
+
+- The page has no browser test of renaming or of a port's place and side yet; they are in the test of H3.
+- A wire left off its pin by a moved port is not redrawn. Routing is phase 6.
+- Undo across modules moves the screen to the module changed. Whether that is wanted every time is to be seen in use.
+
+## Every level at H2
+
+### The session
+
+A session has every port and net of the top module and of every instance below it. Each has the IDs of the instances on the way to it, and a name by that way: `big.calc.sum`. They are in the order of the drawing: the top's, then each instance with what is inside it.
+
+| Asked of a session | Answer |
+| --- | --- |
+| The signals of one level | by the path of instance IDs to it; the empty path is the top |
+| One signal by its key | the path's IDs and its own joined by `/`: `u_big/u_calc/n_sum`. For the top's own it is the ID alone, as before |
+| Its value now, its value at a time, a window of its history | as before, for any of them |
+
+### One history for the same bits
+
+A port of an instance is the same bits as the net it is on outside. Such signals share a track: one place that is looked at after each instant, and one history. `levels` has 38 names and 18 tracks: the top's `wide`, `big.q` and `big.calc.a` are one, the clock is one at all three levels. So recording every level costs what the design costs, not what its names would.
+
+The quick look at a signal, from P7 of phase 3, is by track. Speed is as it was: 6.7 million cycles a second on the counter.
+
+### Files
+
+- `creda play --vcd` writes a scope for each instance inside the scope of what holds it, as Icarus does. A project with no instances of modules writes the bytes it wrote before.
+- `creda same --inside` compares, besides the top's ports, every port and net of every instance that the reference names by the same path.
+- The check of a project in `cargo xtask ci` now plays its bench to a file and compares it so, where there is a reference.
+
+### Checks
+
+| What | Result |
+| --- | --- |
+| `levels` played from its bench, exported, against Icarus | the same on all 38 signals at 29 instants, powered up as X and as zero |
+| From the command line, `creda same --inside` on the same | 7 ports and 31 signals inside |
+| One value of `big.calc.sum` changed in the file | refused, naming it and the time; without `--inside` it is not seen |
+| The order of the signals, a level by its path, a signal by its key | as the tables above say; a path that does not start at the top finds nothing |
+| The two `step`s | 8 bits wide and 4; different values at the same time; unknown before the first clock |
+| What shares a track | the six groups named in the test, and nothing else with them; 18 tracks for 38 names |
+
+Deliberate breaks: 7, all caught.
+
+### Left for later
+
+- The page still shows values and probes of the top only. H3 and H4.
+- `creda play` prints the final value of every signal at every level, which for a large design is long.
 
 ## Decisions this plan makes
 
@@ -185,8 +276,8 @@ H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. 
 | Milestone | Status |
 | --- | --- |
 | H0 | done Nov 27, 2026 |
-| H1 | not started |
-| H2 | not started |
+| H1 | done Nov 27, 2026 |
+| H2 | done Nov 27, 2026 |
 | H3 | not started |
 | H4 | not started |
 | H5 | not started |

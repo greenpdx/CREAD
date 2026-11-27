@@ -3,14 +3,16 @@
 
 use creda_core::elab::elaborate;
 use creda_core::ir::Dir;
-use creda_core::netlist::{Netlist, Part, SignalId};
+use std::collections::HashMap;
+
+use creda_core::netlist::{NamedNet, Netlist, Part, SignalId};
 use creda_core::value::Value;
 use creda_schem::model::Id;
 use creda_schem::{Project, lower};
 use creda_sim::{Engine, Options, PowerUp, Sim};
 
 use crate::bench::{Bench, Step, Unsized, What, parse_value};
-use crate::history::History;
+use crate::history::{Column, History};
 
 /// What an input of the top module is driven by.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -33,14 +35,51 @@ pub struct Input {
     signal: SignalId,
 }
 
-/// A port or net of the top module, and where the simulator has it.
+/// A port or net of the top module, or of an instance at any level
+/// below it, and where the simulator has it.
 #[derive(Clone, Debug)]
 pub struct Signal {
-    /// Its ID in the drawing.
+    /// Its ID in the drawing of its module.
     pub id: Id,
+    /// Its name by the way to it: the names of the instances from the
+    /// top, joined by dots, and then its own, as `big.calc.sum`.
     pub name: String,
     pub width: u32,
+    /// The IDs of the instances from the top down to the one it is in.
+    /// Empty for the top module's own.
+    pub path: Vec<Id>,
+    /// Which history it has. A port of an instance is the same bits as
+    /// the net it is on outside, and the two share one.
+    track: usize,
     parts: Vec<Part>,
+}
+
+/// What names a signal among all of a session's: the IDs of its path
+/// and its own, joined by `/`. For one of the top module it is its ID.
+pub fn key(path: &[Id], id: &str) -> String {
+    let mut key = String::new();
+    for step in path {
+        key.push_str(step);
+        key.push('/');
+    }
+    key.push_str(id);
+    key
+}
+
+impl Signal {
+    /// See [`key`].
+    pub fn key(&self) -> String {
+        key(&self.path, &self.id)
+    }
+}
+
+/// The bits of one or more signals that are the same bits: what is
+/// looked at after each instant, and has one history.
+struct Track {
+    width: u32,
+    parts: Vec<Part>,
+    /// The signals that are these bits, by number.
+    signals: Vec<usize>,
 }
 
 pub struct Session {
@@ -50,14 +89,16 @@ pub struct Session {
     time: u64,
     inputs: Vec<Input>,
     signals: Vec<Signal>,
-    /// For each signal, which input it is, if it is one.
+    tracks: Vec<Track>,
+    /// For each track, which input it is, if it is one.
     input_of: Vec<Option<usize>>,
     log: Vec<Step>,
+    /// By track.
     history: History,
-    /// The values last recorded, of the signals that are not looked at
+    /// The values last recorded, of the tracks that are not looked at
     /// quickly.
     last: Vec<Value>,
-    /// For each signal that is the whole of one signal of the simulator
+    /// For each track that is the whole of one signal of the simulator
     /// of at most 64 bits: that signal. Such a signal is looked at
     /// without a value being built.
     quick: Vec<Option<SignalId>>,
@@ -84,22 +125,55 @@ impl Session {
             .get(&project.top)
             .ok_or_else(|| format!("there is no module `{}`", project.top))?;
 
-        // Every port and net of the drawing is a signal of the same name.
-        let ports = top.ports.iter().map(|port| (&port.id, &port.name));
-        let nets = top.nets.iter().map(|net| (&net.id, &net.name));
+        // Every port and net of the drawing, at every level, is in the
+        // netlist under the names of the instances on the way to it.
+        let named: HashMap<&str, &NamedNet> = netlist
+            .nets
+            .iter()
+            .filter(|net| net.public)
+            .map(|net| (net.name.as_str(), net))
+            .collect();
         let mut signals = Vec::new();
-        for (id, name) in ports.chain(nets) {
-            let net = netlist
-                .nets
-                .iter()
-                .find(|net| net.public && net.name == *name)
-                .ok_or_else(|| format!("`{name}` is drawn but is not in the circuit"))?;
-            signals.push(Signal {
-                id: id.clone(),
-                name: name.clone(),
-                width: net.width,
-                parts: net.parts.clone(),
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut track_of: HashMap<String, usize> = HashMap::new();
+        let mut levels = vec![(top, String::new(), Vec::new())];
+        while let Some((module, prefix, path)) = levels.pop() {
+            let ports = module.ports.iter().map(|port| (&port.id, &port.name));
+            let nets = module.nets.iter().map(|net| (&net.id, &net.name));
+            for (id, name) in ports.chain(nets) {
+                let name = format!("{prefix}{name}");
+                let net = named
+                    .get(name.as_str())
+                    .ok_or_else(|| format!("`{name}` is drawn but is not in the circuit"))?;
+                // Signals that are the same bits share a track.
+                let track = *track_of
+                    .entry(format!("{:?}", net.parts))
+                    .or_insert_with(|| {
+                        tracks.push(Track {
+                            width: net.width,
+                            parts: net.parts.clone(),
+                            signals: Vec::new(),
+                        });
+                        tracks.len() - 1
+                    });
+                tracks[track].signals.push(signals.len());
+                signals.push(Signal {
+                    id: id.clone(),
+                    name,
+                    width: net.width,
+                    path: path.clone(),
+                    track,
+                    parts: net.parts.clone(),
+                });
+            }
+            // The instances of other modules, the first of them next.
+            let inside = module.instances.iter().rev().filter_map(|instance| {
+                let module = project.modules.get(&instance.of)?;
+                let mut path = path.clone();
+                path.push(instance.id.clone());
+                Some((module, format!("{prefix}{}.", instance.name), path))
             });
+            levels.extend(inside);
         }
         let mut inputs = Vec::new();
         for port in top
@@ -124,11 +198,17 @@ impl Session {
             });
         }
         let sim = Session::start(&netlist, power_up, &inputs)?;
-        let input_of = signals
+        // A track is an input if the top module's port for it is one
+        // of its signals.
+        let input_of = tracks
             .iter()
-            .map(|signal| inputs.iter().position(|input| input.id == signal.id))
+            .map(|track| {
+                let ports = track.signals.iter().map(|number| &signals[*number]);
+                let mut tops = ports.filter(|signal| signal.path.is_empty());
+                tops.find_map(|signal| inputs.iter().position(|input| input.id == signal.id))
+            })
             .collect();
-        let quick = signals
+        let quick = tracks
             .iter()
             .map(|signal| match signal.parts[..] {
                 [
@@ -148,6 +228,7 @@ impl Session {
             time: 0,
             inputs,
             signals,
+            tracks,
             input_of,
             log: Vec::new(),
             history: History::new([]),
@@ -162,10 +243,14 @@ impl Session {
     /// Starts the history at time zero, with what every signal is.
     fn begin_history(&mut self) {
         let cap = self.history.cap();
-        self.history = History::new(self.signals.iter().map(|signal| signal.width));
+        self.history = History::new(self.tracks.iter().map(|track| track.width));
         self.history.set_cap(cap);
-        self.last = self.values();
-        self.seen = (0..self.signals.len())
+        self.last = self
+            .tracks
+            .iter()
+            .map(|track| self.sim.read(&track.parts))
+            .collect();
+        self.seen = (0..self.tracks.len())
             .map(|number| self.planes(number).unwrap_or_default())
             .collect();
         for (number, value) in self.last.iter().enumerate() {
@@ -176,7 +261,7 @@ impl Session {
         }
     }
 
-    /// The two planes now of a signal that can be looked at quickly.
+    /// The two planes now of a track that can be looked at quickly.
     fn planes(&self, number: usize) -> Option<(u64, u64)> {
         Some(self.sim.peek_word(self.quick[number]?))
     }
@@ -184,7 +269,7 @@ impl Session {
     /// Records what has changed since it was last asked. A clock is not
     /// recorded: its period gives every edge.
     fn note(&mut self) {
-        for number in 0..self.signals.len() {
+        for number in 0..self.tracks.len() {
             let clocked = self.input_of[number]
                 .is_some_and(|input| matches!(self.inputs[input].drive, Drive::Clock { .. }));
             if clocked {
@@ -200,7 +285,7 @@ impl Session {
                 }
                 continue;
             }
-            let value = self.sim.read(&self.signals[number].parts);
+            let value = self.sim.read(&self.tracks[number].parts);
             if value != self.last[number] {
                 self.history.record(number, self.time, &value);
                 self.last[number] = value;
@@ -208,9 +293,60 @@ impl Session {
         }
     }
 
-    /// What every signal was at every time of the run so far.
+    /// What was at every time of the run so far, kept by track: see
+    /// [`Session::value_at`] and [`Session::window`] for a signal's.
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    /// How many histories there are: fewer than signals, where signals
+    /// are the same bits.
+    pub fn tracks(&self) -> usize {
+        self.tracks.len()
+    }
+
+    /// The signals that have a track's history, by number: more than
+    /// one where they are the same bits.
+    pub fn signals_of(&self, track: usize) -> &[usize] {
+        &self.tracks[track].signals
+    }
+
+    /// What a signal was at a time, if the history reaches back to it.
+    pub fn value_at(&self, number: usize, time: u64) -> Option<Value> {
+        self.history.value_at(self.signals[number].track, time)
+    }
+
+    /// What every signal was at a time.
+    pub fn values_at(&self, time: u64) -> Vec<Option<Value>> {
+        let tracks = self.history.values_at(time);
+        let signals = self.signals.iter();
+        signals.map(|signal| tracks[signal.track].clone()).collect()
+    }
+
+    /// A window of a signal's history in columns: see
+    /// [`History::window`].
+    pub fn window(&self, number: usize, from: u64, to: u64, columns: usize) -> Vec<Column> {
+        let track = self.signals[number].track;
+        self.history.window(track, from, to, columns)
+    }
+
+    /// The number of the signal with this key, if there is one: see
+    /// [`key`].
+    pub fn find(&self, key: &str) -> Option<usize> {
+        let (path, id) = match key.rsplit_once('/') {
+            Some((path, id)) => (path.split('/').collect(), id),
+            None => (Vec::new(), key),
+        };
+        self.signals
+            .iter()
+            .position(|signal| signal.id == id && signal.path == path)
+    }
+
+    /// The signals of one level, each with its number: those of the
+    /// instance at the end of `path`, or of the top for an empty one.
+    pub fn level<'a>(&'a self, path: &'a [Id]) -> impl Iterator<Item = (usize, &'a Signal)> {
+        let all = self.signals.iter().enumerate();
+        all.filter(move |(_, signal)| signal.path == path)
     }
 
     /// Sets the most memory the history may take; see
@@ -251,8 +387,10 @@ impl Session {
         &self.inputs
     }
 
-    /// Every port and net of the top module, ports first, in the order
-    /// of the drawing.
+    /// Every port and net at every level: the top module's first, ports
+    /// then nets in the order of the drawing, and then those of each
+    /// instance of another module, in the order of the instances, each
+    /// followed by what is inside it.
     pub fn signals(&self) -> &[Signal] {
         &self.signals
     }
@@ -269,7 +407,8 @@ impl Session {
             .collect()
     }
 
-    /// The value now of the port or net with this name.
+    /// The value now of the port or net with this name: a name of the
+    /// top module, or one by the way to it, as `big.calc.sum`.
     pub fn value_of(&self, name: &str) -> Option<Value> {
         let number = self.signals.iter().position(|signal| signal.name == name)?;
         Some(self.value(number))

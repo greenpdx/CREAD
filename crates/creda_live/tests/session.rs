@@ -340,14 +340,14 @@ fn the_history_holds_the_whole_run() {
             let mut compared = 0;
             for (time, values) in &settled {
                 let wanted: Vec<Option<Value>> = values.iter().cloned().map(Some).collect();
-                assert_eq!(history.values_at(*time), wanted, "{name} at {time}");
+                assert_eq!(session.values_at(*time), wanted, "{name} at {time}");
                 // And just before the next instant it is still so.
                 let next = settled
                     .range(time + 1..)
                     .next()
                     .map_or(session.time(), |(next, _)| *next);
                 assert_eq!(
-                    history.values_at(next.max(time + 1) - 1),
+                    session.values_at(next.max(time + 1) - 1),
                     wanted,
                     "{name} before {next}"
                 );
@@ -455,7 +455,7 @@ fn a_million_cycles_of_history() {
             .sum()
     });
     timed("every signal at a time", &mut || {
-        history.values_at(end / 3).len() as u64
+        session.values_at(end / 3).len() as u64
     });
     let start = std::time::Instant::now();
     let mut out = Vec::new();
@@ -707,7 +707,7 @@ fn made_registers_change_every_net_on_every_rising_edge() {
             .map(|column| column.changes)
             .sum();
         assert_eq!(changes, 20, "{}", signal.name);
-        assert_eq!(history.value_at(number, 200), Some(session.value(number)));
+        assert_eq!(session.value_at(number, 200), Some(session.value(number)));
     }
     // An inverter after a register is the register inverted.
     let at = |name: &str| session.value_of(name).unwrap().to_string();
@@ -774,7 +774,6 @@ fn a_signal_wider_than_a_word_has_its_history() {
         session.set_text("a", text).unwrap();
     }
     session.wait(3).unwrap();
-    let history = session.history();
     let number = |name: &str| {
         session
             .signals()
@@ -795,16 +794,16 @@ fn a_signal_wider_than_a_word_has_its_history() {
     ] {
         let value = shown(text);
         assert_eq!(
-            history.value_at(a, time),
+            session.value_at(a, time),
             Some(value.clone()),
             "a at {time}"
         );
         assert_eq!(
-            history.value_at(y, time),
+            session.value_at(y, time),
             Some(value.clone()),
             "y at {time}"
         );
-        let inverted = history.value_at(m, time).unwrap();
+        let inverted = session.value_at(m, time).unwrap();
         match value.is_known() {
             true => {
                 let flipped: String = value
@@ -819,7 +818,7 @@ fn a_signal_wider_than_a_word_has_its_history() {
     }
     // Set twice in one instant, and set to what it was: four changes.
     let changes = |signal| -> u64 {
-        let columns = history.window(signal, 0, 16, 1);
+        let columns = session.window(signal, 0, 16, 1);
         columns.iter().map(|column| column.changes).sum()
     };
     assert_eq!((changes(a), changes(m), changes(y)), (3, 3, 3));
@@ -875,7 +874,6 @@ fn a_run_of_bits_of_a_wider_signal_has_its_own_history() {
         session.set_text("a", text).unwrap();
         session.wait(1).unwrap();
     }
-    let history = session.history();
     let number = |name: &str| {
         session
             .signals()
@@ -886,14 +884,14 @@ fn a_run_of_bits_of_a_wider_signal_has_its_own_history() {
     let seen = |name: &str| -> Vec<String> {
         let times = 0..steps.len() as u64;
         times
-            .map(|time| history.value_at(number(name), time).unwrap().to_string())
+            .map(|time| session.value_at(number(name), time).unwrap().to_string())
             .collect()
     };
     assert_eq!(seen("mid"), ["101", "101", "x01", "010", "010"]);
     assert_eq!(seen("low"), ["011", "011", "z11", "011", "011"]);
     // A change to a bit outside the run is no change to it.
     let changes = |name: &str| -> u64 {
-        let columns = history.window(number(name), 0, steps.len() as u64, 1);
+        let columns = session.window(number(name), 0, steps.len() as u64, 1);
         columns.iter().map(|column| column.changes).sum()
     };
     assert_eq!((changes("a"), changes("mid"), changes("low")), (4, 2, 2));

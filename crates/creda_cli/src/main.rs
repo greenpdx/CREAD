@@ -80,6 +80,10 @@ enum Command {
         /// Path of the design instance inside the reference.
         #[arg(long, default_value = "tb.dut")]
         scope: String,
+        /// Compare as well every port and net of every instance below
+        /// the top that the reference names by the same path.
+        #[arg(long)]
+        inside: bool,
     },
     /// Check a project: that every module is well formed and that the
     /// project makes a circuit the simulator can run.
@@ -208,7 +212,8 @@ fn main() -> ExitCode {
             vcd,
             reference,
             scope,
-        } => project::same(&project, &vcd, &reference, &scope),
+            inside,
+        } => project::same(&project, &vcd, &reference, &scope, inside),
         Command::Check { project } => project::check(&project),
         Command::Fmt { project, check } => project::fmt(&project, check),
         Command::Bench {
