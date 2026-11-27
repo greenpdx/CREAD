@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 
 use crate::draw::Values;
 use crate::edit::Command;
-use crate::editor::Editor;
+use crate::editor::{Editor, RADIXES, radix_name};
 use crate::library;
-use crate::model::{Id, Module, Project};
+use crate::model::{Id, Module, Probe, Project, Radix};
 use crate::symbol::Parts;
 
 /// True if `name` can name a module: letters, digits and `_`, not
@@ -295,6 +295,9 @@ impl Workspace {
             self.undone.clear();
         }
         self.counts.insert(name.to_owned(), steps);
+        if steps > before {
+            self.prune();
+        }
         if steps != before {
             // The module may look different from outside now: every
             // sheet that holds it is drawn from it as it is.
@@ -324,6 +327,20 @@ impl Workspace {
                 }
             }
             ("u" | "U", false) if !self.editor().wiring() => self.leave(),
+            // Inside an instance a probe is the top module's, on this
+            // instance's signal; at the top it is the editor's own key.
+            ("p" | "P", false) if self.view.as_ref().is_some_and(|path| !path.is_empty()) => {
+                match self.editor().selected_signal() {
+                    Some(signal) => {
+                        let on = self.probe_here(&signal).is_some();
+                        self.set_probe(&signal, if on { "none" } else { "hex" })
+                    }
+                    None => {
+                        self.message = Some("select a wire or a port to probe".to_owned());
+                        false
+                    }
+                }
+            }
             _ => self.edit(|editor| editor.key(key, ctrl, shift)),
         }
     }
@@ -375,6 +392,150 @@ impl Workspace {
         }
         let editor = self.editors.get_mut(&self.current);
         editor.expect("the module on screen").set_values(shown);
+    }
+
+    // ---- probes ----
+
+    /// The rows of the waveform: the probes of the top module, in
+    /// order. For each its ID, the key of its signal, the name of that
+    /// by the way to it, and how its value is written. The name of one
+    /// whose signal is no longer there says so.
+    pub fn rows(&self) -> Vec<(Id, String, String, Radix)> {
+        let project = self.project();
+        let probes = &self.editors[&self.top].module().probes;
+        probes
+            .iter()
+            .map(|probe| {
+                let name = project.signal_name(&probe.via, &probe.of);
+                let name = name.unwrap_or_else(|| format!("{} (gone)", probe.key()));
+                (probe.id.clone(), probe.key(), name, probe.radix)
+            })
+            .collect()
+    }
+
+    /// The probe on a port or net of the module on screen, as the
+    /// instance it is looked at as, if it has one.
+    pub fn probe_here(&self, signal: &str) -> Option<&Probe> {
+        let path = self.view.as_ref()?;
+        let probes = &self.editors[&self.top].module().probes;
+        probes
+            .iter()
+            .find(|probe| probe.of == signal && probe.via == *path)
+    }
+
+    /// Puts a probe on a port or net of the module on screen, as the
+    /// instance it is looked at as, takes it off with `none`, or sets
+    /// how its value is written: `hex`, `binary`, `decimal` or
+    /// `signed`. The probe is the top module's. Returns false, with
+    /// why to be read, if it was refused.
+    pub fn set_probe(&mut self, signal: &str, radix: &str) -> bool {
+        let Some(path) = self.view.clone() else {
+            self.message = Some(format!(
+                "`{}` is shown as no one instance of it: go in through an instance to probe what is inside",
+                self.current
+            ));
+            return false;
+        };
+        if path.is_empty() {
+            // At the top it is the module's own, as it always was.
+            return self.edit(|editor| editor.set(signal, "probe", radix));
+        }
+        let Some((_, radix)) = RADIXES.iter().find(|(name, _)| *name == radix) else {
+            self.message = Some(format!("`{radix}` is not a way to write a probe's value"));
+            return false;
+        };
+        let top = self.top.clone();
+        let existing = self.probe_here(signal).map(|probe| probe.id.clone());
+        let done = self.edit_in(&top, |editor| {
+            let command = match (existing, radix) {
+                (None, None) => return true,
+                (Some(id), None) => Command::RemoveProbe { id },
+                (Some(probe), Some(radix)) => Command::SetRadix {
+                    probe,
+                    radix: *radix,
+                },
+                (None, Some(radix)) => Command::AddProbe {
+                    index: editor.module().probes.len(),
+                    probe: Probe {
+                        id: editor.fresh('b'),
+                        of: signal.to_owned(),
+                        radix: *radix,
+                        via: path,
+                    },
+                },
+            };
+            editor.run(&[command])
+        });
+        done.unwrap_or(false)
+    }
+
+    /// How the probe on a port or net here writes its value, by name,
+    /// or `none`: what the properties show for it.
+    pub fn probe_field(&self, signal: &str) -> &'static str {
+        self.probe_here(signal)
+            .map_or("none", |probe| radix_name(probe.radix))
+    }
+
+    /// Shows the signal of a row of the waveform, by its key: goes to
+    /// the instance it is in, and selects every wire of it there.
+    pub fn select_row(&mut self, key: &str) -> Result<(), String> {
+        let (path, id) = match key.rsplit_once('/') {
+            Some((path, id)) => (path.split('/').map(str::to_owned).collect(), id),
+            None => (Vec::new(), key),
+        };
+        if self.view.as_ref() != Some(&path) {
+            self.go(&path)?;
+        }
+        self.edit(|editor| editor.select_signal(id));
+        Ok(())
+    }
+
+    /// The probe on the port or net that is selected on the sheet, if
+    /// it has one: the row to mark.
+    pub fn selected_row(&self) -> Option<Id> {
+        let signal = self.editor().selected_signal()?;
+        self.probe_here(&signal).map(|probe| probe.id.clone())
+    }
+
+    /// Takes away the probes of the top module that are on what is no
+    /// longer there: inside an instance that has gone, or on a port or
+    /// net that has. It is part of the step that made them so, and is
+    /// taken back with it.
+    fn prune(&mut self) {
+        // Seldom anything to look for, and looking takes the whole
+        // project: only where a probe is inside an instance.
+        let probes = &self.editors[&self.top].module().probes;
+        if probes.iter().all(Probe::is_own) {
+            return;
+        }
+        let project = self.project();
+        let top = self.top.clone();
+        let Some(module) = project.modules.get(&top) else {
+            return;
+        };
+        let gone = |probe: &&Probe| {
+            !probe.is_own() && project.signal_name(&probe.via, &probe.of).is_none()
+        };
+        let group: Vec<Command> = module
+            .probes
+            .iter()
+            .filter(gone)
+            .map(|probe| Command::RemoveProbe {
+                id: probe.id.clone(),
+            })
+            .collect();
+        if group.is_empty() {
+            return;
+        }
+        let editor = self.editors.get_mut(&top).expect("the top");
+        if editor.run(&group) {
+            self.counts.insert(top.clone(), editor.steps());
+            // Undone first, so that the probes are back before what
+            // they are on is looked for again.
+            if let Some(Entry(changes)) = self.done.last_mut() {
+                changes.insert(0, Change::Edit(top));
+            }
+        }
     }
 
     // ---- parts ----
@@ -607,12 +768,27 @@ impl Workspace {
             .as_ref()
             .and_then(|path| self.at(path))
             .map(|(_, values)| values);
+        // What of it the top module has probes on, where it is looked
+        // at as an instance below the top: marked as probed.
+        let marks: Vec<Id> = match &self.view {
+            Some(path) if !path.is_empty() => {
+                let probes = &self.editors[&self.top].module().probes;
+                let here = probes.iter().filter(|probe| probe.via == *path);
+                here.map(|probe| probe.of.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
         let editors = self.editors.iter_mut();
         for (name, editor) in editors {
             // Only what is on screen is looked at as anything.
-            editor.set_context(match *name == self.current {
+            let shown = *name == self.current;
+            editor.set_context(match shown {
                 true => context.clone(),
                 false => None,
+            });
+            editor.set_marks(match shown {
+                true => marks.clone(),
+                false => Vec::new(),
             });
         }
     }

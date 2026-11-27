@@ -165,6 +165,14 @@ impl Project {
         self.work.show_values(values);
     }
 
+    /// The port or net that properties with this ID are of: itself, or
+    /// for a wire the net it is a wire of.
+    fn signal_of(&self, id: &str) -> String {
+        let wires = &self.editor().module().geometry.wires;
+        let wire = wires.iter().find(|wire| wire.id == id);
+        wire.map_or(id, |wire| wire.net.as_str()).to_owned()
+    }
+
     /// The instances of modules below the top, as a tree: for each its
     /// name, the module it is of, its path, whether it is the one being
     /// looked at, and what is inside it.
@@ -539,6 +547,16 @@ impl Project {
         // With nothing selected the properties are the module's, and
         // its name is first among them. Renaming it is the project's
         // to do: its instances in other modules follow.
+        // Inside an instance, whether a port or net has a probe is the
+        // top module's to say: the probe is on this instance's.
+        if self.work.path().is_some_and(|path| !path.is_empty()) {
+            for field in fields.iter_mut().filter(|field| field["key"] == "probe") {
+                field["value"] = self
+                    .work
+                    .probe_field(&self.signal_of(&properties.id))
+                    .into();
+            }
+        }
         if properties.id.is_empty() && properties.title.starts_with("module ") {
             let name = json!({"key": MODULE_NAME, "label": "name", "value": self.work.current(), "hint": "", "choices": [], "fixed": false});
             fields.insert(0, name);
@@ -558,6 +576,10 @@ impl Project {
                     false
                 }
             };
+        }
+        if key == "probe" {
+            let signal = self.signal_of(id);
+            return self.work.set_probe(&signal, value);
         }
         self.work.edit(|editor| editor.set(id, key, value))
     }
@@ -596,21 +618,14 @@ impl Project {
     }
 
     /// The probes of the top module in the order of their rows, as
-    /// JSON: for each its ID, the ID and the name of the port or net it
-    /// is on, and how its value is written.
+    /// JSON: for each its ID, the key of the port or net it is on,
+    /// which is the IDs of the way to it joined by `/`, the name of
+    /// that by the way to it, as `big.calc.sum`, and how its value is
+    /// written.
     pub fn probes(&self) -> String {
-        let module = self.top_editor().module();
-        let name = |id: &str| {
-            let port = module.ports.iter().find(|port| port.id == id);
-            let net = module.nets.iter().find(|net| net.id == id);
-            port.map(|port| port.name.clone())
-                .or(net.map(|net| net.name.clone()))
-                .unwrap_or_default()
-        };
-        let list: Vec<Value> = module
-            .probes
-            .iter()
-            .map(|probe| json!({"probe": probe.id, "of": probe.of, "name": name(&probe.of), "radix": radix_name(probe.radix)}))
+        let rows = self.work.rows().into_iter();
+        let list: Vec<Value> = rows
+            .map(|(probe, key, name, radix)| json!({"probe": probe, "of": key, "name": name, "radix": radix_name(radix)}))
             .collect();
         Value::from(list).to_string()
     }
@@ -643,24 +658,19 @@ impl Project {
         }
     }
 
-    /// Selects a port or net of the top module on its sheet: every wire
-    /// of it. This is how a row of the waveform shows there.
+    /// Shows the signal of a row of the waveform, by its key: goes to
+    /// the instance it is in, if that is not where the sheet is, and
+    /// selects every wire of it there.
     pub fn select_signal(&mut self, signal: &str) {
-        let top = self.work.top().to_owned();
-        self.work
-            .edit_in(&top, |editor| editor.select_signal(signal));
+        if let Err(why) = self.work.select_row(signal) {
+            self.work.say(why);
+        }
     }
 
-    /// The probe on the port or net that is selected on the top
-    /// module's sheet, if it has one.
+    /// The probe on the port or net that is selected on the sheet, as
+    /// the instance the module is looked at as, if it has one.
     pub fn selected_probe(&self) -> Option<String> {
-        let editor = self.top_editor();
-        let signal = editor.selected_signal()?;
-        let probes = &editor.module().probes;
-        probes
-            .iter()
-            .find(|probe| probe.of == signal)
-            .map(|probe| probe.id.clone())
+        self.work.selected_row()
     }
 
     /// Gives the top module what its ports and nets carry, to draw on
@@ -1378,6 +1388,75 @@ mod tests {
         let (zoom, ox, oy) = (project.zoom(), project.origin_x(), project.origin_y());
         assert!(project.double_click((22.0 - ox) * zoom, (15.5 - oy) * zoom));
         assert_eq!(json(&project.status())["path"], json!(["u_small"]));
+    }
+
+    #[test]
+    fn a_probe_inside_an_instance_is_set_and_shown_from_its_properties() {
+        let mut project = Project::load(
+            &LEVELS.map(|(path, text)| (path.to_owned(), text.to_owned())),
+            800.0,
+            600.0,
+            1,
+        )
+        .unwrap();
+        let probe = |project: &Project| {
+            let properties = json(&project.properties());
+            let fields = properties["fields"].as_array().unwrap().clone();
+            let found = fields.into_iter().find(|field| field["key"] == "probe");
+            found.map(|field| field["value"].as_str().unwrap().to_owned())
+        };
+        // By a wire of the net, as the page has it: the properties are
+        // the net's, and the probe is set on the net.
+        project.go(vec!["u_big".into()]).unwrap();
+        project.work.edit(|editor| editor.select("w_next"));
+        assert_eq!(json(&project.properties())["title"], "net next");
+        assert_eq!(probe(&project).as_deref(), Some("none"));
+        assert!(project.set("n_next", "probe", "decimal"));
+        assert_eq!(probe(&project).as_deref(), Some("decimal"));
+        assert_eq!(
+            json(&project.probes()),
+            json!([{"probe": json(&project.probes())[0]["probe"], "of": "u_big/n_next", "name": "big.next", "radix": "decimal"}])
+        );
+        assert_eq!(
+            project.selected_probe(),
+            json(&project.probes())[0]["probe"]
+                .as_str()
+                .map(str::to_owned)
+        );
+        // The module it is inside has no probe of its own, and through
+        // the other instance the net has none.
+        assert!(!project.file("modules/acc.ron").unwrap().contains("Probe("));
+        assert!(
+            project
+                .file("modules/levels.ron")
+                .unwrap()
+                .contains("via: [\"u_big\"]")
+        );
+        assert!(project.file("creda.toml").unwrap().contains("format = 3"));
+        project.go(vec!["u_small".into()]).unwrap();
+        project.work.edit(|editor| editor.select("w_next"));
+        assert_eq!(
+            (probe(&project).as_deref(), project.selected_probe()),
+            (Some("none"), None)
+        );
+
+        // The row, pressed, is where its signal is.
+        project.go(Vec::new()).unwrap();
+        project.select_signal("u_big/n_next");
+        let status = json(&project.status());
+        assert_eq!(
+            (&status["module"], &status["path"], &status["selection"]),
+            (&json!("acc"), &json!(["u_big"]), &json!(["w_next"]))
+        );
+        // Off by its properties, and the project is format 1 again.
+        assert!(project.set("n_next", "probe", "none"));
+        assert_eq!(json(&project.probes()), json!([]));
+        assert!(project.file("creda.toml").unwrap().contains("format = 1"));
+        // At the top it is as it always was.
+        project.go(Vec::new()).unwrap();
+        assert!(project.set("p_wide", "probe", "hex"));
+        assert_eq!(json(&project.probes())[0]["of"], "p_wide");
+        assert!(project.file("creda.toml").unwrap().contains("format = 2"));
     }
 
     #[test]

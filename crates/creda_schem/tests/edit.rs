@@ -811,6 +811,7 @@ fn random_step(rng: &mut Rng, module: &Module, seed: &mut u64) -> (&'static str,
                     id: fresh_id('b', seed, &taken),
                     of: signal.clone(),
                     radix: [Radix::Hex, Radix::Bin, Radix::Dec, Radix::Signed][rng.below(4)],
+                    via: Vec::new(),
                 };
                 let index = rng.below(module.probes.len() + 1);
                 ("add a probe", vec![Command::AddProbe { index, probe }])

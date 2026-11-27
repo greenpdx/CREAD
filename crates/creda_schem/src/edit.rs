@@ -197,7 +197,8 @@ fn in_use(module: &Module, id: &str) -> Result<(), String> {
     if module.geometry.wires.iter().any(|wire| wire.net == id) {
         return Err(format!("`{id}` still has wires"));
     }
-    match module.probes.iter().any(|probe| probe.of == id) {
+    let probed = |probe: &Probe| probe.is_own() && probe.of == id;
+    match module.probes.iter().any(probed) {
         true => Err(format!("`{id}` still has a probe")),
         false => Ok(()),
     }
@@ -289,6 +290,13 @@ impl Module {
                 let index = index.ok_or(format!("there is no instance `{id}`"))?;
                 if self.geometry.places.iter().any(|place| place.of == *id) {
                     return Err(format!("instance `{id}` is still on the sheet"));
+                }
+                if self
+                    .probes
+                    .iter()
+                    .any(|probe| probe.via.first() == Some(id))
+                {
+                    return Err(format!("instance `{id}` still has probes inside it"));
                 }
                 Ok(Command::AddInstance {
                     instance: self.instances.remove(index),
@@ -396,7 +404,11 @@ impl Module {
                 if keep == absorb {
                     return Err("a net cannot be merged with itself".into());
                 }
-                if self.probes.iter().any(|probe| probe.of == *absorb) {
+                if self
+                    .probes
+                    .iter()
+                    .any(|probe| probe.is_own() && probe.of == *absorb)
+                {
                     return Err(format!("`{absorb}` still has a probe"));
                 }
                 let mut pins = Vec::new();
@@ -541,7 +553,16 @@ impl Module {
             }
             Command::AddProbe { index, probe } => {
                 fresh(self, &probe.id)?;
-                signal(self, &probe.of)?;
+                // One inside an instance is on something of another
+                // module; one of this module's own must be there.
+                match probe.via.first() {
+                    None => {
+                        signal(self, &probe.of)?;
+                    }
+                    Some(first) => {
+                        instance_mut(self, first)?;
+                    }
+                }
                 if *index > self.probes.len() {
                     return Err(format!("there is no probe position {index}"));
                 }

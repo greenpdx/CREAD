@@ -195,6 +195,9 @@ pub struct Editor {
     /// being looked at as, if it is looked at as one. Without, its own
     /// defaults.
     context: Option<BTreeMap<String, u64>>,
+    /// The ports and nets that are probed from outside, as the instance
+    /// the module is looked at as.
+    marks: Vec<Id>,
 }
 
 /// The corners of a path from one point to another along the grid: the
@@ -255,6 +258,7 @@ impl Editor {
             values: None,
             pressed_input: None,
             context: None,
+            marks: Vec::new(),
         };
         editor.fit();
         editor
@@ -526,7 +530,12 @@ impl Editor {
     /// anything selected that is no longer there.
     fn changed(&mut self) {
         self.revision += 1;
-        self.scene = Scene::of_instance(self.document.module(), &self.parts, &self.params());
+        self.scene = Scene::of_instance(
+            self.document.module(),
+            &self.parts,
+            &self.params(),
+            &self.marks,
+        );
         let module = self.document.module();
         let known: BTreeSet<&str> = module.ids().collect();
         self.selection.retain(|id| known.contains(id.as_str()));
@@ -549,6 +558,21 @@ impl Editor {
         let done = self.document.redo();
         self.changed();
         done
+    }
+
+    /// An ID of a kind that nothing in the module has.
+    pub fn fresh(&mut self, kind: char) -> Id {
+        self.new_id(kind, &[])
+    }
+
+    /// Marks these ports and nets as probed from outside: the module is
+    /// looked at as an instance, and these are the signals of it that
+    /// the design's top module has probes on.
+    pub fn set_marks(&mut self, marks: Vec<Id>) {
+        if marks != self.marks {
+            self.marks = marks;
+            self.changed();
+        }
     }
 
     fn new_id(&mut self, kind: char, also: &[Id]) -> Id {
@@ -949,6 +973,13 @@ impl Editor {
                     pin: pin.clone(),
                 });
             }
+            // The probes on what is inside it go with it.
+            let inside = |probe: &&Probe| probe.via.first() == Some(&instance.id);
+            for probe in module.probes.iter().filter(inside) {
+                group.push(Command::RemoveProbe {
+                    id: probe.id.clone(),
+                });
+            }
             group.push(Command::SetPlace {
                 of: instance.id.clone(),
                 place: None,
@@ -962,7 +993,8 @@ impl Editor {
             .iter()
             .filter(|port| self.selection.contains(&port.id))
         {
-            for probe in module.probes.iter().filter(|probe| probe.of == port.id) {
+            let on_it = |probe: &&Probe| probe.is_own() && probe.of == port.id;
+            for probe in module.probes.iter().filter(on_it) {
                 group.push(Command::RemoveProbe {
                     id: probe.id.clone(),
                 });
@@ -1041,9 +1073,11 @@ impl Editor {
                 };
                 // A probe on the net that goes moves to the one that
                 // stays, unless that has one already.
-                let kept = module.probes.iter().any(|probe| probe.of == *keep);
+                let own = module.probes.iter().filter(|probe| probe.is_own());
+                let kept = own.clone().any(|probe| probe.of == *keep);
                 let probed = module.probes.iter().enumerate();
-                for (index, probe) in probed.filter(|(_, probe)| probe.of == *absorb) {
+                let going = |probe: &Probe| probe.is_own() && probe.of == *absorb;
+                for (index, probe) in probed.filter(|(_, probe)| going(probe)) {
                     group.push(Command::RemoveProbe {
                         id: probe.id.clone(),
                     });
@@ -1671,7 +1705,8 @@ impl Editor {
         };
         // Whether it is in the waveform, and how its value is written.
         let probe_field = |id: &str| {
-            let probe = module.probes.iter().find(|probe| probe.of == id);
+            let own = module.probes.iter().filter(|probe| probe.is_own());
+            let probe = { own }.find(|probe| probe.of == id);
             Field {
                 choices: RADIXES.iter().map(|(name, _)| (*name).to_owned()).collect(),
                 ..text(
@@ -1845,7 +1880,8 @@ impl Editor {
                 side,
             }),
             ("probe", _) => {
-                let probe = module.probes.iter().find(|probe| probe.of == id);
+                let own = module.probes.iter().filter(|probe| probe.is_own());
+                let probe = { own }.find(|probe| probe.of == id);
                 let radix = RADIXES.iter().find(|(name, _)| *name == value);
                 match (probe, radix) {
                     (_, None) => Err(format!("`{value}` is not a way to write a probe's value")),
@@ -1862,7 +1898,12 @@ impl Editor {
                         let id = self.new_id('b', &[]);
                         return self.apply(&[Command::AddProbe {
                             index,
-                            probe: Probe { id, of, radix },
+                            probe: Probe {
+                                id,
+                                of,
+                                radix,
+                                via: Vec::new(),
+                            },
                         }]);
                     }
                 }

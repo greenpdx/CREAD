@@ -149,6 +149,21 @@ pub fn check(dir: &Path) -> Result<(), String> {
             problems += 1;
         }
     }
+    // A probe inside an instance is kept in the top module, and what it
+    // is on may have gone from under it.
+    if let Some(top) = project.modules.get(&project.top) {
+        for probe in top.probes.iter().filter(|probe| !probe.is_own()) {
+            if project.signal_name(&probe.via, &probe.of).is_none() {
+                eprintln!(
+                    "creda: module `{}`: probe `{}` is on `{}`, which is not there",
+                    top.name,
+                    probe.id,
+                    probe.key()
+                );
+                problems += 1;
+            }
+        }
+    }
     // Not an error, but a save would lose them.
     for (name, text) in &files.modules {
         if has_comments(text) {

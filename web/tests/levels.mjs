@@ -328,6 +328,98 @@ try {
   // have been run.
   expect("and big has been adding: its clock wire is the top's clock", [await pixel(12, 12), (await output("wide")) !== "30"], [ZERO, true]);
 
+  // ---- A probe inside an instance ----
+
+  // The run so far was not watched. A probe is put on the sum inside
+  // the step inside big, by the key P, and its row has all of the run.
+  const wave = () => page.evaluate(() => JSON.parse(document.querySelector("#waveform").dataset.status));
+  const waveBox = await page.locator("#waveform").boundingBox();
+  const rowNames = async () => (await wave()).rows.map((row) => row.name);
+  expect("no rows yet", await rowNames(), []);
+  await page.click('#tree [data-path="u_big/u_calc"] .name');
+  await settled();
+  await page.click("#fit");
+  await settled();
+  await press(15, 4);
+  expect("the sum inside big's step has no probe", [await texts("#properties h2"), await field("probe")], [["net sum"], "none"]);
+  await page.keyboard.press("p");
+  await settled();
+  await settled();
+  expect("a row, named by the way to it", [await rowNames(), await field("probe")], [["big.calc.sum"], "hex"]);
+  expect("which is a change to the project", await page.getAttribute("#project-name", "data-dirty"), "true");
+  // At 30 the register had 0x10 and was being given 0x10 more.
+  await page.click("#wave-fit");
+  await settled();
+  const cursorTo = async (time) => {
+    const { from, scale } = await wave();
+    await page.mouse.click(waveBox.x + 130 + (time - from) * scale, waveBox.y + 22 + 11);
+    await page.waitForFunction(() => JSON.parse(document.querySelector("#waveform").dataset.status).rows[0]?.value != null, null, { timeout: 5000 }).catch(() => {});
+    const now = await wave();
+    return [Math.abs(now.cursor - time) <= 2, now.rows.map((row) => row.value)];
+  };
+  expect("the whole run is there, though the probe came after it", await cursorTo(30), [true, ["20"]]);
+  await page.click("#sim-now").catch(() => {});
+  await settled();
+
+  // One at the top as well: the two are rows in the order they came.
+  await page.click("#tree li:first-child .name");
+  await settled();
+  await page.click("#fit");
+  await settled();
+  await press(32, 4);
+  await page.keyboard.press("p");
+  await settled();
+  await settled();
+  expect("two rows", await rowNames(), ["big.calc.sum", "wide"]);
+
+  // A press on the name of the first row goes to where its signal is,
+  // two levels down, and selects its wire.
+  const rowName = (row) => page.mouse.click(waveBox.x + 40, waveBox.y + 22 + 22 * (row + 0.5));
+  await rowName(0);
+  await settled();
+  await settled();
+  expect("the row's signal, on its own sheet", [await where(), (await status()).selection], [["step", ["u_big", "u_calc"]], ["w_sum"]]);
+  expect("and the row is the one marked", (await wave()).selected, (await wave()).rows[0].probe);
+  await rowName(1);
+  await settled();
+  await settled();
+  expect("the other row is of the top", [await where(), (await wave()).selected], [["levels", []], (await wave()).rows[1].probe]);
+  // The same net through the other instance is another signal: it has
+  // no probe and marks no row.
+  await page.click('#tree [data-path="u_small/u_calc"] .name');
+  await settled();
+  await page.click("#fit");
+  await settled();
+  await press(15, 4);
+  await settled();
+  expect("the sum inside little's step has none", [await field("probe"), (await wave()).selected], ["none", null]);
+
+  // ---- Saved and opened again ----
+
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);
+  const bytes = await (await download.createReadStream()).toArray();
+  const zip = Buffer.concat(bytes);
+  // The top module's file has the probe with the way to it, and the
+  // project says it is format 3. The files of a zip made here are
+  // stored as they are or deflated; the names at least are plain.
+  expect("the zip has the three modules", ["modules/acc.ron", "modules/levels.ron", "modules/step.ron"].every((name) => zip.includes(name)), true);
+  await page.setInputFiles("#zip-input", { name: "levels.zip", mimeType: "application/zip", buffer: zip });
+  await page.waitForFunction(() => document.querySelector("#project-name")?.dataset.dirty === "false", null, { timeout: 5000 }).catch(() => {});
+  await settled();
+  expect("opened again: the top, nothing unsaved", [await where(), await page.getAttribute("#project-name", "data-dirty")], [["levels", []], "false"]);
+  if ((await page.locator("#waveform").count()) === 0) {
+    await page.click("#sim-toggle");
+  }
+  await page.waitForSelector("#waveform", { timeout: 5000 });
+  await page.waitForFunction(() => JSON.parse(document.querySelector("#waveform").dataset.status ?? "null")?.rows.length === 2, null, { timeout: 5000 }).catch(() => {});
+  expect("the same rows, in the same order", await rowNames(), ["big.calc.sum", "wide"]);
+  await page.click('#tree [data-path="u_big/u_calc"] .name');
+  await settled();
+  await page.click("#fit");
+  await settled();
+  await press(15, 4);
+  expect("and the probe is on the sum inside big's step", await field("probe"), "hex");
+
   expect("no errors on the page", errors, []);
 } finally {
   await browser.close();
@@ -341,4 +433,4 @@ if (failures.length > 0) {
   }
   process.exit(1);
 }
-console.log("levels test passed: a module renamed and a port moved, each undone; two instances of one module entered, with their own values and widths; an edit inside one seen in the other; out by the path, the tree and a key");
+console.log("levels test passed: a module renamed and a port moved, each undone; two instances of one module entered, with their own values and widths; an edit inside one seen in the other; out by the path, the tree and a key; a probe inside an instance, with the whole run, kept through a save");

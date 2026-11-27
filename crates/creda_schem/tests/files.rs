@@ -118,7 +118,8 @@ fn module() -> impl Strategy<Value = Module> {
         Just(Radix::Signed)
     ];
     let probes = prop::collection::vec(
-        (text(), text(), radix).prop_map(|(id, of, radix)| Probe { id, of, radix }),
+        (text(), text(), radix, prop::collection::vec(text(), 0..3))
+            .prop_map(|(id, of, radix, via)| Probe { id, of, radix, via }),
         0..4,
     );
     (

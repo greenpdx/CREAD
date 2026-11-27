@@ -628,3 +628,336 @@ fn keys_and_a_double_click_go_in_and_out() {
     work.edit(|editor| editor.select("w_wide"));
     assert!(!work.key("Enter", false, false));
 }
+
+/// How many probe marks are drawn on the sheet.
+fn marks(work: &Workspace) -> usize {
+    let items = creda_schem::draw::dump(&work.editor().items());
+    items
+        .lines()
+        .filter(|line| line.contains(" probe "))
+        .count()
+}
+
+#[test]
+fn a_probe_inside_an_instance_is_the_top_modules_and_is_on_that_instance_alone() {
+    let mut work = open(&levels());
+    let untouched = (
+        write_module(work.module("acc").unwrap()),
+        write_module(work.module("step").unwrap()),
+    );
+    // The sum inside the step inside `big`, by the key P.
+    work.go(&ids(&["u_big", "u_calc"])).unwrap();
+    work.edit(|editor| editor.select_signal("n_sum"));
+    assert_eq!((work.probe_field("n_sum"), marks(&work)), ("none", 0));
+    assert!(work.key("p", false, false));
+    assert_eq!((work.probe_field("n_sum"), marks(&work)), ("hex", 1));
+
+    // It is kept in the top module, with the way to it. The modules it
+    // is inside are as they were: it is not a probe of every instance.
+    let probes = work.module("levels").unwrap().probes.clone();
+    assert_eq!(probes.len(), 1);
+    assert_eq!(
+        (
+            probes[0].of.as_str(),
+            probes[0].via.clone(),
+            probes[0].key()
+        ),
+        (
+            "n_sum",
+            ids(&["u_big", "u_calc"]),
+            "u_big/u_calc/n_sum".to_owned()
+        )
+    );
+    assert_eq!(
+        (
+            write_module(work.module("acc").unwrap()),
+            write_module(work.module("step").unwrap())
+        ),
+        untouched
+    );
+    // Its row is named by the way to it.
+    let rows = work.rows();
+    assert_eq!(
+        (rows[0].1.as_str(), rows[0].2.as_str()),
+        ("u_big/u_calc/n_sum", "big.calc.sum")
+    );
+    // Through the other instance the same net has none, and no mark.
+    work.go(&ids(&["u_small", "u_calc"])).unwrap();
+    work.edit(|editor| editor.select_signal("n_sum"));
+    assert_eq!((work.probe_field("n_sum"), marks(&work)), ("none", 0));
+    assert_eq!(work.selected_row(), None);
+    // And it may have one of its own, written another way.
+    assert!(work.set_probe("n_sum", "decimal"));
+    assert_eq!(work.rows().len(), 2);
+    assert_eq!(work.rows()[1].2, "little.calc.sum");
+    assert_eq!(work.selected_row(), Some(work.rows()[1].0.clone()));
+    assert!(work.set_probe("n_sum", "signed"));
+    assert_eq!(work.probe_field("n_sum"), "signed");
+    assert_eq!(
+        work.rows().len(),
+        2,
+        "written another way, not another probe"
+    );
+    assert!(!work.set_probe("n_sum", "octal"));
+    assert_eq!(
+        work.message(),
+        Some("`octal` is not a way to write a probe's value")
+    );
+    assert!(work.key("P", false, false), "and off again by the key");
+    assert_eq!((work.rows().len(), marks(&work)), (1, 0));
+
+    // A port of an instance has the ID its module gives it, which the
+    // top may have for a port of its own: `p_clk` is in both. A probe
+    // on the one is not on the other.
+    work.go(&ids(&["u_big"])).unwrap();
+    assert!(work.set_probe("p_clk", "hex"));
+    assert_eq!(work.rows()[1].2, "big.clk");
+    work.go(&[]).unwrap();
+    work.edit(|editor| editor.select_signal("p_clk"));
+    assert_eq!(field(&work, "probe").as_deref(), Some("none"));
+    assert_eq!(work.selected_row(), None);
+    assert_eq!(marks(&work), 0);
+    assert!(work.key("p", false, false));
+    assert_eq!(work.rows().len(), 3);
+    assert_eq!(
+        (work.rows()[2].1.as_str(), work.rows()[2].2.as_str()),
+        ("p_clk", "clk")
+    );
+    assert_eq!(marks(&work), 1);
+    assert_eq!(
+        work.module("levels").unwrap().problems(),
+        Vec::<String>::new()
+    );
+
+    // Looked at as no instance, there is nothing to put a probe on.
+    work.show("step").unwrap();
+    assert!(!work.set_probe("n_sum", "hex"));
+    assert_eq!(
+        work.message(),
+        Some(
+            "`step` is shown as no one instance of it: go in through an instance to probe what is inside"
+        )
+    );
+    assert_eq!(work.rows().len(), 3);
+}
+
+#[test]
+fn a_probe_with_a_way_to_it_is_format_three_and_reads_back() {
+    let mut work = open(&levels());
+    let project = |work: &Workspace| work.project();
+    assert_eq!(format_of(project(&work).modules.values()), 1);
+    // One of the top's own: format 2, as it was before there were
+    // levels, and written as it was.
+    work.edit(|editor| editor.select_signal("p_wide"));
+    assert!(work.key("p", false, false));
+    assert_eq!(format_of(project(&work).modules.values()), 2);
+    let file = write_module(work.module("levels").unwrap());
+    let line = file.lines().find(|line| line.contains("Probe(")).unwrap();
+    assert!(
+        line.ends_with("of: \"p_wide\", radix: Hex),") && !file.contains("via"),
+        "{line}"
+    );
+    assert_eq!(read_module(&file).unwrap(), *work.module("levels").unwrap());
+    assert_eq!(write_module(&read_module(&file).unwrap()), file);
+
+    // One inside: format 3, and the way to it is in the file.
+    work.go(&ids(&["u_small"])).unwrap();
+    assert!(work.set_probe("n_next", "binary"));
+    assert_eq!(format_of(project(&work).modules.values()), 3);
+    let file = write_module(work.module("levels").unwrap());
+    let line = file.lines().rfind(|line| line.contains("Probe(")).unwrap();
+    assert!(
+        line.ends_with("of: \"n_next\", radix: Bin, via: [\"u_small\"]),"),
+        "{line}"
+    );
+    let read = read_module(&file).unwrap();
+    assert_eq!(read, *work.module("levels").unwrap());
+    assert_eq!(write_module(&read), file);
+    // Opened again from its files, the rows are the same, in order.
+    let mut kept = work.project();
+    kept.modules.insert("levels".to_owned(), read);
+    assert_eq!(open(&kept).rows(), work.rows());
+    assert_eq!(
+        work.rows()
+            .iter()
+            .map(|row| row.2.as_str())
+            .collect::<Vec<_>>(),
+        ["wide", "little.next"]
+    );
+    // Taken off, it is format 2 again.
+    assert!(work.set_probe("n_next", "none"));
+    assert_eq!(format_of(project(&work).modules.values()), 2);
+}
+
+#[test]
+fn a_row_shows_its_signal_where_it_is_and_a_signal_marks_its_row() {
+    let mut work = open(&levels());
+    work.go(&ids(&["u_big", "u_calc"])).unwrap();
+    assert!(work.set_probe("n_sum", "hex"));
+    work.go(&ids(&["u_small"])).unwrap();
+    assert!(work.set_probe("p_q", "hex"));
+    work.go(&[]).unwrap();
+    work.edit(|editor| editor.select_signal("p_both"));
+    assert!(work.key("p", false, false));
+    let rows = work.rows();
+    assert_eq!(
+        rows.iter().map(|row| row.2.as_str()).collect::<Vec<_>>(),
+        ["big.calc.sum", "little.q", "both"]
+    );
+
+    // A row pressed: the sheet goes to where its signal is, and every
+    // wire of it is selected there.
+    work.select_row(&rows[0].1).unwrap();
+    assert_eq!(
+        (work.current(), work.path()),
+        ("step", Some(&ids(&["u_big", "u_calc"])[..]))
+    );
+    assert_eq!(work.editor().selection().collect::<Vec<_>>(), ["w_sum"]);
+    assert_eq!(work.selected_row(), Some(rows[0].0.clone()));
+    work.select_row(&rows[1].1).unwrap();
+    assert_eq!(
+        (work.current(), work.path()),
+        ("acc", Some(&ids(&["u_small"])[..]))
+    );
+    assert_eq!(work.selected_row(), Some(rows[1].0.clone()));
+    let selected: Vec<&str> = work.editor().selection().collect();
+    assert!(
+        selected.contains(&"p_q") && selected.contains(&"w_qfb"),
+        "{selected:?}"
+    );
+    work.select_row(&rows[2].1).unwrap();
+    assert_eq!((work.current(), work.path()), ("levels", Some(&[][..])));
+    assert_eq!(work.selected_row(), Some(rows[2].0.clone()));
+    // Already there, the sheet does not move.
+    work.select_row(&rows[2].1).unwrap();
+    assert_eq!(work.current(), "levels");
+    // The same net through the other instance is another signal, and
+    // marks no row.
+    work.go(&ids(&["u_big"])).unwrap();
+    work.edit(|editor| editor.select_signal("p_q"));
+    assert_eq!(work.selected_row(), None);
+    assert_eq!(
+        work.select_row("u_gone/n_sum").unwrap_err(),
+        "there is no such instance"
+    );
+}
+
+#[test]
+fn a_probe_goes_with_what_it_is_on_and_comes_back_with_it() {
+    let mut work = open(&levels());
+    work.go(&ids(&["u_big", "u_calc"])).unwrap();
+    assert!(work.set_probe("n_sum", "hex"));
+    work.go(&ids(&["u_small", "u_calc"])).unwrap();
+    assert!(work.set_probe("n_diff", "hex"));
+    work.go(&ids(&["u_small"])).unwrap();
+    assert!(work.set_probe("n_any", "hex"));
+    let names =
+        |work: &Workspace| -> Vec<String> { work.rows().into_iter().map(|row| row.2).collect() };
+    let all = ["big.calc.sum", "little.calc.diff", "little.any"];
+    assert_eq!(names(&work), all);
+    let before = work.project();
+
+    // The step inside `acc` deleted, which is inside both: the probes
+    // on what was in it go, in the same step, though they are kept in
+    // another module.
+    let delete = |work: &mut Workspace, id: &str| {
+        work.edit(|editor| {
+            editor.select(id);
+            editor.key("Delete", false, false)
+        })
+    };
+    assert!(delete(&mut work, "u_calc"));
+    assert_eq!(names(&work), ["little.any"]);
+    assert!(work.undo(), "one undo");
+    assert_eq!(names(&work), all);
+    assert_eq!(work.project(), before);
+    assert!(work.redo());
+    assert_eq!(names(&work), ["little.any"]);
+    assert!(work.undo());
+
+    // An instance deleted at the top takes the probes inside it.
+    work.go(&[]).unwrap();
+    assert!(delete(&mut work, "u_small"));
+    assert_eq!(names(&work), ["big.calc.sum"]);
+    assert!(work.undo());
+    assert_eq!(work.project(), before);
+
+    // A net that is probed from above is deleted inside: wire first,
+    // then what is on it. The probe goes when the net does.
+    work.go(&ids(&["u_small", "u_calc"])).unwrap();
+    assert!(delete(&mut work, "u_minus"));
+    assert_eq!(names(&work), all, "the net is still there, on nothing");
+    assert!(delete(&mut work, "w_diff"));
+    let diff_there = |work: &Workspace| {
+        work.module("step")
+            .unwrap()
+            .nets
+            .iter()
+            .any(|net| net.id == "n_diff")
+    };
+    if diff_there(&work) {
+        assert_eq!(names(&work), all);
+    } else {
+        assert_eq!(names(&work), ["big.calc.sum", "little.any"]);
+    }
+    while work.undo() {}
+    assert_eq!(work.project(), levels());
+    assert_eq!(names(&work), [] as [&str; 0]);
+}
+
+#[test]
+fn the_commands_hold_a_probe_with_a_way_to_what_it_is_on() {
+    use creda_schem::Command;
+    use creda_schem::model::{Net, Probe, Radix};
+    let mut top = levels().modules["levels"].clone();
+    let probe = |id: &str, via: &[&str], of: &str| Probe {
+        id: id.into(),
+        of: of.into(),
+        radix: Radix::Hex,
+        via: ids(via),
+    };
+    let add = |probe: Probe| Command::AddProbe { index: 0, probe };
+    // The way must start at an instance that is there. What is at the
+    // end of it is another module's, and not this one's to check.
+    assert_eq!(
+        top.apply(&add(probe("b_a", &["u_gone"], "n_next")))
+            .unwrap_err(),
+        "there is no instance `u_gone`"
+    );
+    top.apply(&add(probe("b_a", &["u_big"], "n_spare")))
+        .unwrap();
+    // A net of the top's own with the ID of what is probed inside is
+    // not probed by it: it comes and goes as any net.
+    let spare = Net {
+        id: "n_spare".into(),
+        name: "spare".into(),
+        width: creda_schem::Expr::Int(1),
+        note: String::new(),
+    };
+    top.apply(&Command::AddNet { net: spare }).unwrap();
+    top.apply(&Command::RemoveNet {
+        id: "n_spare".into(),
+    })
+    .unwrap();
+    // The instance on the way does not go while the probe is there.
+    for pin in ["clk", "d", "q", "rst", "sub", "zero"] {
+        let off = Command::Disconnect {
+            instance: "u_big".into(),
+            pin: pin.into(),
+        };
+        top.apply(&off).unwrap();
+    }
+    let lift = Command::SetPlace {
+        of: "u_big".into(),
+        place: None,
+    };
+    top.apply(&lift).unwrap();
+    let remove = Command::RemoveInstance { id: "u_big".into() };
+    assert_eq!(
+        top.apply(&remove).unwrap_err(),
+        "instance `u_big` still has probes inside it"
+    );
+    top.apply(&Command::RemoveProbe { id: "b_a".into() })
+        .unwrap();
+    top.apply(&remove).unwrap();
+}

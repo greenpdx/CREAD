@@ -32,10 +32,12 @@ pub const FORMAT: u32 = 3;
 /// The format a project is written in: the lowest that holds what it
 /// has, so that a project without what a later format added is still
 /// read by earlier versions, and its files do not change. Format 2
-/// added probes. Format 3 added the side of a port.
+/// added probes. Format 3 added the side of a port, and probes on what
+/// is inside an instance.
 pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
     let needs = |module: &Module| {
-        if module.ports.iter().any(|port| port.side != Side::Auto) {
+        let sided = module.ports.iter().any(|port| port.side != Side::Auto);
+        if sided || module.probes.iter().any(|probe| !probe.is_own()) {
             3
         } else if !module.probes.is_empty() {
             2
@@ -231,8 +233,16 @@ pub fn write_module(module: &Module) -> String {
                 Radix::Dec => "Dec",
                 Radix::Signed => "Signed",
             };
+            // The way to it, where it is inside an instance.
+            let via = match probe.via.is_empty() {
+                true => String::new(),
+                false => {
+                    let steps: Vec<String> = probe.via.iter().map(|step| quoted(step)).collect();
+                    format!(", via: [{}]", steps.join(", "))
+                }
+            };
             format!(
-                "Probe(id: {}, of: {}, radix: {radix})",
+                "Probe(id: {}, of: {}, radix: {radix}{via})",
                 quoted(&probe.id),
                 quoted(&probe.of)
             )

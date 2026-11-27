@@ -225,3 +225,45 @@ fn signals_that_are_the_same_bits_share_one_history() {
     assert_eq!(alone, history.bytes());
     assert!(history.bytes() < 18 * 30 * 6, "{}", history.bytes());
 }
+
+#[test]
+fn a_waveform_is_asked_for_by_key_at_any_level() {
+    use creda_live::wave::{Request, window};
+    let session = played(PowerUp::X);
+    let request = Request {
+        signals: vec![
+            "p_wide".into(),
+            "u_big/u_calc/n_sum".into(),
+            "u_small/u_calc/n_sum".into(),
+            "u_calc/n_sum".into(),
+        ],
+        from: 0,
+        to: 140,
+        columns: 14,
+        cursor: Some(70),
+    };
+    let answer = window(&session, &request);
+    let traces: Vec<Option<(u32, Option<String>)>> = answer
+        .traces
+        .iter()
+        .map(|trace| {
+            trace
+                .as_ref()
+                .map(|trace| (trace.width, trace.at_cursor.clone()))
+        })
+        .collect();
+    assert_eq!(
+        traces,
+        [
+            Some((8, Some("01011111".into()))),
+            Some((8, Some("01110010".into()))),
+            Some((4, Some("0010".into()))),
+            None,
+        ]
+    );
+    // The whole run of each: all fourteen columns, from the first.
+    for trace in answer.traces.iter().flatten() {
+        let columns: u32 = trace.stretches.iter().map(|stretch| stretch.count).sum();
+        assert_eq!((trace.stretches[0].from, columns), (0, 14), "{trace:?}");
+    }
+}

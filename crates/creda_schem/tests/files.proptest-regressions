@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0ca17516ef0cc03a7cdb7b25648d132a615501f180802970d4f1c07bb89825b2 # shrinks to module = Module { name: "a", note: "a", params: [], ports: [], instances: [], nets: [], probes: [Probe { id: "a", of: "_", radix: Hex, via: ["a", "a"] }], geometry: Geometry { places: [], wires: [] } }

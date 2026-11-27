@@ -141,10 +141,36 @@ pub enum Radix {
 #[serde(deny_unknown_fields)]
 pub struct Probe {
     pub id: Id,
-    /// The ID of the port or net it is on.
+    /// The ID of the port or net it is on: one of this module's, or,
+    /// with `via`, of the module at the end of that path.
     pub of: Id,
     #[serde(default)]
     pub radix: Radix,
+    /// The IDs of the instances from this module down to the one the
+    /// port or net is in. Empty for one of this module's own. Only the
+    /// probes of the top module are shown, so a path is from the top.
+    /// A file with a probe that has a path is in format 3.
+    #[serde(default)]
+    pub via: Vec<Id>,
+}
+
+impl Probe {
+    /// True if it is on a port or net of the module it is kept in.
+    pub fn is_own(&self) -> bool {
+        self.via.is_empty()
+    }
+
+    /// What names its signal among all of a design's: the IDs of the
+    /// path and of the port or net, joined by `/`.
+    pub fn key(&self) -> String {
+        let mut key = String::new();
+        for step in &self.via {
+            key.push_str(step);
+            key.push('/');
+        }
+        key.push_str(&self.of);
+        key
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Deserialize)]
@@ -186,6 +212,28 @@ pub struct Project {
     /// The module simulation starts from.
     pub top: String,
     pub modules: BTreeMap<String, Module>,
+}
+
+impl Project {
+    /// The name of a port or net by the way to it from the top: the
+    /// names of the instances on a path of their IDs, joined by dots,
+    /// and then its own, as `big.calc.sum`. `None` if the path leads
+    /// nowhere or there is no such port or net at its end.
+    pub fn signal_name(&self, via: &[Id], of: &str) -> Option<String> {
+        let mut module = self.modules.get(&self.top)?;
+        let mut name = String::new();
+        for step in via {
+            let instance = module.instances.iter().find(|each| each.id == *step)?;
+            name.push_str(&instance.name);
+            name.push('.');
+            module = self.modules.get(&instance.of)?;
+        }
+        let port = module.ports.iter().find(|port| port.id == of);
+        let net = module.nets.iter().find(|net| net.id == of);
+        let own = port.map(|port| &port.name).or(net.map(|net| &net.name))?;
+        name.push_str(own);
+        Some(name)
+    }
 }
 
 /// True if `id` is well formed for the kind `kind`: the kind's letter, an
@@ -303,14 +351,16 @@ impl Module {
         let mut probed = BTreeSet::new();
         for probe in &self.probes {
             id(&probe.id, 'b', "a probe", &mut problems);
-            if self.signal_width(&probe.of).is_none() {
+            // One inside an instance is on something of another module:
+            // whether that is there is for the project to say.
+            if probe.is_own() && self.signal_width(&probe.of).is_none() {
                 problems.push(format!(
                     "probe `{}` is on `{}`, which is not a port or net",
                     probe.id, probe.of
                 ));
             }
-            if !probed.insert(&probe.of) {
-                problems.push(format!("`{}` has more than one probe", probe.of));
+            if !probed.insert(probe.key()) {
+                problems.push(format!("`{}` has more than one probe", probe.key()));
             }
         }
 

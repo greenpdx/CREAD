@@ -380,16 +380,18 @@ impl Target {
 impl Scene {
     /// The scene of a module with its own default parameters.
     pub fn new(module: &Module, symbols: &dyn Symbols) -> Scene {
-        Scene::of_instance(module, symbols, &module.default_params())
+        Scene::of_instance(module, symbols, &module.default_params(), &[])
     }
 
     /// The scene of a module as one instance of it: with the values
     /// that instance gives its parameters, which decide which of its
-    /// wires are buses.
+    /// wires are buses; and with `marks`, its ports and nets that are
+    /// probed from outside, marked as its own probes are.
     pub fn of_instance(
         module: &Module,
         symbols: &dyn Symbols,
         params: &BTreeMap<String, u64>,
+        marks: &[Id],
     ) -> Scene {
         let mut things = Vec::new();
         let wires = &module.geometry.wires;
@@ -513,11 +515,12 @@ impl Scene {
         things.extend(dangling.into_iter().map(|at| Thing::Dangling { at }));
         // A probe is marked on its port, or in the middle of the first
         // stretch of the first wire of its net.
-        for probe in &module.probes {
-            let on_port = place_of(&probe.of)
-                .filter(|_| module.ports.iter().any(|port| port.id == probe.of))
+        let own = module.probes.iter().filter(|probe| probe.is_own());
+        for of in own.map(|probe| &probe.of).chain(marks) {
+            let on_port = place_of(of)
+                .filter(|_| module.ports.iter().any(|port| port.id == *of))
                 .map(|place| float((place.x, place.y)));
-            let on_wire = by_net.get(probe.of.as_str()).and_then(|(_, wires)| {
+            let on_wire = by_net.get(of.as_str()).and_then(|(_, wires)| {
                 let path = &wires.first()?.path;
                 let (a, b) = (float(*path.first()?), float(*path.get(1)?));
                 Some(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0))

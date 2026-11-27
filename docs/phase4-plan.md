@@ -1,6 +1,6 @@
 # CReda Phase 4 Plan: Hierarchy
 
-Agreed Nov 27, 2026. H0 to H3 are done.
+Agreed Nov 27, 2026. H0 to H4 are done.
 
 ## Outcome
 
@@ -242,6 +242,80 @@ Deliberate breaks: 18, all caught: 17 by the native tests, and one in the worker
 - A module looked at as no instance is not simulated at all there; choosing a way in is one press, but the page could choose the first.
 - Going in keeps the view the module had when it was last on screen, not one that follows the instance on the sheet above.
 
+## Probes inside at H4
+
+### Whose a probe is
+
+A probe on a port or net inside an instance is the top module's. It is kept in the top module's file with the way to it, the IDs of the instances from the top:
+
+```ron
+Probe(id: "b_k3f9", of: "n_sum", radix: Hex, via: ["u_big", "u_calc"]),
+```
+
+So it is on that one instance. The same net through another instance of the module has no probe unless it is given one, and the module the net is in is not changed: its file has nothing of it. A probe of the top's own is written as it was, with no `via`.
+
+| What | How |
+| --- | --- |
+| Putting one on, and taking it off | as at the top: select a wire or a port and press `P`, or set `probe` in its properties. Inside an instance it becomes a probe of the top with the way here |
+| The mark on the net | drawn where the sheet is looked at as the instance the probe is on, and not through any other |
+| A module looked at as no instance | cannot be probed inside, and says so: there is no one signal to mean |
+| Its row | named by the way to it, `big.calc.sum`, in the order the probes were made, the top's own among them |
+| The whole run | is there, as for any probe: every level is recorded whether or not it is looked at |
+
+### The two views
+
+- A press on a row's name goes to the instance its signal is in, if the sheet is not there already, and selects every wire of it.
+- A wire or port selected marks its row if the probe is on this instance's. The same net through another instance marks nothing.
+
+### When what it is on goes
+
+- An instance deleted at the top takes the probes inside it with it, in the same step.
+- Something deleted inside a module below, an instance or a net, may leave a probe of the top on nothing. After every step the top's probes are looked through, and any whose way or signal has gone are taken away as part of that step, though they are kept in another module. One undo brings back both.
+- A project opened with such a probe in its file still opens. Its row is named by its key and marked as gone, and `creda check` reports it.
+
+### The file
+
+A project with a probe that has a way to it is format 3. One with only probes of the top's own is format 2 still, and one with none format 1, each written as it was before.
+
+### Checks
+
+Natively:
+
+| What | Result |
+| --- | --- |
+| `P` on the sum inside the step inside `big` | one probe, in the top module, with the way to it; the files of `acc` and `step` are as they were; the row is `big.calc.sum`; a mark there and none through `little` |
+| The same net through `little` given one of its own, written another way, and taken off | two rows, then one; a way of writing that is not one is refused |
+| `p_clk` probed inside `big`, where the top has a port with that ID too | the top's own `clk` is not probed by it, can be probed besides, and the module has no problems |
+| A module looked at as no instance | refused, with why |
+| The file: one of the top's own; then one inside; then that taken off | format 2 and no `via`; format 3 with `via: ["u_small"]`, reading back the same and writing the same; format 2 again. Opened from its files, the same rows in the same order |
+| A row pressed, for a signal two levels down, one down, and at the top | the sheet is there each time, with the wires of the signal selected and that row marked |
+| The step inside `acc` deleted, with probes of the top on what is inside it through both instances | they go in the same step; one undo and the project is as it was; redo, gone again |
+| `little` deleted at the top | the probes inside it go; undone, back |
+| A window of the history asked for by key, at the top, two levels down through each instance, and by a key that leads nowhere | each of the first three with its width, its value at the cursor and all of its columns; none for the last |
+| In the page's wrapper: `probe` set from the properties of a wire inside `big` | the probe is on the net, as `u_big/n_next`; `creda.toml` says format 3; through `little` it shows none; taken off, format 1 |
+
+In a browser, added to `web/tests/levels.mjs`:
+
+| What | Result |
+| --- | --- |
+| After a run of some hundreds of cycles, `P` on the sum inside the step inside `big` | a row `big.calc.sum`; with the cursor at time 30 it reads 0x20: the run from before the probe is there |
+| A probe on `wide` at the top too | two rows in the order made |
+| A press on the first row's name; on the second | the sheet is the step inside `big` with the wire of the sum selected, and that row marked; then the top |
+| The sum through `little` selected | no probe, no row marked |
+| Saved as a zip and opened again | the same two rows in the same order, and the probe is on the sum inside `big` |
+
+Deliberate breaks: 22. 18 were caught at first.
+
+- Three were in the commands themselves: a net of the top's own counted as probed because something inside with the same ID was; a way that starts at no instance accepted; an instance removed with probes still inside it. A test now holds each.
+- One changed the order in which the two parts of a pruning step are undone. Either order gives the same result, since putting a probe back asks only that the first instance on its way is there, and that is in the top.
+
+### Left for later
+
+- The names of rows are in a gutter 130 pixels wide. A long way to a signal is cut off.
+- A probe is on one instance. There is no way to say "this net, in every instance".
+- A probe whose signal has gone in a file opened from outside is shown as gone but not offered for removal other than by its row.
+- When the top is changed to another module, the probes of the old top stay in its file and are not shown.
+
 ## Decisions this plan makes
 
 Each is a suggestion until the plan is agreed.
@@ -254,7 +328,7 @@ Each is a suggestion until the plan is agreed.
 | Editing inside | edits the module, so every instance. The path shows how many there are | one module, one drawing; a copy to change alone is made by duplicating the module |
 | What is recorded | every port and net of every instance at every level, once for each signal however many names it has, under the same cap | a probe added later still shows the whole run, at any level; measured at H8, and if too much, levels are recorded on first being entered or probed |
 | A probe below the top | kept in the top module's file, as the path of instance IDs and the port or net. It goes when an instance on its path goes | a probe is of a run, and a run is of the top; a probe in the child's file would mean every instance of it |
-| File format | version 3 only for a project that has a probe with a path, a port with a side or a Verilog block; versions 1 and 2 still read and are still written where they are enough | as version 2 was done |
+| File format | version 3 only for a project that has a probe with a way to it, a port with a side or a Verilog block; versions 1 and 2 still read and are still written where they are enough | as version 2 was done |
 | The symbol | made from the ports: inputs left, outputs right, in the order of the ports. Order can be changed, and a port can be put on the other side. No drawing of symbols | what the system plan calls auto symbols, editable later |
 | Make block | the selected instances and the wires among them move to a new module. A net with pins on both sides becomes a port, an input if it is driven from outside and an output if from inside; a port of the parent among them stays outside. The new instance is placed where the selection was, and wires to it are redrawn as straight as they can be | the nets say what the ports are; nothing is asked but a name |
 | The other way, a block dissolved into its parent | not in phase 4; undo takes back a block just made | it needs wire routing to do well |
@@ -353,7 +427,7 @@ H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. 
 | H1 | done Nov 27, 2026 |
 | H2 | done Nov 27, 2026 |
 | H3 | done Nov 27, 2026 |
-| H4 | not started |
+| H4 | done Nov 27, 2026 |
 | H5 | not started |
 | H6 | not started |
 | H7 | not started |
