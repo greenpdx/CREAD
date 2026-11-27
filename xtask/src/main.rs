@@ -26,6 +26,7 @@ usage: cargo xtask <command>
   conform [cell]   check cell kernels against the Yosys models under Icarus
   fuzz [count]     run random netlists on both engines and under Icarus
   wasm             build for WebAssembly and check it against the native build
+  bench [loops]    time every simulator on the PicoRV32 benchmark program
 ";
 
 fn main() -> ExitCode {
@@ -39,6 +40,11 @@ fn main() -> ExitCode {
         ["conform"] => conform(None),
         ["conform", cell] => conform(Some(cell)),
         ["wasm"] => wasm(),
+        ["bench"] => bench(20_000),
+        ["bench", loops] => match loops.parse() {
+            Ok(loops) => bench(loops),
+            Err(_) => Err(format!("`{loops}` is not a loop count")),
+        },
         ["fuzz"] => fuzz("1000"),
         ["fuzz", count] => fuzz(count),
         _ => {
@@ -97,7 +103,9 @@ fn ci() -> Result<()> {
     conform(None)?;
     fuzz("1000")?;
     for_each_design(check)?;
-    wasm()
+    wasm()?;
+    // A short run: that the simulators agree, not how fast they are.
+    bench(400)
 }
 
 /// Runs the cell conformance tests, which need Icarus Verilog and so are
@@ -174,7 +182,7 @@ fn wasm() -> Result<()> {
                     reference.display()
                 ));
             }
-            for engine in ["event", "level"] {
+            for engine in ["event", "level", "fast"] {
                 let label = format!("{} {engine}", bench.label(name));
                 let native = out.join(format!("{name}_{}_{engine}_native.vcd", bench.stem("tb")));
                 let web =
@@ -248,6 +256,267 @@ fn wasm() -> Result<()> {
     println!(
         "wasm: {runs} runs identical; native {native_ms:.0} ms in all, wasm {wasm_ms:.0} ms, {:.1} times as long",
         wasm_ms / native_ms.max(0.001)
+    );
+    Ok(())
+}
+
+/// One simulator's run of the benchmark program.
+struct Timing {
+    name: &'static str,
+    loops: u64,
+    /// What the program wrote and how it ended.
+    outcome: String,
+    cycles: u64,
+    seconds: f64,
+}
+
+/// Splits a benchmark report into its outcome, cycle count and, if the
+/// simulator timed itself, seconds.
+fn read_report(text: &str) -> Result<(String, u64, Option<f64>)> {
+    let outcome: String = text
+        .lines()
+        .filter(|line| line.starts_with("OUT ") || *line == "TRAP")
+        .map(|line| format!("{line} "))
+        .collect();
+    let cycles = text
+        .lines()
+        .find_map(|line| line.strip_prefix("CYCLES ")?.parse().ok());
+    let seconds = text
+        .lines()
+        .find_map(|line| line.split_once(" s,")?.0.parse().ok());
+    match cycles {
+        Some(cycles) => Ok((outcome.trim_end().to_owned(), cycles, seconds)),
+        None => Err(format!("no cycle count in:\n{text}")),
+    }
+}
+
+/// Times every simulator on the PicoRV32 benchmark program: creda's three
+/// engines natively and its fast engine as WebAssembly, Icarus Verilog on
+/// the RTL and on the cell netlist, and Verilator. `loops` is the count
+/// for creda's fast engine; slower and faster simulators get fewer or
+/// more, so each runs for a comparable time. Every run must write the
+/// same checksum, in the same number of clock cycles, as creda's fast
+/// engine does for that loop count.
+fn bench(loops: u64) -> Result<()> {
+    reference("picorv32")?;
+    let root = root();
+    let dir = root.join("tests/designs/picorv32");
+    let refs = root.join("target/ref/picorv32");
+    let out = root.join("target/bench");
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let (design, hex) = (refs.join("design.json"), refs.join("bench.hex"));
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let finished = |command: &mut Command| -> Result<(String, f64)> {
+        let started = std::time::Instant::now();
+        let output = command
+            .output()
+            .map_err(|e| format!("cannot run {command:?}: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("{command:?} failed\n{}", text(&output.stderr)));
+        }
+        Ok((text(&output.stdout), started.elapsed().as_secs_f64()))
+    };
+
+    let native = |name: &'static str, engine: &str, loops: u64| -> Result<Timing> {
+        let loops_text = loops.to_string();
+        let args: [&OsStr; 7] = [
+            "bench".as_ref(),
+            design.as_os_str(),
+            "--hex".as_ref(),
+            hex.as_os_str(),
+            "--loops".as_ref(),
+            loops_text.as_ref(),
+            "--engine".as_ref(),
+        ];
+        let mut command = cargo();
+        command
+            .args([
+                "run",
+                "--quiet",
+                "--release",
+                "--package",
+                "creda_cli",
+                "--",
+            ])
+            .args(args)
+            .arg(engine);
+        let (report, _) = finished(&mut command)?;
+        let (outcome, cycles, seconds) = read_report(&report)?;
+        Ok(Timing {
+            name,
+            loops,
+            outcome,
+            cycles,
+            seconds: seconds.unwrap_or(0.0),
+        })
+    };
+    let slow = (loops / 20).max(20);
+    println!("bench: creda, native");
+    let mut timings = vec![
+        native("creda fast", "fast", loops)?,
+        native("creda level", "level", slow)?,
+        native("creda event", "event", slow)?,
+    ];
+
+    println!("bench: creda, WebAssembly");
+    let package = root.join("target/wasm/pkg");
+    run(Command::new("wasm-pack")
+        .args(["--quiet", "build"])
+        .arg(root.join("crates/creda_web"))
+        .args(["--release", "--target", "nodejs", "--out-dir"])
+        .arg(&package))?;
+    let mut node = Command::new("node");
+    node.arg(root.join("scripts/wasm_bench.mjs"))
+        .arg(&package)
+        .arg(&design)
+        .arg(&hex)
+        .arg(loops.to_string());
+    let (report, _) = finished(&mut node)?;
+    let (outcome, cycles, seconds) = read_report(&report)?;
+    timings.push(Timing {
+        name: "creda fast, WebAssembly",
+        loops,
+        outcome,
+        cycles,
+        seconds: seconds.unwrap_or(0.0),
+    });
+
+    // Icarus times include starting the simulator, which is small beside
+    // these runs.
+    let icarus = |name: &'static str,
+                  stem: &str,
+                  loops: u64,
+                  inputs: &[&Path],
+                  tops: &[&str]|
+     -> Result<Timing> {
+        let vvp = out.join(format!("{stem}.vvp"));
+        let mut compile = Command::new("iverilog");
+        compile.args(["-g2012", "-s", "tb"]);
+        for top in tops {
+            compile.args(["-s", top]);
+        }
+        run(compile.arg("-o").arg(&vvp).args(inputs))?;
+        let mut command = Command::new("vvp");
+        command
+            .arg("-n")
+            .arg(&vvp)
+            .arg(format!("+hex={}", hex.display()));
+        command.arg(format!("+loops={loops}")).arg("+cycles");
+        let (report, seconds) = finished(&mut command)?;
+        let (outcome, cycles, _) = read_report(&report)?;
+        Ok(Timing {
+            name,
+            loops,
+            outcome,
+            cycles,
+            seconds,
+        })
+    };
+    println!("bench: Icarus Verilog");
+    let tb = dir.join("tb_bench.v");
+    let (rtl, netlist) = (dir.join("picorv32.v"), refs.join("netlist.v"));
+    let (cells, power_up) = (simlib()?, refs.join("power_up_x.v"));
+    timings.push(icarus(
+        "Icarus, RTL",
+        "rtl",
+        (loops / 2).max(20),
+        &[&tb, &rtl],
+        &[],
+    )?);
+    timings.push(icarus(
+        "Icarus, cell netlist",
+        "netlist",
+        slow,
+        &[&tb, &netlist, &cells, &power_up],
+        &["power_up"],
+    )?);
+
+    println!("bench: Verilator");
+    let model = out.join("verilator");
+    run(Command::new("verilator")
+        .args([
+            "--cc",
+            "--exe",
+            "--build",
+            "-O3",
+            "--x-assign",
+            "fast",
+            "--x-initial",
+            "fast",
+            "-Wno-fatal",
+        ])
+        .args([
+            "-CFLAGS",
+            "-O3",
+            "--top-module",
+            "picorv32",
+            "-o",
+            "vpicorv32",
+            "-Mdir",
+        ])
+        .arg(&model)
+        .arg(&rtl)
+        .arg(dir.join("bench/verilator_main.cpp"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null()))?;
+    let many = loops * 20;
+    let (report, _) = finished(
+        Command::new(model.join("vpicorv32"))
+            .arg(&hex)
+            .arg(many.to_string()),
+    )?;
+    let (outcome, cycles, seconds) = read_report(&report)?;
+    timings.push(Timing {
+        name: "Verilator",
+        loops: many,
+        outcome,
+        cycles,
+        seconds: seconds.unwrap_or(0.0),
+    });
+
+    // Every simulator must agree with creda's fast engine at its own loop
+    // count, in what the program wrote and in clock cycles.
+    for timing in &timings[1..] {
+        let ours = match timing.loops == loops {
+            true => (timings[0].outcome.clone(), timings[0].cycles),
+            false => {
+                let check = native("creda fast", "fast", timing.loops)?;
+                (check.outcome, check.cycles)
+            }
+        };
+        if (timing.outcome.as_str(), timing.cycles) != (ours.0.as_str(), ours.1) {
+            return Err(format!(
+                "{} disagrees with creda fast at {} loops:\n  {}: {} in {} cycles\n  creda fast: {} in {} cycles",
+                timing.name,
+                timing.loops,
+                timing.name,
+                timing.outcome,
+                timing.cycles,
+                ours.0,
+                ours.1
+            ));
+        }
+    }
+
+    let rate = |timing: &Timing| timing.cycles as f64 / timing.seconds.max(1e-9);
+    let base = rate(&timings[0]);
+    println!(
+        "\n{:<26} {:>12} {:>9} {:>16} {:>12}",
+        "simulator", "cycles", "seconds", "cycles/second", "creda fast=1"
+    );
+    for timing in &timings {
+        println!(
+            "{:<26} {:>12} {:>9.2} {:>16.0} {:>12.2}",
+            timing.name,
+            timing.cycles,
+            timing.seconds,
+            rate(timing),
+            rate(timing) / base
+        );
+    }
+    println!(
+        "\nall {} runs wrote the same checksums in the same numbers of cycles",
+        timings.len()
     );
     Ok(())
 }
@@ -570,7 +839,7 @@ fn check(name: &str) -> Result<()> {
         // which must change nothing.
         for (power_up, stem, rewinds) in [("x", "ref", "0"), ("zero", "ref_zero", "100")] {
             let vcd = out.join(format!("{}.vcd", bench.stem(stem)));
-            for engine in ["event", "level"] {
+            for engine in ["event", "level", "fast"] {
                 let args: [&OsStr; 10] = [
                     "compare".as_ref(),
                     design.as_os_str(),

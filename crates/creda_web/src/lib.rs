@@ -16,7 +16,7 @@ use wasm_bindgen::prelude::*;
 pub struct Setup<'a> {
     /// Path of the design instance inside the reference, such as `tb.dut`.
     pub scope: &'a str,
-    /// `event` or `level`.
+    /// `event`, `level` or `fast`.
     pub engine: &'a str,
     /// `x` or `zero`.
     pub power_up: &'a str,
@@ -45,10 +45,15 @@ pub fn run(
         }
     };
     let options = Options {
-        engine: if word("engine", setup.engine, ["event", "level"])? {
-            Engine::Level
-        } else {
-            Engine::Event
+        engine: match setup.engine {
+            "event" => Engine::Event,
+            "level" => Engine::Level,
+            "fast" => Engine::Fast,
+            other => {
+                return Err(format!(
+                    "engine must be `event`, `level` or `fast`, not `{other}`"
+                ));
+            }
         },
         power_up: if word("power-up", setup.power_up, ["x", "zero"])? {
             PowerUp::Zero
@@ -131,6 +136,58 @@ pub fn compare(
     }
 }
 
+/// Runs a program on the PicoRV32 reference core with a memory modeled
+/// here and no waveforms, as `creda bench` does, and returns what it
+/// printed: the program's outputs, how it ended, and the cycle count.
+/// The caller times it.
+#[wasm_bindgen]
+pub fn bench_picorv32(
+    netlist_json: &str,
+    program_hex: &str,
+    loops: u32,
+    engine: &str,
+) -> Result<String, JsError> {
+    bench(netlist_json, program_hex, loops, engine).map_err(|e| JsError::new(&e))
+}
+
+fn bench(
+    netlist_json: &str,
+    program_hex: &str,
+    loops: u32,
+    engine: &str,
+) -> Result<String, String> {
+    let engine = match engine {
+        "event" => Engine::Event,
+        "level" => Engine::Level,
+        "fast" => Engine::Fast,
+        other => {
+            return Err(format!(
+                "engine must be `event`, `level` or `fast`, not `{other}`"
+            ));
+        }
+    };
+    let design = creda_hdl::yosys_json::read(netlist_json, None).map_err(|e| e.to_string())?;
+    let netlist = elaborate(&design).map_err(|e| e.to_string())?;
+    let program = creda_sim::bench::parse_hex(program_hex)?;
+    let options = Options {
+        engine,
+        ..Options::default()
+    };
+    let run = creda_sim::bench::run_picorv32(&netlist, options, &program, loops, u64::MAX)?;
+    let mut report: String = run
+        .outputs
+        .iter()
+        .map(|word| format!("OUT {word:08x}\n"))
+        .collect();
+    report.push_str(if run.trapped {
+        "TRAP\n"
+    } else {
+        "RAN OUT OF CYCLES\n"
+    });
+    report.push_str(&format!("CYCLES {}\n", run.cycles));
+    Ok(report)
+}
+
 /// The version of this build.
 #[wasm_bindgen]
 pub fn version() -> String {
@@ -182,6 +239,10 @@ mod tests {
                 ..SETUP
             },
             Setup {
+                engine: "fast",
+                ..SETUP
+            },
+            Setup {
                 rewinds: 3,
                 ..SETUP
             },
@@ -197,19 +258,38 @@ mod tests {
     }
 
     #[test]
+    fn bench_refuses_what_is_not_the_reference_core() {
+        let error = bench(INVERTER, "00000013", 1, "fast").unwrap_err();
+        assert!(error.contains("no port `clk`"), "{error}");
+        assert!(
+            bench(INVERTER, "xyz", 1, "fast")
+                .unwrap_err()
+                .contains("hexadecimal")
+        );
+        assert!(
+            bench(INVERTER, "13", 1, "quick")
+                .unwrap_err()
+                .contains("engine must be")
+        );
+    }
+
+    #[test]
     fn refuses_unknown_words_and_bad_input() {
         let error = run(
             INVERTER,
             REFERENCE,
             Setup {
-                engine: "fast",
+                engine: "quick",
                 ..SETUP
             },
             true,
             false,
         )
         .unwrap_err();
-        assert_eq!(error, "engine must be `event` or `level`, not `fast`");
+        assert_eq!(
+            error,
+            "engine must be `event`, `level` or `fast`, not `quick`"
+        );
         let error = run(
             INVERTER,
             REFERENCE,
@@ -221,7 +301,11 @@ mod tests {
             true,
             false,
         );
-        assert!(error.unwrap_err().contains("no delay model"));
+        assert!(
+            error
+                .unwrap_err()
+                .contains("only the event engine has a delay model")
+        );
         assert!(
             run("{", REFERENCE, SETUP, true, false)
                 .unwrap_err()

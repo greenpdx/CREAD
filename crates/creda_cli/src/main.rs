@@ -53,6 +53,26 @@ enum Command {
         #[command(flatten)]
         run: Run,
     },
+    /// Run a program on the PicoRV32 reference core as fast as the engine
+    /// goes, with a memory modeled here and no waveform file, and report
+    /// the speed.
+    Bench {
+        #[command(flatten)]
+        design: Design,
+        /// The program: one 32 bit hexadecimal word per line.
+        #[arg(long)]
+        hex: PathBuf,
+        /// The loop count the program reads from its input port.
+        #[arg(long, default_value_t = 20)]
+        loops: u32,
+        /// Stop after this many clock cycles if the program has not ended.
+        #[arg(long, default_value_t = 100_000_000)]
+        max_cycles: u64,
+        #[arg(long, value_enum, default_value = "fast")]
+        engine: EngineArg,
+        #[arg(long, value_enum, default_value = "x")]
+        powerup: PowerUpArg,
+    },
     /// Print a Verilog module that gives a reference simulation of the
     /// netlist the same power-up state as creda: the initial values the
     /// design declares, and zero elsewhere if asked.
@@ -92,9 +112,9 @@ struct Run {
     /// results must not change; this checks snapshots on a real design.
     #[arg(long, default_value_t = 0)]
     rewinds: u32,
-    /// How logic is evaluated. Both give the same results; `level` does
-    /// less work, and `event` is the reference and the only one with a
-    /// delay model.
+    /// Which engine. All give the same results. `event` is the reference
+    /// and the only one with a delay model, `level` evaluates logic in
+    /// dependency order, and `fast` does that on compiled operations.
     #[arg(long, value_enum, default_value = "event")]
     engine: EngineArg,
 }
@@ -103,6 +123,7 @@ struct Run {
 enum EngineArg {
     Event,
     Level,
+    Fast,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -135,6 +156,14 @@ fn main() -> ExitCode {
             simulate(&design, &run, delay, vcd.as_deref(), false)
         }
         Command::Compare { design, run } => simulate(&design, &run, Delay::Zero, None, true),
+        Command::Bench {
+            design,
+            hex,
+            loops,
+            max_cycles,
+            engine,
+            powerup,
+        } => bench(&design, &hex, loops, max_cycles, engine, powerup),
         Command::PowerUp {
             design,
             scope,
@@ -153,6 +182,61 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn engine_of(engine: EngineArg) -> Engine {
+    match engine {
+        EngineArg::Event => Engine::Event,
+        EngineArg::Level => Engine::Level,
+        EngineArg::Fast => Engine::Fast,
+    }
+}
+
+fn bench(
+    design: &Design,
+    hex: &Path,
+    loops: u32,
+    max_cycles: u64,
+    engine: EngineArg,
+    powerup: PowerUpArg,
+) -> Result<(), String> {
+    let netlist = load(&design.netlist, design.top.as_deref())?;
+    let at = |error: &dyn std::fmt::Display| format!("{}: {error}", hex.display());
+    let text = fs::read_to_string(hex).map_err(|e| at(&e))?;
+    let program = creda_sim::bench::parse_hex(&text).map_err(|e| at(&e))?;
+    let options = Options {
+        engine: engine_of(engine),
+        power_up: if matches!(powerup, PowerUpArg::Zero) {
+            PowerUp::Zero
+        } else {
+            PowerUp::X
+        },
+        delay: Delay::Zero,
+    };
+    let started = std::time::Instant::now();
+    let run = creda_sim::bench::run_picorv32(&netlist, options, &program, loops, max_cycles)?;
+    let seconds = started.elapsed().as_secs_f64();
+    for word in &run.outputs {
+        println!("OUT {word:08x}");
+    }
+    println!(
+        "{}",
+        if run.trapped {
+            "TRAP"
+        } else {
+            "RAN OUT OF CYCLES"
+        }
+    );
+    println!("CYCLES {}", run.cycles);
+    let per_cycle = |count: u64| count as f64 / run.cycles as f64;
+    println!(
+        "{:.3} s, {:.0} cycles per second, {:.1} evaluations per cycle, {:.2} of them by reference kernels",
+        seconds,
+        run.cycles as f64 / seconds,
+        per_cycle(run.stats.evaluations),
+        per_cycle(run.stats.slow)
+    );
+    Ok(())
 }
 
 /// Reads and elaborates a netlist.
@@ -191,10 +275,7 @@ fn simulate(
         reference: &reference,
         scope: &run.scope,
         options: Options {
-            engine: match run.engine {
-                EngineArg::Event => Engine::Event,
-                EngineArg::Level => Engine::Level,
-            },
+            engine: engine_of(run.engine),
             power_up,
             delay,
         },

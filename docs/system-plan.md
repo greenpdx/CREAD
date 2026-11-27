@@ -146,7 +146,6 @@ The simulator models about 40 Yosys style cells with 4-state logic. Synchronous 
 - **4-state values.** 0, 1, X, Z with resolution for tristate and wired buses, stored as two 64-bit bitplanes so a 32-bit bus is one operation. Values wider than 64 bits (wide concats, memory words) use multiple words on a slower path.
 - **Clocked fast path.** At elaboration, combinational cells between flops are levelized into topological order. Each clock edge evaluates them in one pass with no event queue, the way Verilator works.
 - **Event path.** A timestamped queue with delta cycles handles async resets, latches, tristate, multiple clock domains and gate delays.
-- **Partitioning.** Elaboration decides per region which path to use. Combinational loops are flagged or forced onto the event path.
 - **Worker.** The sim runs in a Web Worker so the UI never blocks.
 - **Speed target.** A cycles per second target for a reference RV32I core is set in phase 1 and measured from the CLI on every change, so performance is tracked from the start and not discovered in phase 8.
 
@@ -164,18 +163,22 @@ The simulator models about 40 Yosys style cells with 4-state logic. Synchronous 
 - **Cell delays.** Rise and fall delay per cell type from a table, and later from Liberty files after synthesis.
 - **Inertial or transport.** Inertial (the default) swallows pulses shorter than the gate delay, while transport passes every pulse.
 
-### Partitioned queues with clock barriers
+### Speed
 
-Flops split the flattened design into combinational partitions, and each partition gets its own small event queue. Between clock edges a partition runs only its own queue, and the clock edge is a barrier where all flops sample at once.
+Three engines give the same results. The event and level engines are the references. The fast engine is what runs designs: one flat array of values, each cell compiled once to an operation, only what changed evaluated, and the reference kernel for anything unusual.
 
-This is an experiment for phase 8, not a foundation. In a CPU the logic between flops is heavily shared (control signals reach most of the datapath), so partitions tend to collapse into one or two large ones and the gain may be small. The levelized clocked path carries performance. Phase 1 reports the partition size distribution of the reference core, and that measurement decides whether this section gets built.
+| | Clock cycles per second on PicoRV32 |
+| --- | --- |
+| Fast engine, native | 310,000 |
+| Fast engine, WebAssembly | 217,000 |
+| Icarus Verilog on the RTL | 108,000 |
+| Verilator | 15,200,000 |
 
-- **Small queues.** Each heap stays small and cache friendly instead of one global queue holding everything.
-- **Idle partitions cost nothing.** A partition whose inputs did not change is skipped for the whole cycle.
-- **Parallel.** Partitions do not interact until the edge, so they can run on several workers. This is conservative parallel discrete event simulation with one clock period of lookahead. In the browser it requires WASM threads (see open questions).
-- **Zero delay partitions** skip the queue entirely and use levelized evaluation.
-- **Timing checks for free.** A partition must settle before the next edge. An event reaching a flop D input inside the setup window, or after the edge, is a timing violation, flagged on the waveform with its path highlighted.
-- **Exceptions.** Async resets, latches and paths with no flop in them cross partitions as timestamped messages. Crossings between clock domains are flagged as CDC points.
+**Target: one million clock cycles in under five seconds in the browser.** Met. Going well beyond it means generating code for each design; `docs/speed-notes.md` has the notes.
+
+### Partitioned queues: not built
+
+An earlier version of this plan split the design at flops into partitions with a queue each, to skip idle partitions and run partitions in parallel. Measured on PicoRV32, one partition holds 500 of the 623 logic cells, so there is nothing to run in parallel and little to skip as a block. The fast engine skips idle logic cell by cell instead. A design made of many loosely coupled blocks would be the reason to look again; `creda info` prints the partition sizes.
 
 ## Waveform viewer
 
@@ -310,7 +313,7 @@ Each phase leaves a usable tool, and auto routing comes after hierarchy because 
 5. **RTL library.** Full block set including the ALU and the FSM state diagram editor, with equivalence tests between native models and lowered cells.
 6. **Auto routing.** A\* with the cost rules, L route fallback, wire locking.
 7. **Verilog.** Structural RTL export, Verilog blocks through YoWASP (reusing the phase 1 JSON reader), Verilog pane.
-8. **RISC-V scale.** ELF memory init, checkpoints, compressed history, performance work, the partitioned queue experiment, crsimriscv co-simulation.
+8. **RISC-V scale.** ELF memory init, checkpoints, compressed history, performance work beyond the phase 1 target, crsimriscv co-simulation.
 
 ## Feature ideas
 
@@ -405,12 +408,13 @@ The first extension pack doubles as the test of the extension API. It holds the 
 | Simultaneous input changes | a cell sees all of them at once, so results do not depend on evaluation order |
 | Order within an instant | logic settles first, then every flop and memory with a changed input is evaluated on the settled values and their outputs change together, then logic again; so a flop always captures data from before its clock edge |
 | Determinism | the native and WebAssembly builds write byte identical waveforms, and a restored snapshot resumes exactly; both are checked on every design |
-| Engines | event (rounds, the reference, has unit delay) and level (dependency order, loops repeated); they differ only in how logic is settled and are fuzzed against each other |
+| Engines | event (rounds, the reference, has unit delay), level (dependency order, loops repeated) and fast (compiled operations on a flat array); all give the same results and are fuzzed against each other |
 | RISC-V width | RV32, matching crsimriscv; XLEN stays a parameter in the extension pack and nothing in the tool assumes 32 |
 | Reference RV32I core | PicoRV32 (513 cells, 25 cell types after the pass script) |
 | Port directions | `In`, `Out`, `InOut` |
 | YoWASP Yosys | bundled, served same origin |
-| Partitioned queues | phase 8 experiment, gated on measured partition sizes |
+| Partitioned queues | not built: measured on PicoRV32, one partition holds 80% of the logic |
+| Speed target | one million clock cycles in under five seconds in the browser; met in phase 1 |
 | Dev environment | `rustvue` container, Debian 13 |
 
 ### Open questions

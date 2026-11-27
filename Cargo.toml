@@ -27,3 +27,6 @@ all = { level = "warn", priority = -1 }
 
 [profile.release]
 debug = "line-tables-only"
+# The simulator's inner loops span crates; let the compiler see them whole.
+lto = "fat"
+codegen-units = 1

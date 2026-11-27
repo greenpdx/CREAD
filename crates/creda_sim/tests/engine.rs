@@ -165,7 +165,7 @@ impl Bench {
 
 #[test]
 fn logic_follows_its_inputs() {
-    for engine in [Engine::Event, Engine::Level] {
+    for engine in [Engine::Event, Engine::Level, Engine::Fast] {
         logic_follows_its_inputs_on(engine);
     }
 }
@@ -206,7 +206,7 @@ fn logic_follows_its_inputs_on(engine: Engine) {
 
 #[test]
 fn flops_in_series_shift_one_stage_per_edge() {
-    for engine in [Engine::Event, Engine::Level] {
+    for engine in [Engine::Event, Engine::Level, Engine::Fast] {
         flops_in_series_shift_one_stage_per_edge_on(engine);
     }
 }
@@ -241,7 +241,7 @@ fn flops_in_series_shift_one_stage_per_edge_on(engine: Engine) {
 
 #[test]
 fn a_gated_clock_still_captures_data_from_before_the_edge() {
-    for engine in [Engine::Event, Engine::Level] {
+    for engine in [Engine::Event, Engine::Level, Engine::Fast] {
         a_gated_clock_still_captures_data_from_before_the_edge_on(engine);
     }
 }
@@ -280,7 +280,7 @@ fn a_gated_clock_still_captures_data_from_before_the_edge_on(engine: Engine) {
 
 #[test]
 fn power_up_is_unknown_or_zero() {
-    for engine in [Engine::Event, Engine::Level] {
+    for engine in [Engine::Event, Engine::Level, Engine::Fast] {
         power_up_is_unknown_or_zero_on(engine);
     }
 }
@@ -320,7 +320,7 @@ fn power_up_is_unknown_or_zero_on(engine: Engine) {
 
 #[test]
 fn a_latch_from_gates_settles() {
-    for engine in [Engine::Event, Engine::Level] {
+    for engine in [Engine::Event, Engine::Level, Engine::Fast] {
         a_latch_from_gates_settles_on(engine);
     }
 }
@@ -370,7 +370,7 @@ fn tristate(name: &str, a: u32, en: u32, y: u32) -> Instance {
 
 #[test]
 fn two_drivers_share_a_wire() {
-    for engine in [Engine::Event, Engine::Level] {
+    for engine in [Engine::Event, Engine::Level, Engine::Fast] {
         two_drivers_share_a_wire_on(engine);
     }
 }
@@ -417,7 +417,7 @@ fn ring() -> Netlist {
 
 #[test]
 fn a_ring_with_no_delay_is_reported() {
-    for engine in [Engine::Event, Engine::Level] {
+    for engine in [Engine::Event, Engine::Level, Engine::Fast] {
         a_ring_with_no_delay_is_reported_on(engine);
     }
 }
@@ -477,7 +477,7 @@ fn the_level_engine_has_no_delay_model() {
 
 #[test]
 fn a_divided_clock_sees_the_settled_result_of_its_parent_edge() {
-    for engine in [Engine::Event, Engine::Level] {
+    for engine in [Engine::Event, Engine::Level, Engine::Fast] {
         // f1 divides clk by two. f3 is on clk and takes d. f2 is clocked
         // by f1's output and takes f3's output through two inverters, so
         // its data arrives through logic.
@@ -531,7 +531,7 @@ fn a_divided_clock_sees_the_settled_result_of_its_parent_edge() {
 
 #[test]
 fn a_flop_starts_with_its_declared_value() {
-    for engine in [Engine::Event, Engine::Level] {
+    for engine in [Engine::Event, Engine::Level, Engine::Fast] {
         for (power_up, expected) in [(PowerUp::X, ['1', 'x']), (PowerUp::Zero, ['1', '0'])] {
             // Two flops that hold their values; only the first is given one.
             let design = |init: bool| {

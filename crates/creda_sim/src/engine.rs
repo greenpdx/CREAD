@@ -38,6 +38,7 @@ use creda_core::cell::{CellKind, Class};
 use creda_core::netlist::{Driver, Netlist, Part, SignalId};
 use creda_core::{Bit, Value};
 
+use crate::fast::{FastSim, FastSnapshot};
 use crate::kernel::{Kernel, KernelError, State};
 
 /// What flops, latches and memories hold before anything is stored.
@@ -66,6 +67,9 @@ pub enum Engine {
     Event,
     /// Evaluates logic once, in dependency order. Zero delay only.
     Level,
+    /// The level engine's order on compiled operations and a flat array
+    /// of values. Zero delay only. Checked against the other two.
+    Fast,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
@@ -131,6 +135,8 @@ pub struct Stats {
     pub evaluations: u64,
     /// Rounds of logic, passes over the logic, and flop phases.
     pub rounds: u64,
+    /// Evaluations the fast engine handed to a reference kernel.
+    pub slow: u64,
 }
 
 /// Everything about a simulation that changes as it runs, at one moment.
@@ -148,6 +154,8 @@ pub struct Snapshot {
     due_state: Vec<u32>,
     is_due: Vec<bool>,
     scheduled: BTreeMap<u64, Vec<(u32, Value)>>,
+    /// Set, and everything else empty, for the fast engine.
+    fast: Option<FastSnapshot>,
 }
 
 pub struct Sim {
@@ -170,16 +178,36 @@ pub struct Sim {
     engine: Engine,
     delay: Delay,
     stats: Stats,
+    /// The fast engine, when that is the one chosen. Everything above is
+    /// then unused.
+    fast: Option<Box<FastSim>>,
 }
 
 impl Sim {
     /// Builds a simulator at power-up. Nothing is evaluated until the first
     /// [`Sim::settle`], so inputs can be given their starting values first.
     pub fn new(netlist: &Netlist, options: Options) -> Result<Sim, SimError> {
-        if options.engine == Engine::Level && options.delay != Delay::Zero {
+        if options.engine != Engine::Event && options.delay != Delay::Zero {
             return Err(SimError::Unsupported(
-                "the level engine has no delay model; use the event engine",
+                "only the event engine has a delay model",
             ));
+        }
+        if options.engine == Engine::Fast {
+            return Ok(Sim {
+                values: Vec::new(),
+                cells: Vec::new(),
+                readers: Vec::new(),
+                due_logic: Vec::new(),
+                due_state: Vec::new(),
+                is_due: Vec::new(),
+                order: Vec::new(),
+                scheduled: BTreeMap::new(),
+                time: 0,
+                engine: options.engine,
+                delay: options.delay,
+                stats: Stats::default(),
+                fast: Some(Box::new(FastSim::new(netlist, options)?)),
+            });
         }
         let mut values: Vec<Value> = netlist
             .signals
@@ -250,7 +278,7 @@ impl Sim {
         }
 
         let order = match options.engine {
-            Engine::Event => Vec::new(),
+            Engine::Event | Engine::Fast => Vec::new(),
             Engine::Level => comb_order(netlist)
                 .into_iter()
                 .map(|group| {
@@ -291,6 +319,7 @@ impl Sim {
             engine: options.engine,
             delay: options.delay,
             stats: Stats::default(),
+            fast: None,
         };
         // Wiring is always up to date, starting now. A change passes
         // straight on through any wiring that reads it.
@@ -302,15 +331,55 @@ impl Sim {
     }
 
     pub fn time(&self) -> u64 {
+        if let Some(fast) = &self.fast {
+            return fast.time();
+        }
         self.time
     }
 
     pub fn stats(&self) -> Stats {
+        if let Some(fast) = &self.fast {
+            return fast.stats();
+        }
         self.stats
     }
 
-    pub fn peek(&self, signal: SignalId) -> &Value {
-        &self.values[signal.index()]
+    pub fn peek(&self, signal: SignalId) -> Value {
+        if let Some(fast) = &self.fast {
+            return fast.peek(signal);
+        }
+        self.values[signal.index()].clone()
+    }
+
+    /// The two planes of a signal of at most 64 bits, without building a
+    /// value: the bits, and which of them are unknown.
+    pub fn peek_word(&self, signal: SignalId) -> (u64, u64) {
+        if let Some(fast) = &self.fast {
+            return fast.peek_word(signal);
+        }
+        let value = &self.values[signal.index()];
+        assert!(
+            value.width() <= 64,
+            "peek_word on a signal wider than 64 bits"
+        );
+        (
+            value.a_words().first().copied().unwrap_or(0),
+            value.b_words().first().copied().unwrap_or(0),
+        )
+    }
+
+    /// Sets a top level input of at most 64 bits from its two planes.
+    pub fn poke_word(&mut self, signal: SignalId, a: u64, b: u64) {
+        if let Some(fast) = &mut self.fast {
+            return fast.poke_word(signal, a, b);
+        }
+        let width = self.values[signal.index()].width();
+        assert!(width <= 64, "poke_word on a signal wider than 64 bits");
+        let count = usize::from(width > 0);
+        self.poke(
+            signal,
+            Value::from_planes(width, vec![a; count], vec![b; count]),
+        );
     }
 
     /// The value of a named net or port, assembled from its parts.
@@ -331,6 +400,9 @@ impl Sim {
 
     /// Sets a top level input. Takes effect at the next [`Sim::settle`].
     pub fn poke(&mut self, signal: SignalId, value: Value) {
+        if let Some(fast) = &mut self.fast {
+            return fast.poke(signal, value);
+        }
         assert_eq!(
             value.width(),
             self.values[signal.index()].width(),
@@ -416,6 +488,9 @@ impl Sim {
 
     /// Evaluates until nothing more changes at the current time.
     pub fn settle(&mut self) -> Result<(), SimError> {
+        if let Some(fast) = &mut self.fast {
+            return fast.settle();
+        }
         if self.delay == Delay::Unit {
             // Every cell answers one unit later; nothing settles now.
             let mut batch = std::mem::take(&mut self.due_logic);
@@ -443,6 +518,7 @@ impl Sim {
                     }
                 }
                 Engine::Level => self.logic_pass(&mut rounds)?,
+                Engine::Fast => unreachable!("the fast engine was handed the work above"),
             }
             if self.due_state.is_empty() {
                 return Ok(());
@@ -495,6 +571,18 @@ impl Sim {
     /// Records the simulation's whole state. The work counters are not
     /// part of it.
     pub fn snapshot(&self) -> Snapshot {
+        if let Some(fast) = &self.fast {
+            return Snapshot {
+                time: fast.time(),
+                values: Vec::new(),
+                cells: Vec::new(),
+                due_logic: Vec::new(),
+                due_state: Vec::new(),
+                is_due: Vec::new(),
+                scheduled: BTreeMap::new(),
+                fast: Some(fast.snapshot()),
+            };
+        }
         Snapshot {
             time: self.time,
             values: self.values.clone(),
@@ -507,12 +595,19 @@ impl Sim {
             due_state: self.due_state.clone(),
             is_due: self.is_due.clone(),
             scheduled: self.scheduled.clone(),
+            fast: None,
         }
     }
 
     /// Returns to a recorded state. Fails if the snapshot was taken from a
     /// different design.
     pub fn restore(&mut self, snapshot: &Snapshot) -> Result<(), SimError> {
+        let different = SimError::Unsupported("the snapshot was taken from a different design");
+        match (&mut self.fast, &snapshot.fast) {
+            (Some(fast), Some(snapshot)) => return fast.restore(snapshot),
+            (None, None) => {}
+            _ => return Err(different),
+        }
         let same_design = snapshot.cells.len() == self.cells.len()
             && snapshot.values.len() == self.values.len()
             && snapshot
@@ -541,6 +636,9 @@ impl Sim {
     /// Moves time forward to `time`, settling at every instant on the way
     /// at which something is scheduled, and finally at `time` itself.
     pub fn advance(&mut self, time: u64) -> Result<(), SimError> {
+        if let Some(fast) = &mut self.fast {
+            return fast.advance(time);
+        }
         assert!(time >= self.time, "time cannot go backwards");
         self.settle()?;
         while let Some(entry) = self.scheduled.first_entry() {
@@ -566,6 +664,9 @@ impl Sim {
 
     /// True if nothing is waiting to happen, now or later.
     pub fn is_quiet(&self) -> bool {
+        if let Some(fast) = &self.fast {
+            return fast.is_quiet();
+        }
         self.due_logic.is_empty() && self.due_state.is_empty() && self.scheduled.is_empty()
     }
 }

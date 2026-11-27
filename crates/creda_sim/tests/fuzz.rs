@@ -1,4 +1,4 @@
-//! Random netlists, simulated by both engines and by Icarus Verilog.
+//! Random netlists, simulated by every engine and by Icarus Verilog.
 //!
 //! A netlist is built from random cells of every supported type, wired to
 //! random bits of earlier signals, with some flops fed back from later
@@ -723,22 +723,24 @@ impl Activity {
     }
 }
 
-/// Both engines on one case; returns the event engine's outputs.
+/// All three engines on one case; returns the event engine's outputs.
 fn engines_agree(what: &str, case: &Case) -> Vec<Vec<String>> {
     let event = simulate(&case.netlist, &case.steps, Engine::Event);
-    let level = simulate(&case.netlist, &case.steps, Engine::Level);
-    agree(
-        what,
-        &case.netlist,
-        &case.steps,
-        ("event", &event),
-        ("level", &level),
-    );
+    for (name, engine) in [("level", Engine::Level), ("fast", Engine::Fast)] {
+        let other = simulate(&case.netlist, &case.steps, engine);
+        agree(
+            what,
+            &case.netlist,
+            &case.steps,
+            ("event", &event),
+            (name, &other),
+        );
+    }
     event
 }
 
 #[test]
-fn loose_netlists_run_the_same_on_both_engines() {
+fn loose_netlists_run_the_same_on_every_engine() {
     let cases = generate(setting("FUZZ_COUNT", 300), false);
     let activity = Activity::default();
     in_parallel(&cases, |case| {
@@ -785,6 +787,10 @@ fn a_restored_snapshot_resumes_exactly() {
         },
         Options {
             engine: Engine::Level,
+            ..Options::default()
+        },
+        Options {
+            engine: Engine::Fast,
             ..Options::default()
         },
         Options {

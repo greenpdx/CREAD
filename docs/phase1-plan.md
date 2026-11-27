@@ -231,6 +231,67 @@ WebAssembly takes 1.4 times as long as native. On the small designs the ratio lo
 
 Both numbers are slow in absolute terms, and that is expected: these are the reference kernels, which allocate for every value. M7 is where that changes, and 1.4 is the ratio to watch while it does.
 
+## Speed at M7
+
+### The fast engine
+
+A third engine, `--engine fast`, built beside the two reference engines and checked against them. It follows the same model of an instant and must give the same results. What differs is how the work is done: one flat array holds every signal, each cell is compiled once into an operation, operands of up to 64 bits with nothing unknown run as plain machine arithmetic, only what changed is evaluated, and anything unusual goes to the reference kernel for that cell.
+
+| Check | Result |
+| --- | --- |
+| Corpus | fast, level, event and Icarus agree on every design, both power-up modes |
+| Loose fuzz | 20,000 netlists on all three engines, no difference |
+| Strict fuzz | 20,000 netlists on all three engines and Icarus, no difference |
+| Snapshots | 80,000 random points across the engines resume exactly |
+| WebAssembly | byte identical waveforms to native on all three engines |
+| Deliberate breaks | twelve fast paths broken one at a time; the fuzzer caught every one |
+
+The fuzzers earned their keep during the tuning. Twice a rework of the fast engine was wrong in a way no corpus design showed, a fallback that read wiring no longer kept up to date, and zero fill read from the wrong place, and both were caught within seconds.
+
+### Numbers
+
+PicoRV32 running `fw/bench.S`, a loop over a checksum, from `cargo xtask bench`. Every run writes the same checksum in the same number of clock cycles.
+
+| Simulator | Clock cycles per second | Against CReda fast |
+| --- | --- | --- |
+| CReda fast, native | 310,000 | 1 |
+| CReda fast, WebAssembly in Node 24 | 217,000 | 0.70 |
+| CReda level | 12,700 | 0.04 |
+| CReda event | 11,800 | 0.04 |
+| Icarus Verilog on the RTL | 108,000 | 0.35 |
+| Icarus Verilog on the cell netlist | 13,000 | 0.04 |
+| Verilator | 15,200,000 | 49 |
+
+- The fast engine is 26 times the reference engines, and nearly 3 times Icarus on the RTL.
+- WebAssembly runs at 70% of native.
+- Verilator is 49 times faster. It compiles the design; CReda interprets it. Closing that needs code generation, which `docs/speed-notes.md` describes and phase 1 does not attempt.
+
+### The target
+
+**One million clock cycles in under five seconds in the browser**, that is 200,000 cycles per second in WebAssembly. Met, at 217,000.
+
+On PicoRV32, which takes about six cycles an instruction with this memory model, that is some 35,000 instructions a second: a program that prints a few lines through a C library in a second or two, and a loop of a million instructions in half a minute. It is enough to develop and debug a core of this size interactively. It is not enough to boot an operating system, and no interpreter will be.
+
+### Partitioned queues: removed
+
+The system plan proposed splitting the design at flops into partitions with a queue each, skipping idle partitions and running them in parallel. The measurement from M1 decides it: PicoRV32's logic falls into 15 partitions and one of them holds 500 of the 623 cells. There is nothing to run in parallel and little to skip as a block.
+
+What the idea was after, not doing work where nothing changed, the fast engine does cell by cell, which is finer. The section is removed from the system plan, with a note on what would reopen it: a design made of many loosely coupled blocks.
+
+### How the tuning went
+
+Each step was chosen from a profile and kept only if the fuzzers still passed.
+
+| Step | Cycles per second |
+| --- | --- |
+| Reference engines | 12,000 |
+| Fast engine, first version | 117,000 |
+| Flops evaluated only on their active edge, the memory compiled, small results compared in registers | 224,000 |
+| The flops of a clock handled as a group | 224,000 |
+| Operands read from their source signals, so most slices and joins are never evaluated | 310,000 |
+
+The third row removed a large share of the instructions the profiler counted and changed the speed not at all, a reminder that instruction counts are not time. The last row is the one that mattered most: PicoRV32 has 215 inserted slices and joins beside its 513 cells, the cost that M1 flagged, and most of them are now never evaluated.
+
 ## Scope
 
 **In.** Yosys JSON reader, hierarchical IR, elaboration to a flat netlist, 4-state values, kernels for the full word level cell set, event engine, levelized engine, hybrid of the two, zero delay and unit delay, X or zero power-up, VCD output, reference comparison, snapshot and restore, benchmark, CLI.
@@ -352,9 +413,9 @@ Both engines are one type, `Sim`, sharing the netlist, the kernels and the signa
 | `creda sim <json> --ref ref.vcd --vcd out.vcd` | replays inputs from a reference VCD, writes our VCD |
 | `creda compare <json> --ref ref.vcd` | replays and reports the first mismatch, exit status nonzero on mismatch |
 | `creda power-up <json>` | writes Verilog that gives a reference simulation the design's declared initial values, and zero elsewhere with `--powerup zero` |
-| `creda bench picorv32 --hex fw.hex` | runs the core against a built in memory bus model, prints cycles per second |
+| `creda bench <json> --hex fw.hex --loops <n>` | runs PicoRV32 against a built in memory model, with no waveform file, and prints cycles per second |
 
-Common flags: `--powerup x|zero`, `--engine event|level`, `--scope tb.dut`; `sim` also takes `--delay zero|unit`.
+Common flags: `--powerup x|zero`, `--engine event|level|fast`, `--scope tb.dut`, `--rewinds <n>`; `sim` also takes `--delay zero|unit`.
 
 ## Test corpus
 
@@ -390,7 +451,9 @@ Each milestone ends in a check that either passes or does not.
 | M4 | done Nov 26, 2026 |
 | M5 | done Nov 26, 2026 |
 | M6 | done Nov 26, 2026 |
-| M7 | not started |
+| M7 | done Nov 27, 2026 |
+
+Phase 1 is complete. All seven exit criteria under "Outcome" hold.
 
 **M0. Workspace and oracle.** Repository, workspace, toolchain pin, `cargo xtask ci`. `xtask ref <design>` runs Yosys and Icarus and leaves `design.json` and `ref.vcd`. Install the RISC-V compiler packages.
 *Done when* `xtask ref picorv32` reproduces the store at 215 ns and trap at 265 ns from the smoke test, from a clean checkout.
