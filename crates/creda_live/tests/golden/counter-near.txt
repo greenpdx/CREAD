@@ -1,0 +1,199 @@
+line wave-axis 186.6,16 186.6,22
+text wave-axis 189.6,10 start 11 "2460"
+line wave-axis 266.6,16 266.6,22
+text wave-axis 269.6,10 start 11 "2480"
+line wave-axis 346.6,16 346.6,22
+text wave-axis 349.6,10 start 11 "2500"
+line wave-axis 426.6,16 426.6,22
+text wave-axis 429.6,10 start 11 "2520"
+line wave-axis 506.6,16 506.6,22
+text wave-axis 509.6,10 start 11 "2540"
+line wave-axis 586.6,16 586.6,22
+text wave-axis 589.6,10 start 11 "2560"
+line wave-axis 666.6,16 666.6,22
+text wave-axis 669.6,10 start 11 "2580"
+line wave-axis 746.6,16 746.6,22
+text wave-axis 749.6,10 start 11 "2600"
+line wave-axis 0,22 800,22
+text wave-name 16,33 start 11 "clk"
+line one 130,26 146.6,26
+line one 146.6,26 146.6,40
+line zero 146.6,40 166.6,40
+line one 166.6,26 166.6,40
+line one 166.6,26 186.6,26
+line one 186.6,26 186.6,40
+line zero 186.6,40 206.6,40
+line one 206.6,26 206.6,40
+line one 206.6,26 226.6,26
+line one 226.6,26 226.6,40
+line zero 226.6,40 246.6,40
+line one 246.6,26 246.6,40
+line one 246.6,26 266.6,26
+line one 266.6,26 266.6,40
+line zero 266.6,40 286.6,40
+line one 286.6,26 286.6,40
+line one 286.6,26 306.6,26
+line one 306.6,26 306.6,40
+line zero 306.6,40 326.6,40
+line one 326.6,26 326.6,40
+line one 326.6,26 346.6,26
+line one 346.6,26 346.6,40
+line zero 346.6,40 366.6,40
+line one 366.6,26 366.6,40
+line one 366.6,26 386.6,26
+line one 386.6,26 386.6,40
+line zero 386.6,40 406.6,40
+line one 406.6,26 406.6,40
+line one 406.6,26 426.6,26
+line one 426.6,26 426.6,40
+line zero 426.6,40 446.6,40
+line one 446.6,26 446.6,40
+line one 446.6,26 466.6,26
+line one 466.6,26 466.6,40
+line zero 466.6,40 486.6,40
+line one 486.6,26 486.6,40
+line one 486.6,26 506.6,26
+line one 506.6,26 506.6,40
+line zero 506.6,40 526.6,40
+line one 526.6,26 526.6,40
+line one 526.6,26 546.6,26
+line one 546.6,26 546.6,40
+line zero 546.6,40 566.6,40
+line one 566.6,26 566.6,40
+line one 566.6,26 586.6,26
+line one 586.6,26 586.6,40
+line zero 586.6,40 606.6,40
+line one 606.6,26 606.6,40
+line one 606.6,26 626.6,26
+line one 626.6,26 626.6,40
+line zero 626.6,40 646.6,40
+line one 646.6,26 646.6,40
+line one 646.6,26 666.6,26
+line one 666.6,26 666.6,40
+line zero 666.6,40 686.6,40
+line one 686.6,26 686.6,40
+line one 686.6,26 706.6,26
+line one 706.6,26 706.6,40
+line zero 706.6,40 726.6,40
+line one 726.6,26 726.6,40
+line one 726.6,26 746.6,26
+line one 746.6,26 746.6,40
+line zero 746.6,40 766.6,40
+line one 766.6,26 766.6,40
+line one 766.6,26 786.6,26
+line one 786.6,26 786.6,40
+line zero 786.6,40 800,40
+text wave-name 16,55 start 11 "en"
+line one 130,48 800,48
+text wave-axis 4,77 start 11 "▸"
+text wave-name 16,77 start 11 "q"
+rect wave-bus 130,70 36.6x14
+text wave-text 148.3,77 center 11 "f0"
+line wave-bus 166.6,70 166.6,84
+rect wave-bus 166.6,70 40x14
+text wave-text 186.6,77 center 11 "f1"
+line wave-bus 206.6,70 206.6,84
+rect wave-bus 206.6,70 40x14
+text wave-text 226.6,77 center 11 "f2"
+line wave-bus 246.6,70 246.6,84
+rect wave-bus 246.6,70 40x14
+text wave-text 266.6,77 center 11 "f3"
+line wave-bus 286.6,70 286.6,84
+rect wave-bus 286.6,70 40x14
+text wave-text 306.6,77 center 11 "f4"
+line wave-bus 326.6,70 326.6,84
+rect wave-bus 326.6,70 40x14
+text wave-text 346.6,77 center 11 "f5"
+line wave-bus 366.6,70 366.6,84
+rect wave-bus 366.6,70 40x14
+text wave-text 386.6,77 center 11 "f6"
+line wave-bus 406.6,70 406.6,84
+rect wave-bus 406.6,70 40x14
+text wave-text 426.6,77 center 11 "f7"
+line wave-bus 446.6,70 446.6,84
+rect wave-bus 446.6,70 40x14
+text wave-text 466.6,77 center 11 "f8"
+line wave-bus 486.6,70 486.6,84
+rect wave-bus 486.6,70 40x14
+text wave-text 506.6,77 center 11 "f9"
+line wave-bus 526.6,70 526.6,84
+rect wave-bus 526.6,70 40x14
+text wave-text 546.6,77 center 11 "fa"
+line wave-bus 566.6,70 566.6,84
+rect wave-bus 566.6,70 40x14
+text wave-text 586.6,77 center 11 "fb"
+line wave-bus 606.6,70 606.6,84
+rect wave-bus 606.6,70 40x14
+text wave-text 626.6,77 center 11 "fc"
+line wave-bus 646.6,70 646.6,84
+rect wave-bus 646.6,70 40x14
+text wave-text 666.6,77 center 11 "fd"
+line wave-bus 686.6,70 686.6,84
+rect wave-bus 686.6,70 40x14
+text wave-text 706.6,77 center 11 "fe"
+line wave-bus 726.6,70 726.6,84
+rect wave-bus 726.6,70 40x14
+text wave-text 746.6,77 center 11 "ff"
+line wave-bus 766.6,70 766.6,84
+rect wave-bus 766.6,70 33.4x14
+text wave-text 783.3,77 center 11 "00"
+text wave-name 16,99 start 11 "wrap"
+line zero 130,106 726.6,106
+line one 726.6,92 726.6,106
+line one 726.6,92 766.6,92
+line one 766.6,92 766.6,106
+line zero 766.6,106 800,106
+text wave-axis 4,121 start 11 "▸"
+text wave-name 16,121 start 11 "next"
+rect wave-bus 130,114 36.6x14
+text wave-text 148.3,121 center 11 "241"
+line wave-bus 166.6,114 166.6,128
+rect wave-bus 166.6,114 40x14
+text wave-text 186.6,121 center 11 "242"
+line wave-bus 206.6,114 206.6,128
+rect wave-bus 206.6,114 40x14
+text wave-text 226.6,121 center 11 "243"
+line wave-bus 246.6,114 246.6,128
+rect wave-bus 246.6,114 40x14
+text wave-text 266.6,121 center 11 "244"
+line wave-bus 286.6,114 286.6,128
+rect wave-bus 286.6,114 40x14
+text wave-text 306.6,121 center 11 "245"
+line wave-bus 326.6,114 326.6,128
+rect wave-bus 326.6,114 40x14
+text wave-text 346.6,121 center 11 "246"
+line wave-bus 366.6,114 366.6,128
+rect wave-bus 366.6,114 40x14
+text wave-text 386.6,121 center 11 "247"
+line wave-bus 406.6,114 406.6,128
+rect wave-bus 406.6,114 40x14
+text wave-text 426.6,121 center 11 "248"
+line wave-bus 446.6,114 446.6,128
+rect wave-bus 446.6,114 40x14
+text wave-text 466.6,121 center 11 "249"
+line wave-bus 486.6,114 486.6,128
+rect wave-bus 486.6,114 40x14
+text wave-text 506.6,121 center 11 "250"
+line wave-bus 526.6,114 526.6,128
+rect wave-bus 526.6,114 40x14
+text wave-text 546.6,121 center 11 "251"
+line wave-bus 566.6,114 566.6,128
+rect wave-bus 566.6,114 40x14
+text wave-text 586.6,121 center 11 "252"
+line wave-bus 606.6,114 606.6,128
+rect wave-bus 606.6,114 40x14
+text wave-text 626.6,121 center 11 "253"
+line wave-bus 646.6,114 646.6,128
+rect wave-bus 646.6,114 40x14
+text wave-text 666.6,121 center 11 "254"
+line wave-bus 686.6,114 686.6,128
+rect wave-bus 686.6,114 40x14
+text wave-text 706.6,121 center 11 "255"
+line wave-bus 726.6,114 726.6,128
+rect wave-bus 726.6,114 40x14
+text wave-text 746.6,121 center 11 "0"
+line wave-bus 766.6,114 766.6,128
+rect wave-bus 766.6,114 33.4x14
+text wave-text 783.3,121 center 11 "1"
+line wave-axis 130,0 130,200
+text wave-cursor 124,10 end 11 ""

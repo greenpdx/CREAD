@@ -51,8 +51,15 @@ try {
     window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("picked", { create: true });
   });
   const dialogs = [];
+  // Leaving with something unsaved is asked about by the browser, in its
+  // own words; those are counted apart.
+  let leavings = 0;
   page.on("dialog", (dialog) => {
-    dialogs.push(dialog.message());
+    if (dialog.type() === "beforeunload") {
+      leavings += 1;
+    } else {
+      dialogs.push(dialog.message());
+    }
     void dialog.accept();
   });
   const errors = [];
@@ -237,6 +244,8 @@ try {
 
   const texts = (selector) => page.locator(selector).allTextContents();
 
+  const isDirty = () => page.getAttribute("#project-name", "data-dirty");
+
   // ---- Simulating ----
 
   // The colors of one bit wires while simulating, from canvas.rs.
@@ -252,6 +261,9 @@ try {
   await page.click('#tools [data-tool="select"]');
   await page.click("#sim-toggle");
   await timeIs(0);
+  // The waveform takes the foot of the sheet; everything is brought
+  // back into what is left.
+  await page.click("#fit");
   await settled();
   expect("at the start", [await simTime(), await output("q"), await output("wrap")], [0, "xx", "x"]);
   expect("the inputs, all zero", await texts('#sim [data-input] [data-act="value"]'), ["0", "0", "0"]);
@@ -333,6 +345,123 @@ try {
   await page.fill("#sim-many", "5");
   await page.click("#sim-n");
   expect("five cycles", await when(80), [80, "07"]);
+
+  // ---- Probes and the waveform ----
+
+  // The run so far was not watched: there are no probes. Three are put
+  // on now, by the key P on a wire of `next`, on the port `q`, and on
+  // the clock's wire. A press on the port of a clock does not stop it.
+  const wave = () => page.evaluate(() => JSON.parse(document.querySelector("#waveform").dataset.status));
+  const waveBox = await page.locator("#waveform").boundingBox();
+  expect("the waveform is under the sheet, on whole pixels", [waveBox.x, waveBox.width, Number.isInteger(waveBox.y), Number.isInteger(waveBox.height)], [200, 820, true, true]);
+  expect("no rows yet, and what to do", [(await wave()).rows, await texts("#wave-hint")], [[], ["select a wire or a port and press P to probe it"]]);
+  await page.click('#tools [data-tool="select"]');
+  for (const [x, y] of [[18, 8], [40.8, 8], [10.5, 10]]) {
+    await press(x, y);
+    await page.keyboard.press("p");
+    await settled();
+  }
+  await settled();
+  const rowNames = async () => (await wave()).rows.map((row) => row.name);
+  expect("three rows, in the order they were probed", await rowNames(), ["next", "q", "clk"]);
+  expect("the clock still runs", await page.inputValue('#sim [data-input="clk"] [data-act="period"]'), "10");
+  expect("probing is an edit to the file, not to the circuit", [await isDirty(), await simTime()], ["true", 80]);
+
+  // The whole run is there, though the probes came after it. A press
+  // on the plot puts the cursor at a time, and each row has its value
+  // then: at 15 the clock has just risen and the count is 1; at 8, still
+  // under reset, the count is 0 and the clock high.
+  const waveAt = async (time, row) => {
+    const { from, scale } = await wave();
+    return [waveBox.x + 130 + (time - from) * scale, waveBox.y + 22 + 22 * (row + 0.5)];
+  };
+  const cursorTo = async (time) => {
+    await page.mouse.click(...(await waveAt(time, 1)));
+    await page.waitForFunction((time) => JSON.parse(document.querySelector("#waveform").dataset.status).rows[0]?.value != null && JSON.parse(document.querySelector("#waveform").dataset.status).cursor === time, time, { timeout: 5000 }).catch(() => {});
+    const now = await wave();
+    return [now.cursor, now.rows.map((row) => row.value)];
+  };
+  await page.click("#wave-fit");
+  await settled();
+  expect("at 15", await cursorTo(15), [15, ["02", "01", "1"]]);
+  expect("at 8", await cursorTo(8), [8, ["01", "00", "1"]]);
+  expect("the cursor's time is shown", await page.textContent("#wave-cursor"), "cursor 8");
+  // And it is drawn: the clock's row is high just after 15 and low just
+  // after 20, in the colors the wires have.
+  const wavePixel = async (time, row, dy) => {
+    const [x, y] = await waveAt(time, row);
+    return page.evaluate(([px, py]) => Array.from(document.querySelector("#waveform").getContext("2d").getImageData(px, py, 1, 1).data.slice(0, 3)), [Math.round(x - waveBox.x), Math.round(y - waveBox.y + dy)]);
+  };
+  expect("the clock's row, high after 15", await wavePixel(17, 2, -7), ONE);
+  expect("the clock's row, low after 20", await wavePixel(22, 2, 7), ZERO);
+  if (screenshot) {
+    await page.screenshot({ path: screenshot.replace(/\.png$/, "-wave.png") });
+  }
+
+  // A press on a name selects its row; how its value is written is
+  // chosen above the plot, and is kept in the file.
+  await page.mouse.click(waveBox.x + 40, waveBox.y + 22 + 22 * 1.5);
+  await settled();
+  expect("q is selected", [(await wave()).selected !== null, await page.textContent("#wave-selected"), await page.inputValue("#wave-radix")], [true, "q", "hex"]);
+  await page.selectOption("#wave-radix", "decimal");
+  await page.waitForFunction(() => JSON.parse(document.querySelector("#waveform").dataset.status).rows[1].radix === "decimal", null, { timeout: 5000 }).catch(() => {});
+  expect("q in decimal", (await wave()).rows[1].radix, "decimal");
+  expect("at 45, in decimal and in hex", (await cursorTo(45))[1], ["05", "4", "1"]);
+
+  // The wheel zooms time about the pointer; a drag moves it; Fit shows
+  // the whole run again.
+  const waveFitted = await wave();
+  const [zx, zy] = await waveAt(40, 1);
+  await page.mouse.move(zx, zy);
+  await page.mouse.wheel(0, -350);
+  await settled();
+  const zoomedIn = await wave();
+  close("the wave zoomed", zoomedIn.scale, waveFitted.scale * Math.exp(0.7));
+  // To the pixel the pointer is on, which is a whole one.
+  const timeUnder = zoomedIn.from + (zx - waveBox.x - 130) / zoomedIn.scale;
+  expect("the time under the pointer stays", Math.abs(timeUnder - 40) < 1 / waveFitted.scale, true);
+  await page.mouse.down();
+  await page.mouse.move(zx - 60, zy, { steps: 4 });
+  await page.mouse.up();
+  await settled();
+  const panned = await wave();
+  close("dragged, time moves with the pointer", panned.from, zoomedIn.from + 60 / zoomedIn.scale);
+  expect("a drag is not a press: the cursor stays", panned.cursor, 45);
+  await page.click("#wave-fit");
+  await settled();
+  close("fitted again", (await wave()).scale, waveFitted.scale);
+
+  // A row dragged by its name to the top goes there; the order is the
+  // file's. A row removed, by the button or by Delete, is a probe gone;
+  // undo brings it back.
+  await page.mouse.move(waveBox.x + 40, waveBox.y + 22 + 22 * 2.5);
+  await page.mouse.down();
+  await page.mouse.move(waveBox.x + 40, waveBox.y + 22 + 22 * 1.2, { steps: 3 });
+  await page.mouse.move(waveBox.x + 40, waveBox.y + 22 + 22 * 0.5, { steps: 3 });
+  await page.mouse.up();
+  await page.waitForFunction(() => JSON.parse(document.querySelector("#waveform").dataset.status).rows[0].name === "clk", null, { timeout: 5000 }).catch(() => {});
+  expect("clk dragged to the top", await rowNames(), ["clk", "next", "q"]);
+  await page.click("#wave-remove");
+  await page.waitForFunction(() => JSON.parse(document.querySelector("#waveform").dataset.status).rows.length === 2, null, { timeout: 5000 }).catch(() => {});
+  expect("clk removed by the button", await rowNames(), ["next", "q"]);
+  await page.mouse.click(waveBox.x + 40, waveBox.y + 22 + 22 * 0.5);
+  await page.keyboard.press("Delete");
+  await page.waitForFunction(() => JSON.parse(document.querySelector("#waveform").dataset.status).rows.length === 1, null, { timeout: 5000 }).catch(() => {});
+  expect("next removed by Delete, with the wave last pressed on", [await rowNames(), (await status()).instances], [["q"], 4]);
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  await page.waitForFunction(() => JSON.parse(document.querySelector("#waveform").dataset.status).rows.length === 3, null, { timeout: 5000 }).catch(() => {});
+  expect("both back", [await rowNames(), await simTime()], [["clk", "next", "q"], 80]);
+
+  // A bus opened by its mark shows its bits under it.
+  const itemsBefore = Number(await page.getAttribute("#waveform", "data-items"));
+  await page.mouse.click(waveBox.x + 6, waveBox.y + 22 + 22 * 2.5);
+  await settled();
+  expect("q opened", [(await wave()).rows[2].open, Number(await page.getAttribute("#waveform", "data-items")) > itemsBefore], [true, true]);
+  await page.mouse.click(waveBox.x + 6, waveBox.y + 22 + 22 * 2.5);
+  await settled();
+  await page.click('#tools [data-tool="select"]');
+  await press(33.5, 12.5);
 
   // Run, flat out, and move the sheet about while it runs: a pointer
   // event before every frame for two seconds. No frame is late, and the
@@ -428,10 +557,12 @@ try {
   expect("the panel is gone", await page.locator("#sim").count(), 0);
   await looksRight("simulation off");
   expect("the counter is as it was", [(await status()).instances, (await status()).wires], [4, 9]);
-  // The edits made and undone leave redo; clear it so that what follows
-  // starts as before.
+  // The probes are still on, unsaved: leaving is asked about. Loaded
+  // afresh, what follows starts as before.
+  expect("the probes are unsaved", [await isDirty(), leavings], ["true", 0]);
   await page.reload();
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
+  expect("leaving with unsaved probes was asked about", leavings, 1);
 
   // ---- The shell ----
 
@@ -452,7 +583,6 @@ try {
   const palette = async (name) => {
     await page.click(`#palette [data-tool="${name}"]`);
   };
-  const isDirty = () => page.getAttribute("#project-name", "data-dirty");
 
   // The sample, as it was opened, has nothing to save and nothing wrong.
   expect("the sample is as saved", await isDirty(), "false");

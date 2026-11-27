@@ -21,10 +21,14 @@ export type Request =
   /// Runs until paused. `rate` is cycles a second, or 0 for flat out.
   | { id: number; kind: "run"; rate: number }
   | { id: number; kind: "pause" }
+  /// What a waveform needs to draw itself, as JSON. It reads the
+  /// history and ends nothing: a run in hand goes on.
+  | { id: number; kind: "window"; request: string }
   | { id: number; kind: "close" };
 
 export type Answer =
   | { id: number; state: string | null }
+  | { id: number; window: string }
   | { id: number; error: string }
   /// Not an answer to anything: where a run has got to, how fast it is
   /// going in cycles a second, and whether it has stopped, with why if
@@ -105,7 +109,14 @@ self.onmessage = async (event: MessageEvent<Request>) => {
   const request = event.data;
   try {
     await ready;
-    // Whatever is asked, a run in hand ends first.
+    if (request.kind === "window") {
+      if (!live) {
+        throw new Error("nothing is being simulated");
+      }
+      post({ id: request.id, window: live.window(request.request) });
+      return;
+    }
+    // Whatever else is asked, a run in hand ends first.
     running += 1;
     if (request.kind === "open") {
       live?.free();

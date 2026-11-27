@@ -2,10 +2,11 @@
 //! palette, the properties of what is selected, the list of problems,
 //! and modules of the project used as parts.
 
+use creda_schem::Command;
 use creda_schem::draw::{Item, Style, Values, written};
 use creda_schem::editor::{Button, Editor, Field, Tool};
 use creda_schem::file::{read_module, write_module};
-use creda_schem::model::{Dir, Module};
+use creda_schem::model::{Dir, Module, Radix};
 use creda_schem::symbol::Parts;
 use creda_schem::view::View;
 
@@ -555,4 +556,260 @@ fn a_press_on_an_input_is_reported_while_simulating() {
     editor.pointer_move(1.2 * 16.0, 17.0 * 16.0);
     editor.pointer_up(1.2 * 16.0, 17.0 * 16.0);
     assert_eq!(editor.take_pressed_input(), None);
+}
+
+#[test]
+fn probes_are_put_on_and_kept_in_the_file() {
+    let mut editor = counter();
+    // On the net `next`, by its wire and the key; on the port `q`, by
+    // the properties; on `clk`, by its port and the key.
+    click(&mut editor, 18.0, 8.0);
+    assert_eq!(field(&editor.properties().fields, "probe").value, "none");
+    assert!(editor.key("p", false, false));
+    assert_eq!(field(&editor.properties().fields, "probe").value, "hex");
+    assert!(editor.set("p_q", "probe", "signed"));
+    click(&mut editor, 1.2, 10.0);
+    assert!(editor.key("P", false, false));
+    assert_eq!(
+        field(&editor.properties().fields, "probe").choices,
+        ["none", "hex", "binary", "decimal", "signed"]
+    );
+    let probes: Vec<(&str, Radix)> = editor
+        .module()
+        .probes
+        .iter()
+        .map(|probe| (probe.of.as_str(), probe.radix))
+        .collect();
+    assert_eq!(
+        probes,
+        [
+            ("n_next", Radix::Hex),
+            ("p_q", Radix::Signed),
+            ("p_clk", Radix::Hex)
+        ]
+    );
+    let ids: Vec<String> = editor
+        .module()
+        .probes
+        .iter()
+        .map(|probe| probe.id.clone())
+        .collect();
+    assert!(
+        ids.iter().all(|id| id.starts_with("b_") && id.len() == 6),
+        "{ids:?}"
+    );
+
+    // In the file: a list of their own, in their order, after the nets.
+    let text = write_module(editor.module());
+    let wanted = format!(
+        "  probes: [\n    Probe(id: \"{}\", of: \"n_next\", radix: Hex),\n    Probe(id: \"{}\", of: \"p_q\", radix: Signed),\n    Probe(id: \"{}\", of: \"p_clk\", radix: Hex),\n  ],\n  geometry: Geometry(\n",
+        ids[0], ids[1], ids[2]
+    );
+    assert!(text.contains(&wanted), "{text}");
+    assert_eq!(read_module(&text).unwrap(), *editor.module());
+    assert_eq!(write_module(&read_module(&text).unwrap()), text);
+    // Without the list, the file is the counter's, to the byte: a
+    // module with no probes is written as before there were any.
+    assert_eq!(text.replace(&wanted, "  geometry: Geometry(\n"), COUNTER);
+    assert_eq!(creda_schem::file::format_of([editor.module()]), 2);
+    assert_eq!(
+        creda_schem::file::format_of([&read_module(COUNTER).unwrap()]),
+        1
+    );
+
+    // Each is marked on the sheet: on the port, or on the first stretch
+    // of the net's wire.
+    let marks: Vec<(f64, f64)> = editor
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::Marker {
+                at,
+                style: Style::Probe,
+                ..
+            } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(marks.len(), 3);
+    assert!(
+        marks.contains(&(2.0 * 16.0, 10.0 * 16.0)),
+        "clk, on its port: {marks:?}"
+    );
+    assert!(
+        marks.contains(&(17.0 * 16.0, 7.0 * 16.0)),
+        "next, mid first stretch: {marks:?}"
+    );
+
+    // Changed, moved and taken off, from the panel and from outside.
+    assert!(editor.set("p_q", "probe", "binary"));
+    assert_eq!(editor.module().probes[1].radix, Radix::Bin);
+    assert!(editor.run(&[Command::MoveProbe {
+        id: ids[2].clone(),
+        index: 0
+    }]));
+    assert_eq!(editor.module().probes[0].of, "p_clk");
+    assert!(editor.set("n_next", "probe", "none"));
+    assert!(
+        editor.set("n_next", "probe", "none"),
+        "already none is no change"
+    );
+    assert_eq!(editor.module().probes.len(), 2);
+    assert!(!editor.set("p_q", "probe", "octal"));
+    assert_eq!(
+        editor.message(),
+        Some("`octal` is not a way to write a probe's value")
+    );
+    assert!(!editor.run(&[Command::RemoveProbe {
+        id: "b_gone".into()
+    }]));
+    assert_eq!(editor.message(), Some("there is no probe `b_gone`"));
+
+    // Every step undone, the counter is as it began.
+    while editor.undo() {}
+    assert_eq!(write_module(editor.module()), COUNTER);
+
+    // With nothing or an instance selected, the key says what it needs.
+    editor.key("Escape", false, false);
+    editor.key("p", false, false);
+    assert_eq!(editor.message(), Some("select a wire or a port to probe"));
+}
+
+#[test]
+fn a_probe_follows_its_net_and_goes_with_its_port() {
+    let mut editor = counter();
+    assert!(editor.set("n_one", "probe", "decimal"));
+    assert!(editor.set("p_en", "probe", "hex"));
+    // What has a probe cannot be taken away from under it.
+    let refused = editor.run(&[Command::MergeNets {
+        keep: "n_next".into(),
+        absorb: "n_one".into(),
+    }]);
+    assert!(!refused);
+    assert_eq!(editor.message(), Some("`n_one` still has a probe"));
+
+    // A wire from `one` to `next` makes them one net; the probe is then
+    // on what is left, in the same place in the order, written as it was.
+    editor.set_tool(Tool::Wire);
+    click(&mut editor, 10.0, 8.0);
+    click(&mut editor, 10.0, 9.0);
+    click(&mut editor, 18.0, 9.0);
+    assert_eq!(editor.message(), None);
+    assert_eq!(editor.module().nets.len(), 1);
+    let kept = editor.module().nets[0].id.clone();
+    let probes: Vec<(&str, Radix)> = editor
+        .module()
+        .probes
+        .iter()
+        .map(|p| (p.of.as_str(), p.radix))
+        .collect();
+    assert_eq!(probes, [(kept.as_str(), Radix::Dec), ("p_en", Radix::Hex)]);
+    assert_eq!(editor.module().problems(), Vec::<String>::new());
+    assert!(editor.undo());
+    assert_eq!(editor.module().probes[0].of, "n_one");
+
+    // The other way about: the probe is on the net that goes. It moves
+    // to the one that stays, in its row, written as it was.
+    assert!(editor.set("n_one", "probe", "none"));
+    assert!(editor.set("n_next", "probe", "binary"));
+    assert!(editor.run(&[Command::MoveProbe {
+        id: editor.module().probes[1].id.clone(),
+        index: 0
+    }]));
+    assert_eq!(editor.module().probes[0].of, "n_next");
+    let join = |editor: &mut Editor| {
+        editor.set_tool(Tool::Wire);
+        click(editor, 10.0, 8.0);
+        click(editor, 10.0, 9.0);
+        click(editor, 18.0, 9.0);
+        assert_eq!(editor.message(), None);
+    };
+    join(&mut editor);
+    let probes: Vec<(&str, Radix)> = editor
+        .module()
+        .probes
+        .iter()
+        .map(|p| (p.of.as_str(), p.radix))
+        .collect();
+    assert_eq!(probes, [("n_one", Radix::Bin), ("p_en", Radix::Hex)]);
+    assert!(editor.undo());
+    // Both probed: the one that stays keeps its own, and the other's goes.
+    assert!(editor.set("n_one", "probe", "decimal"));
+    join(&mut editor);
+    let probes: Vec<(&str, Radix)> = editor
+        .module()
+        .probes
+        .iter()
+        .map(|p| (p.of.as_str(), p.radix))
+        .collect();
+    assert_eq!(probes, [("p_en", Radix::Hex), ("n_one", Radix::Dec)]);
+    assert!(editor.undo());
+    // A port or net cannot be taken away from under its probe.
+    assert!(!editor.run(&[Command::RemoveNet {
+        id: "n_next".into()
+    }]));
+    assert_eq!(
+        editor.message(),
+        Some("`n_next` is still connected to instance `inc`")
+    );
+    let mut bare = empty("m", Parts::library());
+    bare.set_tool(Tool::Port(Dir::In));
+    click(&mut bare, 4.0, 4.0);
+    assert!(bare.key("p", false, false));
+    let port = bare.module().ports[0].id.clone();
+    assert!(!bare.run(&[
+        Command::SetPlace {
+            of: port.clone(),
+            place: None
+        },
+        Command::RemovePort { id: port.clone() },
+    ]));
+    assert_eq!(
+        bare.message(),
+        Some(format!("`{port}` still has a probe").as_str())
+    );
+
+    // A port deleted takes its probe with it, in the one step.
+    let mut editor = empty("m", Parts::library());
+    editor.set_tool(Tool::Port(Dir::In));
+    click(&mut editor, 4.0, 4.0);
+    assert!(editor.key("p", false, false));
+    assert_eq!(editor.module().probes.len(), 1);
+    assert!(editor.key("Delete", false, false));
+    assert_eq!(editor.message(), None);
+    assert!(editor.module().probes.is_empty() && editor.module().ports.is_empty());
+    assert!(editor.undo());
+    assert_eq!(
+        (editor.module().probes.len(), editor.module().ports.len()),
+        (1, 1)
+    );
+
+    // A file whose probes make no sense does not open.
+    for (bad, reason) in [
+        (
+            r#"Probe(id: "b_a", of: "n_gone", radix: Hex)"#,
+            "probe `b_a` is on `n_gone`, which is not a port or net",
+        ),
+        (
+            r#"Probe(id: "x_a", of: "p_q")"#,
+            "a probe has the ID `x_a`, which should be `b_` and lower case letters or digits",
+        ),
+        (
+            r#"Probe(id: "b_a", of: "p_q"), Probe(id: "b_b", of: "p_q", radix: Bin)"#,
+            "`p_q` has more than one probe",
+        ),
+    ] {
+        let text = COUNTER.replace(
+            "  geometry: Geometry(",
+            &format!("  probes: [{bad}],\n  geometry: Geometry("),
+        );
+        let error = Editor::open(
+            read_module(&text).unwrap(),
+            Parts::library(),
+            640.0,
+            400.0,
+            1,
+        );
+        assert_eq!(error.err().unwrap(), reason);
+    }
 }

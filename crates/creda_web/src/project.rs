@@ -9,10 +9,11 @@
 use std::collections::BTreeMap;
 
 use creda_core::elab::elaborate;
+use creda_schem::Command;
 use creda_schem::draw::{Values, dump};
-use creda_schem::editor::{Button, Editor, Tool};
+use creda_schem::editor::{Button, Editor, RADIXES, Tool, radix_name};
 use creda_schem::file::{
-    FORMAT, ProjectFile, has_comments, read_project, write_module, write_project_file,
+    ProjectFile, format_of, has_comments, read_project, write_module, write_project_file,
 };
 use creda_schem::model::{Dir, Module};
 use creda_schem::symbol::Parts;
@@ -182,6 +183,14 @@ impl Project {
         Ok(())
     }
 
+    /// Applies one command to the top module, as one step.
+    fn edit_top(&mut self, command: Command) -> bool {
+        match self.editors.get_mut(&self.top) {
+            Some(editor) => editor.run(&[command]),
+            None => false,
+        }
+    }
+
     /// Gives the top module's editor values to draw, or takes them away.
     pub fn show_values(&mut self, values: Option<Values>) {
         if let Some(editor) = self.editors.get_mut(&self.top) {
@@ -287,7 +296,7 @@ impl Project {
         let project_file = ProjectFile {
             name: self.name.clone(),
             top: self.top.clone(),
-            format: FORMAT,
+            format: format_of(self.editors.values().map(Editor::module)),
         };
         let mut files =
             BTreeMap::from([("creda.toml".to_owned(), write_project_file(&project_file))]);
@@ -585,9 +594,58 @@ impl Project {
             let mut module = editor.module().clone();
             module.geometry = Default::default();
             module.note.clear();
+            module.probes.clear();
             text.push_str(&write_module(&module));
         }
         text
+    }
+
+    /// The probes of the top module in the order of their rows, as
+    /// JSON: for each its ID, the ID and the name of the port or net it
+    /// is on, and how its value is written.
+    pub fn probes(&self) -> String {
+        let module = self.editors[&self.top].module();
+        let name = |id: &str| {
+            let port = module.ports.iter().find(|port| port.id == id);
+            let net = module.nets.iter().find(|net| net.id == id);
+            port.map(|port| port.name.clone())
+                .or(net.map(|net| net.name.clone()))
+                .unwrap_or_default()
+        };
+        let list: Vec<Value> = module
+            .probes
+            .iter()
+            .map(|probe| json!({"probe": probe.id, "of": probe.of, "name": name(&probe.of), "radix": radix_name(probe.radix)}))
+            .collect();
+        Value::from(list).to_string()
+    }
+
+    /// Moves a probe of the top module to a place in the order of the
+    /// rows. Returns false if it was refused; the status then says why.
+    pub fn move_probe(&mut self, probe: &str, index: usize) -> bool {
+        self.edit_top(Command::MoveProbe {
+            id: probe.to_owned(),
+            index,
+        })
+    }
+
+    pub fn remove_probe(&mut self, probe: &str) -> bool {
+        self.edit_top(Command::RemoveProbe {
+            id: probe.to_owned(),
+        })
+    }
+
+    /// Sets how a probe's value is written: `hex`, `binary`, `decimal`
+    /// or `signed`.
+    pub fn set_radix(&mut self, probe: &str, radix: &str) -> bool {
+        let found = RADIXES.iter().find(|(name, _)| *name == radix);
+        match found.and_then(|(_, radix)| *radix) {
+            Some(radix) => self.edit_top(Command::SetRadix {
+                probe: probe.to_owned(),
+                radix,
+            }),
+            None => false,
+        }
     }
 
     /// Gives the top module what its ports and nets carry, to draw on
@@ -905,6 +963,59 @@ mod tests {
             texts.contains(&"8 bits are read and driven by nothing; simulated, they are Z"),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn probes_are_the_projects_and_not_the_circuits() {
+        let mut project = sample();
+        let circuit = project.circuit();
+        assert_eq!(project.probes(), "[]");
+        assert!(project.set("p_q", "probe", "hex"));
+        assert!(project.set("n_next", "probe", "signed"));
+        let probes = json(&project.probes());
+        let ids: Vec<String> = probes
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|probe| probe["probe"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            probes,
+            json!([
+                {"probe": ids[0], "of": "p_q", "name": "q", "radix": "hex"},
+                {"probe": ids[1], "of": "n_next", "name": "next", "radix": "signed"},
+            ])
+        );
+        // A probe changes the file, and the format it is in, and not
+        // what is simulated.
+        assert_eq!(project.circuit(), circuit);
+        assert_eq!(
+            project.changed_files(),
+            ["creda.toml", "modules/counter.ron"]
+        );
+        assert!(
+            project
+                .file("creda.toml")
+                .unwrap()
+                .ends_with("format = 2\n")
+        );
+        // From the waveform: moved, written another way, removed.
+        assert!(project.move_probe(&ids[1], 0));
+        assert!(project.set_radix(&ids[0], "binary"));
+        assert_eq!(json(&project.probes())[0]["name"], "next");
+        assert_eq!(json(&project.probes())[1]["radix"], "binary");
+        assert!(!project.set_radix(&ids[0], "octal"));
+        assert!(!project.move_probe("b_gone", 0));
+        assert!(project.remove_probe(&ids[0]));
+        assert!(project.remove_probe(&ids[1]));
+        // With the last probe gone it is format 1 again, as it was read.
+        assert!(!project.dirty());
+        // A project with probes goes through its files unchanged.
+        project.undo();
+        let files: Vec<(String, String)> = project.files().into_iter().collect();
+        let again = Project::load(&files, 640.0, 400.0, 3).unwrap();
+        assert!(!again.dirty());
+        assert_eq!(again.probes(), project.probes());
     }
 
     #[test]

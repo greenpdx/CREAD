@@ -62,6 +62,20 @@ pub enum Style {
     Floating,
     /// A value written beside a port or a pin while simulating.
     Live,
+    /// The mark of a probe.
+    Probe,
+    /// The waveform: the time axis and its ticks, the name of a row,
+    /// the outline of a bus that holds a value and the value in it,
+    /// a stretch too busy to draw change by change, one that is all
+    /// unknown, the cursor and the second marker.
+    WaveAxis,
+    WaveName,
+    WaveBus,
+    WaveText,
+    WaveBusy,
+    WaveUnknown,
+    WaveCursor,
+    WaveMarker,
 }
 
 /// What every port and net of the module carries, while simulating.
@@ -102,7 +116,7 @@ pub fn written(bits: &str) -> String {
 }
 
 impl Style {
-    pub const ALL: [Style; 24] = [
+    pub const ALL: [Style; 33] = [
         Style::Grid,
         Style::Body,
         Style::Name,
@@ -127,6 +141,15 @@ impl Style {
         Style::Unknown,
         Style::Floating,
         Style::Live,
+        Style::Probe,
+        Style::WaveAxis,
+        Style::WaveName,
+        Style::WaveBus,
+        Style::WaveText,
+        Style::WaveBusy,
+        Style::WaveUnknown,
+        Style::WaveCursor,
+        Style::WaveMarker,
     ];
 
     pub fn name(self) -> &'static str {
@@ -155,6 +178,15 @@ impl Style {
             Style::Unknown => "unknown",
             Style::Floating => "floating",
             Style::Live => "live",
+            Style::Probe => "probe",
+            Style::WaveAxis => "wave-axis",
+            Style::WaveName => "wave-name",
+            Style::WaveBus => "wave-bus",
+            Style::WaveText => "wave-text",
+            Style::WaveBusy => "wave-busy",
+            Style::WaveUnknown => "wave-unknown",
+            Style::WaveCursor => "wave-cursor",
+            Style::WaveMarker => "wave-marker",
         }
     }
 }
@@ -255,6 +287,10 @@ enum Thing {
     Junction {
         at: Point,
     },
+    /// The mark of a probe, on its port or on a wire of its net.
+    Probe {
+        at: (f64, f64),
+    },
     Dangling {
         at: Point,
     },
@@ -299,6 +335,7 @@ impl Thing {
                 around(&[(x, y - 0.5), (x + reach, y + 0.5)])
             }
             Thing::Junction { at } | Thing::Dangling { at } => around(&[float(*at)]).grown(0.25),
+            Thing::Probe { at } => around(&[*at]).grown(0.4),
         }
     }
 }
@@ -463,6 +500,21 @@ impl Scene {
             .map(|end| end.at)
             .collect();
         things.extend(dangling.into_iter().map(|at| Thing::Dangling { at }));
+        // A probe is marked on its port, or in the middle of the first
+        // stretch of the first wire of its net.
+        for probe in &module.probes {
+            let on_port = place_of(&probe.of)
+                .filter(|_| module.ports.iter().any(|port| port.id == probe.of))
+                .map(|place| float((place.x, place.y)));
+            let on_wire = by_net.get(probe.of.as_str()).and_then(|(_, wires)| {
+                let path = &wires.first()?.path;
+                let (a, b) = (float(*path.first()?), float(*path.get(1)?));
+                Some(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0))
+            });
+            if let Some(at) = on_port.or(on_wire) {
+                things.push(Thing::Probe { at });
+            }
+        }
 
         let index = Index::new(things.iter().map(Thing::bounds).collect());
         let pins: Vec<ScenePin> = pin_points(module, symbols)
@@ -855,6 +907,13 @@ impl Scene {
                         at: view.to_screen(float(*at)),
                         radius: (0.2 * zoom).max(3.0),
                         style: Style::Dangling,
+                    });
+                }
+                Thing::Probe { at } => {
+                    items.push(Item::Marker {
+                        at: view.to_screen(*at),
+                        radius: (0.3 * zoom).max(3.0),
+                        style: Style::Probe,
                     });
                 }
             }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
-import { Project, version } from "../pkg/creda_web.js";
+import { Project, Wave, version } from "../pkg/creda_web.js";
 import { type SimInput, type SimState, Simulator } from "./sim";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
 
@@ -158,6 +158,11 @@ function paint() {
     palette.value = JSON.parse(project.palette()) as PaletteEntry[];
     properties.value = JSON.parse(project.properties()) as Properties;
     problems.value = JSON.parse(project.problems()) as Problem[];
+    // The rows of the waveform are the probes of the top module.
+    if (wave) {
+      wave.set_probes(project.probes());
+      void refreshWave();
+    }
     // The circuit changed under a simulation: it starts again.
     if (simulating.value && project.circuit() !== simCircuit) {
       void openSim();
@@ -222,6 +227,7 @@ function wheel(event: WheelEvent) {
 }
 
 function down(event: PointerEvent) {
+  waveFocus = false;
   (document.activeElement as HTMLElement | null)?.blur?.();
   (event.target as Element).setPointerCapture(event.pointerId);
   notice.value = null;
@@ -266,6 +272,13 @@ function key(event: KeyboardEvent) {
     return;
   }
   notice.value = null;
+  // With the wave last pressed on, Delete takes the selected row's
+  // probe away.
+  if (waveFocus && (event.key === "Delete" || event.key === "Backspace") && selectedRow.value) {
+    event.preventDefault();
+    removeProbe();
+    return;
+  }
   if (project?.key(event.key, control, event.shiftKey)) {
     event.preventDefault();
     repaint();
@@ -361,6 +374,7 @@ function show(state: SimState | null) {
     project?.clear_values();
   }
   repaint();
+  void refreshWave();
 }
 
 /// Starts the simulation, or starts it again for the circuit as it now
@@ -496,6 +510,11 @@ const vShown = {
 
 /// An input pressed: one bit turns over, more are typed in the panel.
 function pressInput(input: SimInput) {
+  if (input.clock !== null) {
+    // A clock is not turned over by hand; its button in the panel
+    // stops it.
+    return;
+  }
   if (input.width === 1) {
     void attempt(() => setInput(input.name, input.bits === "1" ? "0" : "1"));
   } else {
@@ -513,6 +532,173 @@ function typeInput(input: SimInput, event: Event) {
       throw error;
     }
   });
+}
+
+// ---- the waveform ----
+
+// Under the sheet while simulating: a row for each probe of the top
+// module, against time. The history is the worker's; the wave says what
+// it needs, the worker answers, and the answer is drawn.
+interface WaveRow {
+  probe: string;
+  of: string;
+  name: string;
+  radix: string;
+  open: boolean;
+  value: string | null;
+}
+interface WaveStatus {
+  from: number;
+  scale: number;
+  cursor: number | null;
+  marker: number | null;
+  selected: string | null;
+  rows: WaveRow[];
+}
+const waveCanvas = ref<HTMLCanvasElement | null>(null);
+const waveStatus = ref<WaveStatus | null>(null);
+const waveHeight = ref(190);
+const waveItems = ref(0);
+let wave: Wave | null = null;
+let waveObserver: ResizeObserver | null = null;
+// Whether a request is with the worker, and whether the view has
+// changed since it was made.
+let asking = false;
+let stale = false;
+// Whether the keys go to the wave: it was the last thing pressed on.
+let waveFocus = false;
+
+const selectedRow = computed(() => waveStatus.value?.rows.find((row) => row.probe === waveStatus.value?.selected) ?? null);
+
+function paintWave() {
+  const context = waveCanvas.value?.getContext("2d");
+  if (!wave || !context) {
+    return;
+  }
+  waveItems.value = wave.draw(context, window.devicePixelRatio);
+  waveStatus.value = JSON.parse(wave.status()) as WaveStatus;
+}
+
+/// Asks the worker for what the wave now shows, and draws the answer.
+/// One request at a time: a view that moves while one is out is asked
+/// for again when it comes back.
+async function refreshWave() {
+  if (!wave || !simulator || !sim.value || simError.value) {
+    paintWave();
+    return;
+  }
+  if (asking) {
+    stale = true;
+    return;
+  }
+  asking = true;
+  try {
+    do {
+      stale = false;
+      // Drawn at once with what is known, so the view moves with the
+      // hand; the answer fills it in a moment later.
+      paintWave();
+      const answer = await simulator.window(wave.request());
+      wave?.set_window(answer);
+      paintWave();
+    } while (stale && wave);
+  } catch {
+    // The simulation went away under the request; there is nothing to
+    // draw until it is back.
+  } finally {
+    asking = false;
+  }
+}
+
+function resizeWave() {
+  const element = waveCanvas.value;
+  if (!element || element.clientWidth === 0 || element.clientHeight === 0) {
+    return;
+  }
+  const { clientWidth: width, clientHeight: height } = element;
+  element.width = Math.round(width * window.devicePixelRatio);
+  element.height = Math.round(height * window.devicePixelRatio);
+  if (wave) {
+    wave.resize(width, height);
+  } else {
+    wave = new Wave(width, height);
+    wave.set_probes(project?.probes() ?? "[]");
+  }
+  void refreshWave();
+}
+
+// The canvas is there only while simulating.
+watch(simulating, async (on) => {
+  await nextTick();
+  waveObserver?.disconnect();
+  waveObserver = null;
+  if (on && waveCanvas.value) {
+    waveObserver = new ResizeObserver(resizeWave);
+    waveObserver.observe(waveCanvas.value);
+    resizeWave();
+  } else {
+    wave?.free();
+    wave = null;
+    waveStatus.value = null;
+  }
+});
+
+function waveDown(event: PointerEvent) {
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  (event.target as Element).setPointerCapture(event.pointerId);
+  waveFocus = true;
+  wave?.pointer_down(event.offsetX, event.offsetY, event.shiftKey);
+  void refreshWave();
+}
+
+function waveMove(event: PointerEvent) {
+  if (event.buttons !== 0) {
+    wave?.pointer_move(event.offsetX, event.offsetY);
+    void refreshWave();
+  }
+}
+
+function waveUp(event: PointerEvent) {
+  const moved = wave?.pointer_up(event.offsetX, event.offsetY);
+  if (moved && project) {
+    const { probe, index } = JSON.parse(moved) as { probe: string; index: number };
+    project.move_probe(probe, index);
+    repaint();
+  }
+  void refreshWave();
+}
+
+function waveWheel(event: WheelEvent) {
+  wave?.wheel(event.offsetX, Math.exp(-event.deltaY * 0.002));
+  void refreshWave();
+}
+
+function fitWave() {
+  wave?.fit();
+  void refreshWave();
+}
+
+function setRadix(event: Event) {
+  const row = selectedRow.value;
+  if (row && project) {
+    project.set_radix(row.probe, (event.target as HTMLSelectElement).value);
+    repaint();
+  }
+}
+
+function removeProbe() {
+  const row = selectedRow.value;
+  if (row && project) {
+    project.remove_probe(row.probe);
+    repaint();
+  }
+}
+
+/// The divider between the sheet and the wave, dragged.
+function divide(event: PointerEvent) {
+  if (event.buttons !== 0) {
+    waveHeight.value = Math.round(Math.min(480, Math.max(90, waveHeight.value - event.movementY)));
+  }
 }
 
 // ---- files ----
@@ -648,6 +834,9 @@ onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", leaving);
   document.removeEventListener("visibilitychange", hidden);
   cancelAnimationFrame(frame);
+  waveObserver?.disconnect();
+  wave?.free();
+  wave = null;
   project?.free();
   project = null;
   simulator?.stop();
@@ -729,6 +918,27 @@ onBeforeUnmount(() => {
         @dblclick="twice"
         @contextmenu.prevent
       />
+      <div v-if="simulating" id="wave" :style="{ height: `${waveHeight}px` }">
+        <div id="wave-divider" title="Drag to make the waveform taller or shorter" @pointerdown="($event.target as Element).setPointerCapture($event.pointerId)" @pointermove="divide" />
+        <div id="wave-bar">
+          <span v-if="!waveStatus || waveStatus.rows.length === 0" id="wave-hint">select a wire or a port and press P to probe it</span>
+          <template v-else-if="selectedRow">
+            <span id="wave-selected">{{ selectedRow.name }}</span>
+            <select id="wave-radix" :value="selectedRow.radix" title="How the value is written" @change="setRadix">
+              <option>hex</option>
+              <option>binary</option>
+              <option>decimal</option>
+              <option>signed</option>
+            </select>
+            <button id="wave-remove" type="button" title="Take the probe away (Delete)" @click="removeProbe">Remove</button>
+          </template>
+          <span v-else id="wave-hint">press on a name to select its row, on the plot for the cursor, with Shift for a marker</span>
+          <span class="spacer" />
+          <span v-if="waveStatus?.cursor != null" id="wave-cursor">cursor {{ waveStatus.cursor }}<template v-if="waveStatus.marker != null"> · marker {{ waveStatus.marker }} · {{ Math.abs(waveStatus.cursor - waveStatus.marker) }} apart</template></span>
+          <button id="wave-fit" type="button" title="Show the whole run, and keep up with it" @click="fitWave">Fit</button>
+        </div>
+        <canvas id="waveform" ref="waveCanvas" :data-status="JSON.stringify(waveStatus)" :data-items="waveItems" @wheel.prevent="waveWheel" @pointerdown="waveDown" @pointermove="waveMove" @pointerup="waveUp" @pointercancel="waveUp" @contextmenu.prevent />
+      </div>
     </div>
     <aside id="right">
       <section id="properties">
@@ -891,6 +1101,56 @@ aside {
 #sheet {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+#sheet > canvas {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+/* Whole pixels tall, so that both canvases are. */
+#wave {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid #26303a;
+  box-sizing: border-box;
+}
+#wave-divider {
+  flex: none;
+  height: 5px;
+  margin-top: -3px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+#wave-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 0.75rem;
+  font-size: 0.8rem;
+  color: #8b949e;
+  white-space: nowrap;
+  overflow: hidden;
+}
+#wave-bar button,
+#wave-bar select {
+  padding: 0 0.4rem;
+  font-size: 0.8rem;
+}
+#wave-selected {
+  color: #f0b72f;
+}
+#wave-cursor {
+  font-variant-numeric: tabular-nums;
+}
+#waveform {
+  flex: 1;
+  min-height: 0;
 }
 section {
   padding: 0.5rem 0.75rem;

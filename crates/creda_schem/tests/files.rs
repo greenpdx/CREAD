@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use creda_schem::Expr;
 use creda_schem::file::{has_comments, read_module, write_module};
-use creda_schem::model::{Dir, Geometry, Instance, Module, Net, ParamDef, Place, Port, Wire};
+use creda_schem::model::{
+    Dir, Geometry, Instance, Module, Net, ParamDef, Place, Port, Probe, Radix, Wire,
+};
 use proptest::prelude::*;
 
 /// Any text, with the characters that need care well represented.
@@ -108,6 +110,16 @@ fn module() -> impl Strategy<Value = Module> {
             }),
         0..5,
     );
+    let radix = prop_oneof![
+        Just(Radix::Hex),
+        Just(Radix::Bin),
+        Just(Radix::Dec),
+        Just(Radix::Signed)
+    ];
+    let probes = prop::collection::vec(
+        (text(), text(), radix).prop_map(|(id, of, radix)| Probe { id, of, radix }),
+        0..4,
+    );
     (
         text(),
         text(),
@@ -115,17 +127,19 @@ fn module() -> impl Strategy<Value = Module> {
         ports,
         instances,
         nets,
+        probes,
         places,
         wires,
     )
         .prop_map(
-            |(name, note, params, ports, instances, nets, places, wires)| Module {
+            |(name, note, params, ports, instances, nets, probes, places, wires)| Module {
                 name,
                 note,
                 params,
                 ports,
                 instances,
                 nets,
+                probes,
                 geometry: Geometry { places, wires },
             },
         )

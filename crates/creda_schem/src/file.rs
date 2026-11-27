@@ -23,11 +23,22 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 
 use crate::expr::Expr;
-use crate::model::{Dir, Module, Project};
+use crate::model::{Dir, Module, Project, Radix};
 
 /// The version of the file format this code writes. A project written by
 /// a later version says so in `creda.toml`.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
+
+/// The format a project is written in: the lowest that holds what it
+/// has, so that a project without what a later format added is still
+/// read by earlier versions, and its files do not change. Format 2
+/// added probes.
+pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
+    match modules.into_iter().any(|module| !module.probes.is_empty()) {
+        true => 2,
+        false => 1,
+    }
+}
 
 /// An expression is a number, or text in quotes.
 impl<'de> Deserialize<'de> for Expr {
@@ -198,6 +209,25 @@ pub fn write_module(module: &Module) -> String {
         )
     });
     list(&mut out, "  ", "nets", nets.collect());
+
+    // Only where there are any: a module without probes is written as
+    // it was before there were probes.
+    if !module.probes.is_empty() {
+        let probes = module.probes.iter().map(|probe| {
+            let radix = match probe.radix {
+                Radix::Hex => "Hex",
+                Radix::Bin => "Bin",
+                Radix::Dec => "Dec",
+                Radix::Signed => "Signed",
+            };
+            format!(
+                "Probe(id: {}, of: {}, radix: {radix})",
+                quoted(&probe.id),
+                quoted(&probe.of)
+            )
+        });
+        list(&mut out, "  ", "probes", probes.collect());
+    }
 
     out.push_str("  geometry: Geometry(\n");
     let mut places: Vec<_> = module.geometry.places.iter().collect();
@@ -442,7 +472,7 @@ mod tests {
         assert_eq!(read_project_file(&text).unwrap(), file);
         let error = read_project_file("name = \"x\"\ntop = \"y\"\nformat = 9\n").unwrap_err();
         assert!(
-            error.contains("format 9") && error.contains("up to format 1"),
+            error.contains("format 9") && error.contains("up to format 2"),
             "{error}"
         );
         assert!(

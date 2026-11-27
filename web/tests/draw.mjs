@@ -167,6 +167,14 @@ try {
       await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle(name), "");
       return found;
     }, name);
+  /// Writes a project's files to disk, in place of any there.
+  const writeOut = async (name, saved) => {
+    await rm(join(out, name), { recursive: true, force: true });
+    for (const [path, text] of Object.entries(saved)) {
+      await mkdir(dirname(join(out, name, path)), { recursive: true });
+      await writeFile(join(out, name, path), text);
+    }
+  };
   /// Saves the project, loads the page afresh, opens the project again
   /// and sees that it is as it was. Writes the saved files to disk.
   const keep = async (name, counts) => {
@@ -197,11 +205,7 @@ try {
     expect(`${name}: a second save`, await page.textContent("#hint"), "nothing had changed");
     expect(`${name}: the files after it`, await files(name), saved);
 
-    await rm(join(out, name), { recursive: true, force: true });
-    for (const [path, text] of Object.entries(saved)) {
-      await mkdir(dirname(join(out, name, path)), { recursive: true });
-      await writeFile(join(out, name, path), text);
-    }
+    await writeOut(name, saved);
   };
 
   // ---- The counter of tests/designs/counter ----
@@ -416,6 +420,49 @@ try {
   await settled();
   expect("simulating changed nothing in the files", await page.getAttribute("#project-name", "data-dirty"), "false");
   console.log(`live: an input typed is on the sheet ${lag.toFixed(1)} ms later`);
+
+  // ---- Probes are kept with the design ----
+
+  // Two probes, on the result and on the flag, the first written in
+  // decimal. Saved, the project is in format 2, which is the format that
+  // has probes; opened again after the page is loaded afresh, the
+  // waveform has the same rows, written the same way.
+  const rows = () => page.evaluate(() => JSON.parse(document.querySelector("#waveform").dataset.status).rows.map((row) => [row.name, row.radix]));
+  const rowsAre = (count) => page.waitForFunction((count) => JSON.parse(document.querySelector("#waveform")?.dataset.status ?? "null")?.rows.length === count, count, { timeout: 5000 }).catch(() => {});
+  await page.click("#sim-toggle");
+  await page.waitForSelector("#waveform", { timeout: 5000 });
+  await page.click("#fit");
+  await tool("select");
+  for (const [x, y] of [[45, 11], [48, 15]]) {
+    await press(x, y);
+    await page.keyboard.press("p");
+  }
+  await rowsAre(2);
+  const waveBox = await page.locator("#waveform").boundingBox();
+  await page.mouse.click(waveBox.x + 40, waveBox.y + 22 + 11);
+  await page.selectOption("#wave-radix", "decimal");
+  await page.waitForFunction(() => JSON.parse(document.querySelector("#waveform").dataset.status).rows[0].radix === "decimal", null, { timeout: 5000 }).catch(() => {});
+  expect("probes: two rows", await rows(), [["y", "decimal"], ["zero", "hex"]]);
+  await shot("probes");
+  await page.click("#sim-toggle");
+  await page.keyboard.press("Control+s");
+  await page.waitForFunction(() => document.querySelector("#hint").textContent.startsWith("saved to the folder"), null, { timeout: 5000 }).catch(() => {});
+  expect("probes: both files are written, the project's for its format", await page.textContent("#hint"), "saved to the folder mini_alu: creda.toml, modules/mini_alu.ron");
+  const probed = await files("mini_alu");
+  expect("probes: format 2", probed["creda.toml"], 'name = "mini_alu"\ntop = "mini_alu"\nformat = 2\n');
+  const module = probed["modules/mini_alu.ron"];
+  expect("probes: in the file, in order, with how they are written", [module.match(/^    Probe\(/gm)?.length, /Probe\(id: "b_[a-z0-9]{4}", of: "p_[a-z0-9]{4}", radix: Dec\),\n    Probe\(id: "b_[a-z0-9]{4}", of: "p_[a-z0-9]{4}", radix: Hex\),/.test(module)], [2, true]);
+  await page.reload();
+  await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
+  await page.click("#reopen");
+  await page.waitForFunction(() => JSON.parse(document.querySelector("#schematic").dataset.status).module === "mini_alu", null, { timeout: 5000 });
+  expect("probes: opened again, nothing to save", await page.getAttribute("#project-name", "data-dirty"), "false");
+  await page.click("#sim-toggle");
+  await rowsAre(2);
+  expect("probes: the same rows after opening again", await rows(), [["y", "decimal"], ["zero", "hex"]]);
+  await page.click("#sim-toggle");
+  // The command line gets the project with its probes, in format 2.
+  await writeOut("mini_alu", probed);
 
   expect("errors on the page", errors, []);
 } finally {

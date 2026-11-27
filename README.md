@@ -53,7 +53,12 @@ cd web && npm run dev    serve it for development, after one `cargo xtask web`
 The development server prints its address. From outside the container, start
 it with `npm run dev -- --host` and use the container's address.
 
-The page opens on a sample counter. A project is kept in a folder, as
+The page opens on a sample counter. Simulate, at the top right, runs the top
+module: values on the wires, inputs to press or type, a clock to step or run,
+and under the sheet a waveform of whatever has a probe (select a wire or a
+port and press P).
+
+A project is kept in a folder, as
 `creda.toml` and `modules/*.ron`, which Open and Save read and write in
 browsers that can open folders (Chromium ones, and only on `localhost` or
 over HTTPS), or in a zip file, which works in any browser. `creda check

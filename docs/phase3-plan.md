@@ -296,6 +296,75 @@ A run does not go on behind a page that is not looked at: when the page is hidde
 - Speeds are four fixed choices.
 - There is no key for stepping.
 
+## Probes and the waveform at P5
+
+### Probes
+
+A probe is a record of the module: an ID, the port or net it is on, and how its value is written. The module's probes are in the order of their rows.
+
+```ron
+  probes: [
+    Probe(id: "b_k3f9", of: "p_q", radix: Dec),
+    Probe(id: "b_m2ae", of: "n_next", radix: Hex),
+  ],
+```
+
+| What | How |
+| --- | --- |
+| Put on, taken off | `P` with a wire or a port selected; or the `probe` field of its properties, which also sets how the value is written |
+| On the sheet | a small mark on the port, or in the middle of the first stretch of the net's first wire |
+| The file | a list after the nets, written only when there are probes. A module without probes is written byte for byte as before there were any |
+| The format | `creda.toml` says 2 when any module has a probe, and 1 otherwise: the lowest that holds what the project has. So a version 1 project opens, is edited and is saved as version 1, and the last probe removed makes a project version 1 again |
+| Two nets made one | a probe on the net that goes moves to the one that stays, in the same row, unless that has one already |
+| A port deleted | its probe goes with it, in the same step |
+| The circuit | does not include probes: putting one on does not disturb a simulation |
+
+Four commands: add, remove, move, and set how it is written. Each undoes.
+
+### The waveform
+
+Under the sheet while simulating, with a bar to drag between them.
+
+| What | How |
+| --- | --- |
+| A row | a probe of the top module: its name, its value at the cursor, and its signal against time |
+| One bit | a line high or low, in the colors the wires have; a red box for unknown, a pale line in the middle for undriven |
+| A bus | a box for each value it holds, the value written in it where there is room: hex, binary, decimal or signed. A red box where it is all unknown |
+| Too much to draw | a filled band. A value held for under three pixels beside another as brief is part of the band, so a clock seen from far off is a band and not a comb |
+| A bus opened | by the mark beside its name: its bits under it, one row each |
+| The time axis | ticks at round numbers, no closer than 80 pixels |
+| The wheel, a drag | zoom time about the pointer; move it |
+| Fit | the whole run, and keep up with it as it goes on. Any zoom or drag stops the keeping up |
+| A press on the plot | the cursor, on the nearest time unit. With Shift, a marker; the bar shows how far apart they are |
+| A press on a name | selects the row. The bar then has how it is written and Remove; Delete does the same |
+| A name dragged | to another row: the probe is moved there in the file |
+
+The history is the worker's. The wave says what it needs: these signals, this span, this many columns, the cursor. The worker answers with each signal as stretches of columns that hold the same, and its value at the cursor. Five rows over any length of run are a few kilobytes. The wave is drawn at once with what it has when the view moves, and again when the answer comes. A request for a window does not end a run.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Golden display lists | the counter's run, five rows, at three zooms: as it opens, every clock edge and every count written; the whole run, the clock a band; close in on the start with a cursor and a marker, where the count is unknown, then zero, then counts |
+| Version 1 projects | the counter with probes, and the list taken out of the text, is the counter's file to the byte; the random modules of N1 now have probes among them and still survive their files; a project whose last probe is removed has nothing to save |
+| A probe added after a run, in the browser | the counter is run to time 80 with no probes; three are put on; the cursor at 15 reads next 02, q 01, clk 1, and at 8, under reset, q 00. The clock's row is bright high after 15 and dim low after 20, by its pixels |
+| Saved and opened again, in the browser | two probes on the ALU, one in decimal: `creda.toml` says format 2 and the module has them in order; the page loaded afresh and the folder opened, the waveform has the same two rows written the same way, and nothing to save. The command line then checks that project and simulates it against Icarus |
+| The view, in the browser | the wheel zooms about the pointer, a drag moves time and leaves the cursor, Fit returns |
+| Rows, in the browser | written in decimal from the bar; dragged to the top; removed by the button and by Delete; undone; a bus opened |
+| Leaving with unsaved probes | the browser asks |
+| The pointer, natively | zoom, drag, cursor and marker, select, open, drag to reorder, and what rows keep when they are set again |
+| Probes natively | put on three ways, in the file, marked on the sheet, changed, moved, removed, undone to the starting file; following a net; going with a port; files whose probes make no sense refused |
+| Random commands of N2 | now with the four probe commands among them |
+| Twenty three deliberate breaks | eighteen caught at first. The five that were not each showed a test that was missing: a probe on the net that goes when two are joined, a port taken from under its probe, a view that should stay when the run goes on, and a value at the cursor read an instant late. Each is written, and all twenty three are caught |
+
+### Left for later
+
+- Probes are of the top module only, as values are.
+- The rows do not scroll. More than fit in the height are cut off; the bar can be dragged up.
+- A row cannot be dragged among the bits of an open bus, only among rows.
+- The waveform asks the worker again on every change of view. Measured at P7.
+- There are no named sets of probes.
+
 ## Design
 
 ### The session
@@ -391,7 +460,8 @@ Each ends in a check that either passes or does not.
 | P2 | done Nov 27, 2026 |
 | P3 | done Nov 27, 2026 |
 | P4 | done Nov 27, 2026 |
-| P5 to P7 | not started |
+| P5 | done Nov 27, 2026 |
+| P6 to P7 | not started |
 
 **P0. A worker.** The simulator loaded in a Web Worker by the page, a message there and back. The questions under "To confirm" answered and written into this document.
 *Done when* `cargo xtask ci` runs a browser test in which the worker simulates the counter of `tests/projects` for a thousand cycles and the page shows the value of `q` it reports.

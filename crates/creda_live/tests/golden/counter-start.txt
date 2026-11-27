@@ -1,0 +1,60 @@
+line wave-axis 130,16 130,22
+text wave-axis 133,10 start 11 "0"
+line wave-axis 255,16 255,22
+text wave-axis 258,10 start 11 "5"
+line wave-axis 380,16 380,22
+text wave-axis 383,10 start 11 "10"
+line wave-axis 505,16 505,22
+text wave-axis 508,10 start 11 "15"
+line wave-axis 630,16 630,22
+text wave-axis 633,10 start 11 "20"
+line wave-axis 755,16 755,22
+text wave-axis 758,10 start 11 "25"
+line wave-axis 0,22 800,22
+text wave-name 16,33 start 11 "clk"
+text live 124,33 end 11 "0"
+line zero 130,40 255,40
+line one 255,26 255,40
+line one 255,26 380,26
+line one 380,26 380,40
+line zero 380,40 505,40
+line one 505,26 505,40
+line one 505,26 630,26
+line one 630,26 630,40
+line zero 630,40 755,40
+line one 755,26 755,40
+line one 755,26 800,26
+text wave-name 16,55 start 11 "en"
+text live 124,55 end 11 "1"
+line zero 130,62 630,62
+line one 630,48 630,62
+line one 630,48 800,48
+text wave-axis 4,77 start 11 "▸"
+text wave-name 16,77 start 11 "q"
+text live 124,77 end 11 "00"
+rect wave-unknown 130,70 125x14
+line wave-bus 255,70 255,84
+rect wave-bus 255,70 500x14
+text wave-text 505,77 center 11 "00"
+line wave-bus 755,70 755,84
+rect wave-bus 755,70 45x14
+text wave-text 777.5,77 center 11 "01"
+text wave-name 16,99 start 11 "wrap"
+text live 124,99 end 11 "0"
+rect wave-unknown 130,92 125x14
+line one 255,92 255,106
+line zero 255,106 800,106
+text wave-axis 4,121 start 11 "▸"
+text wave-name 16,121 start 11 "next"
+text live 124,121 end 11 "1"
+rect wave-unknown 130,114 125x14
+line wave-bus 255,114 255,128
+rect wave-bus 255,114 500x14
+text wave-text 505,121 center 11 "1"
+line wave-bus 755,114 755,128
+rect wave-bus 755,114 45x14
+text wave-text 777.5,121 center 11 "2"
+line wave-axis 130,0 130,200
+line wave-marker 755,0 755,200
+line wave-cursor 630,0 630,200
+text wave-cursor 124,10 end 11 "20  Δ 5"

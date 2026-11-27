@@ -20,7 +20,7 @@ use crate::draw::{Item, Scene, Style, Values};
 use crate::edit::{Command, Document};
 use crate::expr::Expr;
 use crate::geometry::{dangling_ends, disagreements, runs_along, unrouted};
-use crate::model::{Dir, Id, Instance, Module, Net, ParamDef, Port, Wire, fresh_id};
+use crate::model::{Dir, Id, Instance, Module, Net, ParamDef, Port, Probe, Radix, Wire, fresh_id};
 use crate::reshape;
 use crate::symbol::{Parts, Symbols, pin_points, placed};
 use crate::view::View;
@@ -47,6 +47,21 @@ pub enum Tool {
     Place(String),
     /// Press to put down a new port of the module, in the same way.
     Port(Dir),
+}
+
+/// The ways a probe's value is written, by the name the page uses, and
+/// `none` for no probe.
+pub const RADIXES: [(&str, Option<Radix>); 5] = [
+    ("none", None),
+    ("hex", Some(Radix::Hex)),
+    ("binary", Some(Radix::Bin)),
+    ("decimal", Some(Radix::Dec)),
+    ("signed", Some(Radix::Signed)),
+];
+
+pub fn radix_name(radix: Radix) -> &'static str {
+    let found = RADIXES.iter().find(|(_, each)| *each == Some(radix));
+    found.expect("every radix has a name").0
 }
 
 /// One thing that can be read, and perhaps set, about what is selected.
@@ -874,6 +889,11 @@ impl Editor {
             .iter()
             .filter(|port| self.selection.contains(&port.id))
         {
+            for probe in module.probes.iter().filter(|probe| probe.of == port.id) {
+                group.push(Command::RemoveProbe {
+                    id: probe.id.clone(),
+                });
+            }
             group.push(Command::SetPlace {
                 of: port.id.clone(),
                 place: None,
@@ -946,6 +966,24 @@ impl Editor {
                     self.message = Some(format!("a wire cannot join the ports `{a}` and `{b}`"));
                     return false;
                 };
+                // A probe on the net that goes moves to the one that
+                // stays, unless that has one already.
+                let kept = module.probes.iter().any(|probe| probe.of == *keep);
+                let probed = module.probes.iter().enumerate();
+                for (index, probe) in probed.filter(|(_, probe)| probe.of == *absorb) {
+                    group.push(Command::RemoveProbe {
+                        id: probe.id.clone(),
+                    });
+                    if !kept {
+                        group.push(Command::AddProbe {
+                            index,
+                            probe: crate::model::Probe {
+                                of: keep.clone(),
+                                ..probe.clone()
+                            },
+                        });
+                    }
+                }
                 group.push(Command::MergeNets {
                     keep: keep.clone(),
                     absorb: absorb.clone(),
@@ -1268,6 +1306,7 @@ impl Editor {
                 _ => self.turn_selection(),
             },
             ("b" | "B", _) => self.bend(),
+            ("p" | "P", _) => self.toggle_probe(),
             ("w" | "W", _) => self.set_tool(Tool::Wire),
             ("s" | "S" | "v" | "V", _) => self.set_tool(Tool::Select),
             ("f" | "F", _) => self.fit(),
@@ -1440,6 +1479,43 @@ impl Editor {
         items
     }
 
+    // ---- probes ----
+
+    /// The port or net that the one thing selected is, or is a wire of.
+    fn selected_signal(&self) -> Option<Id> {
+        let module = self.document.module();
+        let mut selected = self.selection.iter();
+        let (Some(id), None) = (selected.next(), selected.next()) else {
+            return None;
+        };
+        let wire = module.geometry.wires.iter().find(|wire| wire.id == *id);
+        let port = module.ports.iter().find(|port| port.id == *id);
+        wire.map(|wire| wire.net.clone())
+            .or(port.map(|port| port.id.clone()))
+    }
+
+    /// Puts a probe on the port or net selected, or takes it off.
+    fn toggle_probe(&mut self) {
+        let Some(signal) = self.selected_signal() else {
+            self.message = Some("select a wire or a port to probe".to_owned());
+            return;
+        };
+        let now = self.properties();
+        let on = now
+            .fields
+            .iter()
+            .any(|field| field.key == "probe" && field.value != "none");
+        self.set(&signal, "probe", if on { "none" } else { "hex" });
+    }
+
+    /// Applies commands from outside as one step: the waveform moves,
+    /// removes and rewrites probes this way. If they are refused, says
+    /// why in the message and returns false.
+    pub fn run(&mut self, group: &[Command]) -> bool {
+        self.message = None;
+        self.apply(group)
+    }
+
     // ---- properties and problems ----
 
     /// What can be read and set about what is selected, or about the
@@ -1473,12 +1549,26 @@ impl Editor {
                 text("width", "width", &port.width.to_string()),
             ]
         };
+        // Whether it is in the waveform, and how its value is written.
+        let probe_field = |id: &str| {
+            let probe = module.probes.iter().find(|probe| probe.of == id);
+            Field {
+                choices: RADIXES.iter().map(|(name, _)| (*name).to_owned()).collect(),
+                ..text(
+                    "probe",
+                    "probe",
+                    probe.map_or("none", |probe| radix_name(probe.radix)),
+                )
+            }
+        };
         let signal = |id: &str| -> Properties {
             if let Some(port) = module.ports.iter().find(|port| port.id == id) {
+                let mut fields = port_fields(port);
+                fields.push(probe_field(id));
                 return Properties {
                     title: format!("port {}", port.name),
                     id: port.id.clone(),
-                    fields: port_fields(port),
+                    fields,
                 };
             }
             match module.nets.iter().find(|net| net.id == id) {
@@ -1489,6 +1579,7 @@ impl Editor {
                         text("name", "name", &net.name),
                         text("width", "width", &net.width.to_string()),
                         text("note", "note", &net.note),
+                        probe_field(id),
                     ],
                 },
                 None => Properties::default(),
@@ -1591,6 +1682,29 @@ impl Editor {
                 port: id.to_owned(),
                 dir,
             }),
+            ("probe", _) => {
+                let probe = module.probes.iter().find(|probe| probe.of == id);
+                let radix = RADIXES.iter().find(|(name, _)| *name == value);
+                match (probe, radix) {
+                    (_, None) => Err(format!("`{value}` is not a way to write a probe's value")),
+                    (None, Some((_, None))) => return true,
+                    (Some(probe), Some((_, None))) => Ok(Command::RemoveProbe {
+                        id: probe.id.clone(),
+                    }),
+                    (Some(probe), Some((_, Some(radix)))) => Ok(Command::SetRadix {
+                        probe: probe.id.clone(),
+                        radix: *radix,
+                    }),
+                    (None, Some((_, Some(radix)))) => {
+                        let (index, of, radix) = (module.probes.len(), id.to_owned(), *radix);
+                        let id = self.new_id('b', &[]);
+                        return self.apply(&[Command::AddProbe {
+                            index,
+                            probe: Probe { id, of, radix },
+                        }]);
+                    }
+                }
+            }
             ("note", _) => Ok(Command::SetNote {
                 id: (!id.is_empty()).then(|| id.to_owned()),
                 note: value.to_owned(),

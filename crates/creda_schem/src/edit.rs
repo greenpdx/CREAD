@@ -13,7 +13,7 @@
 
 use crate::expr::Expr;
 use crate::geometry::disagreements;
-use crate::model::{Dir, Id, Instance, Module, Net, ParamDef, Place, Port, Wire};
+use crate::model::{Dir, Id, Instance, Module, Net, ParamDef, Place, Port, Probe, Radix, Wire};
 use crate::symbol::Symbols;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -113,6 +113,23 @@ pub enum Command {
     SetModuleParams {
         params: Vec<ParamDef>,
     },
+    /// Adds a probe at `index` in the order of the waveform's rows.
+    AddProbe {
+        index: usize,
+        probe: Probe,
+    },
+    RemoveProbe {
+        id: Id,
+    },
+    /// Moves a probe to `index` in the order of the rows.
+    MoveProbe {
+        id: Id,
+        index: usize,
+    },
+    SetRadix {
+        probe: Id,
+        radix: Radix,
+    },
 }
 
 /// Where a new record with this key belongs in a list kept in key order.
@@ -153,8 +170,11 @@ fn in_use(module: &Module, id: &str) -> Result<(), String> {
             instance.name
         ));
     }
-    match module.geometry.wires.iter().any(|wire| wire.net == id) {
-        true => Err(format!("`{id}` still has wires")),
+    if module.geometry.wires.iter().any(|wire| wire.net == id) {
+        return Err(format!("`{id}` still has wires"));
+    }
+    match module.probes.iter().any(|probe| probe.of == id) {
+        true => Err(format!("`{id}` still has a probe")),
         false => Ok(()),
     }
 }
@@ -352,6 +372,9 @@ impl Module {
                 if keep == absorb {
                     return Err("a net cannot be merged with itself".into());
                 }
+                if self.probes.iter().any(|probe| probe.of == *absorb) {
+                    return Err(format!("`{absorb}` still has a probe"));
+                }
                 let mut pins = Vec::new();
                 for instance in &mut self.instances {
                     for (pin, target) in instance
@@ -490,6 +513,47 @@ impl Module {
                 Ok(Command::SetNote {
                     id: id.clone(),
                     note: before,
+                })
+            }
+            Command::AddProbe { index, probe } => {
+                fresh(self, &probe.id)?;
+                signal(self, &probe.of)?;
+                if *index > self.probes.len() {
+                    return Err(format!("there is no probe position {index}"));
+                }
+                self.probes.insert(*index, probe.clone());
+                Ok(Command::RemoveProbe {
+                    id: probe.id.clone(),
+                })
+            }
+            Command::RemoveProbe { id } => {
+                let index = self.probes.iter().position(|probe| probe.id == *id);
+                let index = index.ok_or(format!("there is no probe `{id}`"))?;
+                Ok(Command::AddProbe {
+                    index,
+                    probe: self.probes.remove(index),
+                })
+            }
+            Command::MoveProbe { id, index } => {
+                let from = self.probes.iter().position(|probe| probe.id == *id);
+                let from = from.ok_or(format!("there is no probe `{id}`"))?;
+                if *index >= self.probes.len() {
+                    return Err(format!("there is no probe position {index}"));
+                }
+                let probe = self.probes.remove(from);
+                self.probes.insert(*index, probe);
+                Ok(Command::MoveProbe {
+                    id: id.clone(),
+                    index: from,
+                })
+            }
+            Command::SetRadix { probe, radix } => {
+                let found = self.probes.iter_mut().find(|each| each.id == *probe);
+                let found = found.ok_or(format!("there is no probe `{probe}`"))?;
+                let before = std::mem::replace(&mut found.radix, *radix);
+                Ok(Command::SetRadix {
+                    probe: probe.clone(),
+                    radix: before,
                 })
             }
             Command::SetModuleParams { params } => {

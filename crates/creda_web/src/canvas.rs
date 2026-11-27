@@ -62,6 +62,23 @@ pub fn paint(style: Style) -> Paint {
         Style::Unknown => line("#f85149", 1.0),
         Style::Floating => line("#79c0ff", 1.0),
         Style::Live => line("#f0e68c", 1.0),
+        Style::Probe => line("#f0e68c", 2.0),
+        Style::WaveAxis => line("#6e7f91", 1.0),
+        Style::WaveName | Style::WaveText => line("#e6edf3", 1.0),
+        Style::WaveBus => line("#58a6ff", 1.0),
+        Style::WaveBusy => Paint {
+            fill: Some("#2f5d8a"),
+            ..line("#2f5d8a", 1.0)
+        },
+        Style::WaveUnknown => Paint {
+            fill: Some("#5c2326"),
+            ..line("#f85149", 1.0)
+        },
+        Style::WaveCursor => line("#f0b72f", 1.0),
+        Style::WaveMarker => Paint {
+            dashed: true,
+            ..line("#f0b72f", 1.0)
+        },
     }
 }
 

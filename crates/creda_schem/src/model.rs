@@ -98,6 +98,30 @@ pub struct Wire {
     pub hand: bool,
 }
 
+/// How a probe's value is written in the waveform.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Deserialize)]
+pub enum Radix {
+    #[default]
+    Hex,
+    Bin,
+    /// Unsigned decimal.
+    Dec,
+    /// Two's complement decimal.
+    Signed,
+}
+
+/// A signal chosen to be shown in the waveform. The module's probes are
+/// in the order their rows are shown in.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    pub id: Id,
+    /// The ID of the port or net it is on.
+    pub of: Id,
+    #[serde(default)]
+    pub radix: Radix,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Geometry {
@@ -123,6 +147,10 @@ pub struct Module {
     pub instances: Vec<Instance>,
     #[serde(default)]
     pub nets: Vec<Net>,
+    /// In the order their rows are shown in. A file with probes is in
+    /// format 2.
+    #[serde(default)]
+    pub probes: Vec<Probe>,
     #[serde(default)]
     pub geometry: Geometry,
 }
@@ -174,7 +202,12 @@ impl Module {
         let nets = self.nets.iter().map(|net| net.id.as_str());
         let instances = self.instances.iter().map(|instance| instance.id.as_str());
         let wires = self.geometry.wires.iter().map(|wire| wire.id.as_str());
-        ports.chain(nets).chain(instances).chain(wires)
+        let probes = self.probes.iter().map(|probe| probe.id.as_str());
+        ports
+            .chain(nets)
+            .chain(instances)
+            .chain(wires)
+            .chain(probes)
     }
 
     /// The module's parameters at their default values. A default that
@@ -241,6 +274,19 @@ impl Module {
         }
         for wire in &self.geometry.wires {
             id(&wire.id, 'w', "a wire", &mut problems);
+        }
+        let mut probed = BTreeSet::new();
+        for probe in &self.probes {
+            id(&probe.id, 'b', "a probe", &mut problems);
+            if self.signal_width(&probe.of).is_none() {
+                problems.push(format!(
+                    "probe `{}` is on `{}`, which is not a port or net",
+                    probe.id, probe.of
+                ));
+            }
+            if !probed.insert(&probe.of) {
+                problems.push(format!("`{}` has more than one probe", probe.of));
+            }
         }
 
         let mut repeated = |what: &str, names: &mut dyn Iterator<Item = &str>| {

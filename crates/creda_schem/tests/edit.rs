@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use creda_schem::file::{read_module, write_module};
 use creda_schem::geometry::{Dangling, dangling_ends, disagreements, unrouted};
-use creda_schem::model::{Dir, Instance, Module, Net, ParamDef, Port, Wire, fresh_id};
+use creda_schem::model::{
+    Dir, Instance, Module, Net, ParamDef, Port, Probe, Radix, Wire, fresh_id,
+};
 use creda_schem::symbol::{LibrarySymbols, pin_points};
 use creda_schem::{Command, Document, Expr};
 
@@ -482,7 +484,7 @@ fn random_step(rng: &mut Rng, module: &Module, seed: &mut u64) -> (&'static str,
             + &rng.below(40).to_string()
     };
 
-    match rng.below(20) {
+    match rng.below(22) {
         0 | 1 => {
             let block = [
                 "const",
@@ -789,6 +791,39 @@ fn random_step(rng: &mut Rng, module: &Module, seed: &mut u64) -> (&'static str,
                 ],
             )
         }
+        20 => match rng.pick(&signals) {
+            // A probe on any signal, anywhere in the order. One that is
+            // already probed is refused, which is right.
+            Some(signal) => {
+                let probe = Probe {
+                    id: fresh_id('b', seed, &taken),
+                    of: signal.clone(),
+                    radix: [Radix::Hex, Radix::Bin, Radix::Dec, Radix::Signed][rng.below(4)],
+                };
+                let index = rng.below(module.probes.len() + 1);
+                ("add a probe", vec![Command::AddProbe { index, probe }])
+            }
+            None => ("add a probe", vec![]),
+        },
+        21 => match rng.pick(&module.probes) {
+            Some(probe) => (
+                "move, rewrite or remove a probe",
+                match rng.below(3) {
+                    0 => vec![Command::RemoveProbe {
+                        id: probe.id.clone(),
+                    }],
+                    1 => vec![Command::MoveProbe {
+                        id: probe.id.clone(),
+                        index: rng.below(module.probes.len()),
+                    }],
+                    _ => vec![Command::SetRadix {
+                        probe: probe.id.clone(),
+                        radix: [Radix::Hex, Radix::Signed][rng.below(2)],
+                    }],
+                },
+            ),
+            None => ("move, rewrite or remove a probe", vec![]),
+        },
         _ => match rng.pick(&module.ports) {
             Some(port) => (
                 "remove or turn a port",

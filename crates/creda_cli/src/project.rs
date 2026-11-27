@@ -140,8 +140,10 @@ pub fn check(dir: &Path) -> Result<(), String> {
 
 pub fn fmt(dir: &Path, check: bool) -> Result<(), String> {
     let (files, project) = read(dir)?;
-    let project_file =
+    let mut project_file =
         file::read_project_file(&files.project).map_err(|e| format!("creda.toml: {e}"))?;
+    // The lowest format that holds what the project has.
+    project_file.format = file::format_of(project.modules.values());
     let mut wanted = vec![(
         "creda.toml".to_owned(),
         files.project.clone(),

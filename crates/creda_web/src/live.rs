@@ -91,6 +91,14 @@ impl Live {
         self.session.reset(power_up)
     }
 
+    /// Answers a waveform's request, both as JSON.
+    pub fn window_json(&self, request: &str) -> Result<String, String> {
+        let request: creda_live::wave::Request =
+            serde_json::from_str(request).map_err(|error| error.to_string())?;
+        let window = creda_live::wave::window(&self.session, &request);
+        serde_json::to_string(&window).map_err(|error| error.to_string())
+    }
+
     /// The state for the page: the time, what every port and net of the
     /// top module carries by its ID, and the inputs and outputs by name
     /// with their values as they are to be shown.
@@ -213,6 +221,13 @@ impl Live {
     /// JavaScript counts them.
     pub fn time(&self) -> f64 {
         self.session.time() as f64
+    }
+
+    /// Answers a waveform's request, both as JSON: see
+    /// `creda_live::wave`. It reads the history and changes nothing.
+    pub fn window(&self, request: &str) -> Result<String, JsError> {
+        self.window_json(request)
+            .map_err(|error| JsError::new(&error))
     }
 
     /// The state for the page, as JSON.

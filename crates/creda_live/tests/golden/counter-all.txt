@@ -1,0 +1,48 @@
+line wave-axis 130,16 130,22
+text wave-axis 133,10 start 11 "0"
+line wave-axis 255.84,16 255.84,22
+text wave-axis 258.84,10 start 11 "500"
+line wave-axis 381.67,16 381.67,22
+text wave-axis 384.67,10 start 11 "1000"
+line wave-axis 507.51,16 507.51,22
+text wave-axis 510.51,10 start 11 "1500"
+line wave-axis 633.34,16 633.34,22
+text wave-axis 636.34,10 start 11 "2000"
+line wave-axis 759.18,16 759.18,22
+text wave-axis 762.18,10 start 11 "2500"
+line wave-axis 0,22 800,22
+text wave-name 16,33 start 11 "clk"
+rect wave-busy 130,26 657.11x14
+line zero 787.11,40 800,40
+text wave-name 16,55 start 11 "en"
+line zero 130,62 134.78,62
+rect wave-busy 134.78,48 1.01x14
+line one 135.79,48 146.86,48
+rect wave-busy 146.86,48 1.01x14
+line zero 147.87,62 154.92,62
+rect wave-busy 154.92,48 1.01x14
+line one 155.92,48 800,48
+text wave-axis 4,77 start 11 "▸"
+text wave-name 16,77 start 11 "q"
+rect wave-busy 130,70 1.76x14
+rect wave-bus 131.76,70 4.03x14
+rect wave-busy 135.79,70 11.07x14
+rect wave-bus 146.86,70 9.06x14
+rect wave-busy 155.92,70 630.19x14
+rect wave-bus 786.11,70 13.89x14
+text wave-name 16,99 start 11 "wrap"
+rect wave-busy 130,92 1.76x14
+line zero 131.76,106 783.09,106
+rect wave-busy 783.09,92 3.02x14
+line zero 786.11,106 800,106
+text wave-axis 4,121 start 11 "▸"
+text wave-name 16,121 start 11 "next"
+rect wave-busy 130,114 1.76x14
+rect wave-bus 131.76,114 4.03x14
+rect wave-busy 135.79,114 11.07x14
+rect wave-bus 146.86,114 9.06x14
+rect wave-busy 155.92,114 630.19x14
+rect wave-bus 786.11,114 13.89x14
+text wave-text 793.05,121 center 11 "1"
+line wave-axis 130,0 130,200
+text wave-cursor 124,10 end 11 ""

@@ -12,6 +12,7 @@ pub mod bench;
 pub mod history;
 pub mod session;
 pub mod vcd;
+pub mod wave;
 
 pub use bench::{Bench, Step, What, parse_value};
 pub use history::{Column, History};
