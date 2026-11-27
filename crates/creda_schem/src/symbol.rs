@@ -1,0 +1,213 @@
+//! The shape of a symbol: how big it is and where its pins are.
+//!
+//! Symbols are small and sized by their pins. Inputs are down the left
+//! side and outputs down the right, one grid unit apart, in the order the
+//! block or module declares them. A symbol with N pins on its busier side
+//! is N + 1 units tall.
+//!
+//! How a symbol is drawn is not decided here, only where things are.
+
+use crate::library;
+use crate::model::{Dir, Instance, Module, Place, Project};
+
+/// How wide every symbol is, in grid units.
+pub const WIDTH: i32 = 4;
+
+/// A pin, by where it is on an unturned symbol whose top left corner is
+/// at the origin.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Pin {
+    pub name: String,
+    pub dir: Dir,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Symbol {
+    pub width: i32,
+    pub height: i32,
+    pub pins: Vec<Pin>,
+}
+
+impl Symbol {
+    /// A symbol for pins given in declared order: inputs on the left,
+    /// everything else on the right.
+    fn from_pins<'a>(pins: impl Iterator<Item = (&'a str, Dir)>) -> Symbol {
+        let (mut left, mut right) = (0, 0);
+        let pins: Vec<Pin> = pins
+            .map(|(name, dir)| {
+                let (side, dx) = if dir == Dir::In {
+                    (&mut left, 0)
+                } else {
+                    (&mut right, WIDTH)
+                };
+                *side += 1;
+                Pin {
+                    name: name.to_owned(),
+                    dir,
+                    dx,
+                    dy: *side,
+                }
+            })
+            .collect();
+        Symbol {
+            width: WIDTH,
+            height: left.max(right) + 1,
+            pins,
+        }
+    }
+}
+
+/// Where a point of a symbol is on the sheet, once the symbol is placed.
+/// A symbol turns about its origin, clockwise, in quarter turns.
+pub fn placed(place: &Place, dx: i32, dy: i32) -> (i32, i32) {
+    let (dx, dy) = match place.rot {
+        90 => (-dy, dx),
+        180 => (-dx, -dy),
+        270 => (dy, -dx),
+        _ => (dx, dy),
+    };
+    (place.x + dx, place.y + dy)
+}
+
+/// Gives the symbol of whatever an instance is an instance of.
+pub trait Symbols {
+    /// The symbol of the block or module called `of`, if there is one.
+    fn symbol(&self, of: &str) -> Option<Symbol>;
+}
+
+/// The starter library alone.
+pub struct LibrarySymbols;
+
+impl Symbols for LibrarySymbols {
+    fn symbol(&self, of: &str) -> Option<Symbol> {
+        let block = library::block(of)?;
+        Some(Symbol::from_pins(
+            block.pins.iter().map(|pin| (pin.name, pin.dir)),
+        ))
+    }
+}
+
+/// The starter library and the modules of a project.
+impl Symbols for Project {
+    fn symbol(&self, of: &str) -> Option<Symbol> {
+        LibrarySymbols.symbol(of).or_else(|| {
+            let module = self.modules.get(of)?;
+            Some(Symbol::from_pins(
+                module
+                    .ports
+                    .iter()
+                    .map(|port| (port.name.as_str(), port.dir)),
+            ))
+        })
+    }
+}
+
+/// A place on the sheet where something can be connected: a pin of an
+/// instance, or a port of the module.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PinPoint<'a> {
+    pub at: (i32, i32),
+    /// The ID of the port or net it is connected to, if any. A port is
+    /// its own signal.
+    pub signal: Option<&'a str>,
+    /// The instance and pin name; `None` for a port of the module.
+    pub pin: Option<(&'a Instance, String)>,
+    /// A name for messages, such as `count.D` or `port clk`.
+    pub label: String,
+}
+
+/// Every pin and port of the module that has been placed.
+pub fn pin_points<'a>(module: &'a Module, symbols: &dyn Symbols) -> Vec<PinPoint<'a>> {
+    let place_of = |id: &str| module.geometry.places.iter().find(|place| place.of == id);
+    let mut points = Vec::new();
+    for port in &module.ports {
+        if let Some(place) = place_of(&port.id) {
+            points.push(PinPoint {
+                at: (place.x, place.y),
+                signal: Some(port.id.as_str()),
+                pin: None,
+                label: format!("port {}", port.name),
+            });
+        }
+    }
+    for instance in &module.instances {
+        let (Some(place), Some(symbol)) = (place_of(&instance.id), symbols.symbol(&instance.of))
+        else {
+            continue;
+        };
+        for pin in symbol.pins {
+            points.push(PinPoint {
+                at: placed(place, pin.dx, pin.dy),
+                signal: instance.conn.get(&pin.name).map(String::as_str),
+                label: format!("{}.{}", instance.name, pin.name),
+                pin: Some((instance, pin.name)),
+            });
+        }
+    }
+    points
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symbols_are_sized_by_their_pins() {
+        // Every block: N pins on the busier side, N + 1 units tall.
+        for block in library::blocks() {
+            let symbol = LibrarySymbols.symbol(block.name).unwrap();
+            let inputs = block.pins.iter().filter(|pin| pin.dir == Dir::In).count() as i32;
+            let outputs = block.pins.len() as i32 - inputs;
+            assert_eq!(symbol.height, inputs.max(outputs) + 1, "{}", block.name);
+            assert_eq!(symbol.width, WIDTH);
+            // Pins are on the edges, inside the height, and no two share a spot.
+            let mut spots: Vec<(i32, i32)> =
+                symbol.pins.iter().map(|pin| (pin.dx, pin.dy)).collect();
+            assert!(
+                symbol
+                    .pins
+                    .iter()
+                    .all(|pin| (1..symbol.height).contains(&pin.dy)),
+                "{}",
+                block.name
+            );
+            assert!(
+                symbol
+                    .pins
+                    .iter()
+                    .all(|pin| pin.dx == if pin.dir == Dir::In { 0 } else { WIDTH })
+            );
+            spots.sort_unstable();
+            spots.dedup();
+            assert_eq!(spots.len(), block.pins.len(), "{}", block.name);
+        }
+        let reg = LibrarySymbols.symbol("reg").unwrap();
+        let at = |name: &str| {
+            reg.pins
+                .iter()
+                .find(|pin| pin.name == name)
+                .map(|pin| (pin.dx, pin.dy))
+        };
+        assert_eq!(
+            (reg.height, at("CLK"), at("RST"), at("Q")),
+            (5, Some((0, 1)), Some((0, 4)), Some((4, 1)))
+        );
+        assert_eq!(LibrarySymbols.symbol("nothing"), None);
+    }
+
+    #[test]
+    fn a_symbol_turns_about_its_origin() {
+        let place = |rot| Place {
+            of: "u_x".into(),
+            x: 10,
+            y: 20,
+            rot,
+        };
+        assert_eq!(placed(&place(0), 4, 1), (14, 21));
+        assert_eq!(placed(&place(90), 4, 1), (9, 24));
+        assert_eq!(placed(&place(180), 4, 1), (6, 19));
+        assert_eq!(placed(&place(270), 4, 1), (11, 16));
+    }
+}

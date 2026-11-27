@@ -120,6 +120,48 @@ Module(
 - **`creda fmt`**, which rewrites a project's files as creda writes them, and `creda fmt --check`, which CI runs on `tests/projects`. Useful while files are still written by hand.
 - **`creda check` notes comments** in a module file, since a save will lose them.
 
+## Editing at N2
+
+Every change to a module is a command, and applying a command gives back the command that undoes it exactly. A document applies commands in groups, one group for one thing the user did. A group is all or nothing: after it the module must be well formed and its drawing must agree with its netlist, or the whole group is taken back and refused. So no sequence of edits can leave a drawing that shows a connection which is not there.
+
+### What "the drawing agrees with the netlist" means
+
+The netlist is the truth. The drawing must never show a connection the netlist does not have:
+
+- where a wire has a corner or an end on a pin, that pin is connected to the wire's net;
+- where a wire ends on another wire, both are of the same net;
+- two pins on the same spot are connected to the same net.
+
+Wires crossing in the middle of both are not connected. The other direction is allowed: a connection the netlist has and no wire shows is **unrouted**, listed for the editor to draw as a thin line between the pins, as a circuit board tool does, and for the router of phase 6 to route. A wire end that touches nothing of its net is **dangling**, also listed. Neither list is stored; both are worked out from the module.
+
+### The commands
+
+Add and remove a port, a net, an instance, a wire. Connect and disconnect a pin. Place, move, turn, or take off the sheet. Reshape a wire. Merge two nets, and split one. Rename; set a width, a direction, a parameter, a note. Nineteen in all. A gesture in the editor will be a group of them: drawing a wire from an open pin to a net is "connect the pin" and "add the wire" together.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Random edits of every kind on the counter project | 60 sequences of 300 steps; about four fifths accepted; every kind accepted at least 20 times |
+| After every accepted edit | the module is well formed, the drawing agrees with the netlist, and the file reads back |
+| After every refused edit | the module is unchanged |
+| Undo to the start, a step at a time | every intermediate file reproduced, and the starting file byte for byte |
+| Redo to the end, then 200 random undos and redos | the same |
+| The agreement checked a second way | a separately written test gathers wires and pins into touching pieces and requires each piece to be of one net |
+| Six deliberate breaks, three of the agreement check and three of commands and undo | all caught |
+
+The second way of checking matters. The document refuses edits using the agreement check, so a test that asked the same check afterwards would agree with it whatever it did. The three breaks of the agreement check were caught only by the separately written one.
+
+### Moved forward from N3
+
+Where a symbol's pins are had to be known for the agreement check, so the shape of symbols is settled now: every symbol is 4 grid units wide, inputs down the left and outputs down the right one unit apart, in declared order, and a symbol with N pins on its busier side is N + 1 units tall. A symbol turns about its origin in quarter turns. How a symbol is drawn is still N3.
+
+### Left for later
+
+- Adding and removing a module's own parameters is not a command yet; it comes with the properties panel at N6.
+- A wire passing straight over a pin, with no corner or end on it, is not a connection and is not flagged. It may deserve a warning once it can be seen.
+- Checking a group costs time in proportion to the whole module. That is fine at the sizes tested and is measured at N7; the grid index of N3 is the remedy.
+
 ## Crates
 
 ```
@@ -212,7 +254,8 @@ Each ends in a check that either passes or does not.
 | --- | --- |
 | N0 | done Nov 27, 2026 |
 | N1 | done Nov 27, 2026 |
-| N2 to N7 | not started |
+| N2 | done Nov 27, 2026 |
+| N3 to N7 | not started |
 
 **N0. Web toolchain.** The Vue application in `web/`, loading `creda_web` and drawing a test pattern on a canvas. `cargo xtask web` builds it. Chromium and Playwright installed; a smoke test opens the page and finds the canvas drawn. COOP and COEP headers on the development server.
 *Done when* `cargo xtask ci` builds the application and the smoke test passes from a clean checkout.
@@ -223,7 +266,7 @@ Each ends in a check that either passes or does not.
 **N2. Commands and undo.** Every editing command with its inverse, the three invariants, undo and redo.
 *Done when* the property test of random command sequences holds the invariants after every command, and undoing a whole sequence gives back the starting files byte for byte.
 
-**N3. View and drawing.** The display list, symbols sized by pin count, the grid, pan and zoom, culling, the grid index, and the Canvas2D backend.
+**N3. View and drawing.** The display list, how symbols are drawn (their size and pin positions were settled at N2), the grid, pan and zoom, culling, the grid index, and the Canvas2D backend.
 *Done when* golden display lists match for the starter blocks at several zooms, and the first ChipInventor row has its test.
 
 **N4. Placing and wiring.** The editor state machine: place from the palette, select, move, rotate, delete; draw an orthogonal wire with a preview; snapping by screen pixels, pins that highlight, junctions, dangling ends, and the collinear overlap check.
