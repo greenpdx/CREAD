@@ -9,8 +9,10 @@
 //! Nothing here knows about a browser, a worker or a file.
 
 pub mod bench;
+pub mod history;
 pub mod session;
 pub mod vcd;
 
 pub use bench::{Bench, Step, What, parse_value};
+pub use history::{Column, History};
 pub use session::{Drive, Input, Session, Signal};

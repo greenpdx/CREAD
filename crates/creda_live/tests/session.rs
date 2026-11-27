@@ -323,6 +323,150 @@ fn a_bench_file_plays_to_a_vcd_that_matches_icarus() {
     same_as(&trace, &reference, &["clk", "rst", "en", "q", "wrap"], 2610);
 }
 
+/// The history a session keeps is the run: at every instant, what
+/// every signal was. So a signal looked at only after the run, as a
+/// probe added late is, has the whole of it.
+#[test]
+fn the_history_holds_the_whole_run() {
+    for (name, drive) in [
+        ("counter", drive_counter as fn(PowerUp) -> (Session, Trace)),
+        ("mini_alu", drive_alu),
+    ] {
+        for power_up in [PowerUp::X, PowerUp::Zero] {
+            let (session, trace) = drive(power_up);
+            let history = session.history();
+            assert_eq!((history.start(), history.end()), (0, session.time()));
+            let settled = trace.settled();
+            let mut compared = 0;
+            for (time, values) in &settled {
+                let wanted: Vec<Option<Value>> = values.iter().cloned().map(Some).collect();
+                assert_eq!(history.values_at(*time), wanted, "{name} at {time}");
+                // And just before the next instant it is still so.
+                let next = settled
+                    .range(time + 1..)
+                    .next()
+                    .map_or(session.time(), |(next, _)| *next);
+                assert_eq!(
+                    history.values_at(next.max(time + 1) - 1),
+                    wanted,
+                    "{name} before {next}"
+                );
+                compared += 1;
+            }
+            assert!(compared > 400, "{compared}");
+
+            // What the session exports is what its log, played, exports:
+            // the file the command line writes, byte for byte.
+            let mut exported = Vec::new();
+            creda_live::vcd::export(&session, name, &mut exported).unwrap();
+            let text = bench::write(&session.bench());
+            let mut played = Vec::new();
+            creda_live::vcd::play(&project(name), &bench::read(&text).unwrap(), &mut played)
+                .unwrap();
+            assert!(exported == played, "{name}: the two files differ");
+        }
+    }
+
+    // The counter's history is small: the clock takes nothing, and `q`
+    // and `next` five bytes a change.
+    let (session, _) = drive_counter(PowerUp::X);
+    let counted = 2 * 258 + 2;
+    let bytes = session.history().bytes();
+    assert!(bytes > counted * 5 && bytes < counted * 5 + 200, "{bytes}");
+    // Drawn into 261 columns, one a cycle: `q` changes once in each
+    // column in which it counts, and the clock twice in every one.
+    let q = session
+        .signals()
+        .iter()
+        .position(|signal| signal.name == "q")
+        .unwrap();
+    let window = session.history().window(q, 0, 2610, 261);
+    let changing = window.iter().filter(|column| column.changes == 1).count();
+    assert_eq!(
+        changing, 257,
+        "from X to 0 at the reset, 255 counts, and the wrap to 0"
+    );
+    // At time 1000: five counts by 70, three idle cycles, ninety more.
+    assert_eq!(window[100].value, Some(Value::from_u64(8, 95)));
+    let clock = session.history().window(0, 0, 2610, 261);
+    assert!(
+        clock
+            .iter()
+            .all(|column| column.changes == 1 && column.value == Some(Value::zeros(1)))
+    );
+
+    // Reset, the history starts again.
+    let (mut session, _) = drive_counter(PowerUp::X);
+    session.reset(PowerUp::Zero).unwrap();
+    assert_eq!(session.history().end(), 0);
+    assert_eq!(session.history().value_at(q, 0), Some(Value::zeros(8)));
+}
+
+/// How much a long run takes, and how long the questions take: printed
+/// for the plan.
+#[test]
+#[ignore = "a measurement; run with --release -- --ignored --nocapture"]
+fn a_million_cycles_of_history() {
+    let mut session = Session::new(&project("counter"), PowerUp::X).unwrap();
+    session.set_clock("clk", 10).unwrap();
+    session.set_text("rst", "1").unwrap();
+    session.wait(20).unwrap();
+    session.set_text("rst", "0").unwrap();
+    session.set_text("en", "1").unwrap();
+    let start = std::time::Instant::now();
+    session.run(1_000_000).unwrap();
+    println!("run and record: {:.2} s", start.elapsed().as_secs_f64());
+    let history = session.history();
+    println!(
+        "{} bytes, known from {} to {}",
+        history.bytes(),
+        history.start(),
+        history.end()
+    );
+    let q = session
+        .signals()
+        .iter()
+        .position(|signal| signal.name == "q")
+        .unwrap();
+    let timed = |what: &str, action: &mut dyn FnMut() -> u64| {
+        let start = std::time::Instant::now();
+        let mut sum = 0;
+        for _ in 0..100 {
+            sum += action();
+        }
+        println!(
+            "{what}: {:.3} ms ({sum})",
+            start.elapsed().as_secs_f64() * 10.0
+        );
+    };
+    let end = history.end();
+    timed("a window of all of it, 1000 columns", &mut || {
+        history
+            .window(q, 0, end, 1000)
+            .iter()
+            .map(|c| c.changes)
+            .sum()
+    });
+    timed("a window of a thousandth of it, 1000 columns", &mut || {
+        history
+            .window(q, end / 2, end / 2 + end / 1000, 1000)
+            .iter()
+            .map(|c| c.changes)
+            .sum()
+    });
+    timed("every signal at a time", &mut || {
+        history.values_at(end / 3).len() as u64
+    });
+    let start = std::time::Instant::now();
+    let mut out = Vec::new();
+    creda_live::vcd::export(&session, "counter", &mut out).unwrap();
+    println!(
+        "export: {:.2} s, {} bytes of VCD",
+        start.elapsed().as_secs_f64(),
+        out.len()
+    );
+}
+
 #[test]
 fn a_clock_is_stepped_an_edge_at_a_time() {
     let mut session = Session::new(&project("counter"), PowerUp::Zero).unwrap();
@@ -373,6 +517,21 @@ fn a_clock_is_stepped_an_edge_at_a_time() {
     assert_eq!(session.next_edge(), None);
     session.wait(100).unwrap();
     assert_eq!((session.time(), q(&session)), (235, Some(14)));
+    // In the history too it stopped: low from 135 on, with no edges.
+    let stopped = session.history().window(0, 135, 235, 1);
+    assert_eq!(
+        (stopped[0].value.clone(), stopped[0].changes),
+        (Some(Value::zeros(1)), 0)
+    );
+    assert_eq!(session.history().value_at(0, 140), Some(Value::zeros(1)));
+    assert_eq!(
+        session.history().value_at(0, 130).unwrap().to_u64(),
+        Some(0)
+    );
+    assert_eq!(
+        session.history().value_at(0, 126).unwrap().to_u64(),
+        Some(1)
+    );
     session.set_clock("clk", 4).unwrap();
     assert_eq!(
         session.inputs()[0].drive,

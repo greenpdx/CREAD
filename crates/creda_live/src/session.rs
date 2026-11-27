@@ -10,6 +10,7 @@ use creda_schem::{Project, lower};
 use creda_sim::{Engine, Options, PowerUp, Sim};
 
 use crate::bench::{Bench, Step, Unsized, What, parse_value};
+use crate::history::History;
 
 /// What an input of the top module is driven by.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -49,7 +50,12 @@ pub struct Session {
     time: u64,
     inputs: Vec<Input>,
     signals: Vec<Signal>,
+    /// For each signal, which input it is, if it is one.
+    input_of: Vec<Option<usize>>,
     log: Vec<Step>,
+    history: History,
+    /// The values last recorded.
+    last: Vec<Value>,
 }
 
 /// The level of a clock at a time, and the time of its next edge.
@@ -111,15 +117,66 @@ impl Session {
             });
         }
         let sim = Session::start(&netlist, power_up, &inputs)?;
-        Ok(Session {
+        let input_of = signals
+            .iter()
+            .map(|signal| inputs.iter().position(|input| input.id == signal.id))
+            .collect();
+        let mut session = Session {
             netlist,
             sim,
             power_up,
             time: 0,
             inputs,
             signals,
+            input_of,
             log: Vec::new(),
-        })
+            history: History::new([]),
+            last: Vec::new(),
+        };
+        session.begin_history();
+        Ok(session)
+    }
+
+    /// Starts the history at time zero, with what every signal is.
+    fn begin_history(&mut self) {
+        let cap = self.history.cap();
+        self.history = History::new(self.signals.iter().map(|signal| signal.width));
+        self.history.set_cap(cap);
+        self.last = self.values();
+        for (number, value) in self.last.iter().enumerate() {
+            match self.input_of[number].map(|input| &self.inputs[input].drive) {
+                Some(Drive::Clock { period, .. }) => self.history.clock(number, 0, *period),
+                _ => self.history.record(number, 0, value),
+            }
+        }
+    }
+
+    /// Records what has changed since it was last asked. A clock is not
+    /// recorded: its period gives every edge.
+    fn note(&mut self) {
+        for number in 0..self.signals.len() {
+            let clocked = self.input_of[number]
+                .is_some_and(|input| matches!(self.inputs[input].drive, Drive::Clock { .. }));
+            if clocked {
+                continue;
+            }
+            let value = self.sim.read(&self.signals[number].parts);
+            if value != self.last[number] {
+                self.history.record(number, self.time, &value);
+                self.last[number] = value;
+            }
+        }
+    }
+
+    /// What every signal was at every time of the run so far.
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// Sets the most memory the history may take; see
+    /// [`History::set_cap`].
+    pub fn set_history_cap(&mut self, bytes: usize) {
+        self.history.set_cap(bytes);
     }
 
     /// A simulator at time zero with every input at what drives it. A
@@ -204,9 +261,18 @@ impl Session {
         self.log.push(Step {
             at: self.time,
             input: name.to_owned(),
-            what: What::Value(value),
+            what: What::Value(value.clone()),
         });
-        self.settle()
+        // In the history it stops being a clock, if it was one, and has
+        // this value from now.
+        if let Some(signal) = self.input_of.iter().position(|each| *each == Some(number)) {
+            self.history.stop_clock(signal, self.time);
+            self.history.record(signal, self.time, &value);
+            self.last[signal] = value;
+        }
+        self.settle()?;
+        self.note();
+        Ok(())
     }
 
     /// The same, from text: see [`parse_value`].
@@ -242,7 +308,13 @@ impl Session {
             input: name.to_owned(),
             what: What::Clock(period),
         });
-        self.settle()
+        if let Some(signal) = self.input_of.iter().position(|each| *each == Some(number)) {
+            self.history.clock(signal, time, period);
+            self.last[signal] = Value::zeros(1);
+        }
+        self.settle()?;
+        self.note();
+        Ok(())
     }
 
     /// When the next edge of any clock is, if there is a clock.
@@ -270,12 +342,14 @@ impl Session {
                 }
             }
             self.settle()?;
+            self.note();
             each(self);
         }
         self.sim
             .advance(target)
             .map_err(|error| error.to_string())?;
         self.time = target;
+        self.history.reach(target);
         Ok(())
     }
 
@@ -333,6 +407,7 @@ impl Session {
         self.power_up = power_up;
         self.time = 0;
         self.sim = Session::start(&self.netlist, power_up, &self.inputs)?;
+        self.begin_history();
         Ok(())
     }
 

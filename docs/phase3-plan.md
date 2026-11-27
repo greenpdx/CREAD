@@ -132,6 +132,65 @@ This is the sequence of `tests/designs/counter/tb.v`, kept as `tests/projects/co
 - A clock has no phase of its own; it starts low when it is made one.
 - A design that stops settling leaves the session where it failed. The page will have to say so and offer a reset, at P4.
 
+## History at P2
+
+A session records what every port and net of the top module is at every time of its run, and answers the three questions the page will ask.
+
+### How it is kept
+
+| What | How |
+| --- | --- |
+| A signal | the list of its changes, in chunks of up to 1,024 |
+| A time | its distance from the first change of its chunk, in 4 bytes; a change further on than that starts a chunk |
+| A value | as many bytes as it is wide: one for a signal of up to 8 bits. The X and Z bits, a second plane, only for the values that have any |
+| A clock | not at all. The time it became one and its period give every edge, however long it runs |
+| An instant | keeps what it ends with: a second change in it replaces the first, and one that goes back to what was leaves nothing |
+| The cap | 256 MB unless set. Past it, the chunk that ends first goes, from whichever signal has it, until three quarters is left. The history then starts later than the run did, and says from when |
+
+A change of an eight bit signal takes 5 bytes. P0 reckoned 16 as plainly kept and 12 with the two savings it proposed; packing values by width was the third.
+
+### The questions
+
+| Question | Answer |
+| --- | --- |
+| The value of a signal at a time | the level of a clock, or what the last change at or before the time left; nothing before the history starts |
+| The values of all signals at a time | the same for each; this is what colors the schematic under the cursor |
+| A window of time in N columns | for each column, the value at its start and how many changes fall inside it. A count is a difference of two positions in the list, so a column is cheap however much happens in it |
+| Every change in order | by time and, within an instant, by signal; this is the VCD |
+
+### Measured
+
+A million cycles of the counter, natively, in release:
+
+| | |
+| --- | --- |
+| Run and record | 1.2 s |
+| The history | 10.0 MB: `q` and `next` 5 MB each, the clock nothing |
+| A window of all of it in 1,000 columns | 0.14 ms |
+| A window of a thousandth of it in 1,000 columns | 0.13 ms |
+| Every signal at a time | under a microsecond |
+| Export as VCD | 0.46 s, 47.8 MB of text |
+
+So the cap of 256 MB holds about 25 million cycles of the counter before anything is dropped.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Against lists looked through from the start every time | 300 random runs: signals 1 to 130 bits wide, values with X and Z, several changes in an instant, jumps further than 4 bytes count, one bit signals made clocks and stopped. Every value, every column of every window and the whole order of changes agree: over 30,000 values and 200,000 columns |
+| It found a fault | an input made a clock goes low then, and that was not counted as a change, so an export missed the first rising edge after it. Put right before anything else was built on it |
+| The cap | 60,000 changes into a cap of 40,000 bytes: never over, most of the run dropped, and from where the history then starts every value and count is still right. Before that, nothing is said. A cap too small to meet is not met, and nothing breaks. With one signal busy early and another late, it is the early one that goes |
+| An instant | set twice, set to the same, away and back, two changes: each leaves what it should, to the byte |
+| The session's history against the run | for the counter and the ALU, both power-ups: at every instant of the run and just before the next, every signal is what it was. A signal looked at only afterwards has all of it, which is what a probe added late needs |
+| Export | what a session exports is, byte for byte, what its log played again exports, which is the file `creda play --vcd` writes; and that file reads back as what Icarus has |
+| Twenty two deliberate breaks | seventeen caught at first. Of the five that were not: two showed code that did nothing, a value kept for a case that cannot arise and a condition wider than it needed to be, and both are gone; two showed tests that were missing, for a clock stopped by hand and for which part goes past the cap, and both are written and now catch them; the last changes a count that nothing can ask for |
+
+### Left for later
+
+- The session reads every signal after every instant to see what changed. That is most of the 1.2 s. The simulator knows what changed; asking it is for P7, with a number.
+- A clock that runs over a very long time is that many lines of VCD. Nothing stops an export of it.
+- What is dropped past the cap is gone. Getting it back by running again from a checkpoint is phase 8.
+
 ## Design
 
 ### The session
@@ -224,7 +283,8 @@ Each ends in a check that either passes or does not.
 | --- | --- |
 | P0 | done Nov 27, 2026 |
 | P1 | done Nov 27, 2026 |
-| P2 to P7 | not started |
+| P2 | done Nov 27, 2026 |
+| P3 to P7 | not started |
 
 **P0. A worker.** The simulator loaded in a Web Worker by the page, a message there and back. The questions under "To confirm" answered and written into this document.
 *Done when* `cargo xtask ci` runs a browser test in which the worker simulates the counter of `tests/projects` for a thousand cycles and the page shows the value of `q` it reports.
