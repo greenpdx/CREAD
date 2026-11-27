@@ -26,7 +26,8 @@ fn verilog_path(scope: &str, name: &str) -> String {
             _ => (rest, None),
         };
         let plain = part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && !part.starts_with(|c: char| c.is_ascii_digit());
+            && !part.starts_with(|c: char| c.is_ascii_digit())
+            && !KEYWORDS.contains(&part);
         if plain {
             write!(path, ".{part}").unwrap();
         } else {
@@ -39,6 +40,135 @@ fn verilog_path(scope: &str, name: &str) -> String {
         }
     }
 }
+
+/// The words Verilog keeps for itself. A name that is one of them, which
+/// a design can only have by escaping it, must be escaped here too.
+const KEYWORDS: [&str; 124] = [
+    "always",
+    "and",
+    "assign",
+    "automatic",
+    "begin",
+    "buf",
+    "bufif0",
+    "bufif1",
+    "case",
+    "casex",
+    "casez",
+    "cell",
+    "cmos",
+    "config",
+    "deassign",
+    "default",
+    "defparam",
+    "design",
+    "disable",
+    "edge",
+    "else",
+    "end",
+    "endcase",
+    "endconfig",
+    "endfunction",
+    "endgenerate",
+    "endmodule",
+    "endprimitive",
+    "endspecify",
+    "endtable",
+    "endtask",
+    "event",
+    "for",
+    "force",
+    "forever",
+    "fork",
+    "function",
+    "generate",
+    "genvar",
+    "highz0",
+    "highz1",
+    "if",
+    "ifnone",
+    "incdir",
+    "include",
+    "initial",
+    "inout",
+    "input",
+    "instance",
+    "integer",
+    "join",
+    "large",
+    "liblist",
+    "library",
+    "localparam",
+    "macromodule",
+    "medium",
+    "module",
+    "nand",
+    "negedge",
+    "nmos",
+    "nor",
+    "noshowcancelled",
+    "not",
+    "notif0",
+    "notif1",
+    "or",
+    "output",
+    "parameter",
+    "pmos",
+    "posedge",
+    "primitive",
+    "pull0",
+    "pull1",
+    "pulldown",
+    "pullup",
+    "pulsestyle_ondetect",
+    "pulsestyle_onevent",
+    "rcmos",
+    "real",
+    "realtime",
+    "reg",
+    "release",
+    "repeat",
+    "rnmos",
+    "rpmos",
+    "rtran",
+    "rtranif0",
+    "rtranif1",
+    "scalared",
+    "showcancelled",
+    "signed",
+    "small",
+    "specify",
+    "specparam",
+    "strong0",
+    "strong1",
+    "supply0",
+    "supply1",
+    "table",
+    "task",
+    "time",
+    "tran",
+    "tranif0",
+    "tranif1",
+    "tri",
+    "tri0",
+    "tri1",
+    "triand",
+    "trior",
+    "trireg",
+    "unsigned",
+    "use",
+    "uwire",
+    "vectored",
+    "wait",
+    "wand",
+    "weak0",
+    "weak1",
+    "while",
+    "wire",
+    "wor",
+    "xnor",
+    "xor",
+];
 
 pub fn power_up(netlist: &Netlist, scope: &str, zero: bool) -> String {
     let mut declarations = String::new();
@@ -103,6 +233,11 @@ mod tests {
         assert_eq!(
             verilog_path("tb.dut", "$procdff$12"),
             "tb.dut.\\$procdff$12 "
+        );
+        // A name that is a word of Verilog's own is escaped.
+        assert_eq!(
+            verilog_path("tb.dut", "small.count"),
+            "tb.dut.\\small .count"
         );
         // A Yosys name keeps its dots.
         assert_eq!(

@@ -1,0 +1,51 @@
+Module(
+  name: "acc",
+  note: "A register that adds d to itself, or takes it away, on each clock. The acc of tests/designs/levels.",
+  params: [
+    Param(name: "W", default: 4),
+  ],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_d", name: "d", dir: In, width: "W"),
+    Port(id: "p_sub", name: "sub", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: "W"),
+    Port(id: "p_zero", name: "zero", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_calc", name: "calc", of: "step", params: {"W": "W"}, conn: {"a": "p_q", "b": "p_d", "sub": "p_sub", "y": "n_next"}),
+    Inst(id: "u_hold", name: "hold", of: "reg", params: {"WIDTH": "W"}, conn: {"CLK": "p_clk", "D": "n_next", "Q": "p_q", "RST": "p_rst"}),
+    Inst(id: "u_none", name: "none", of: "not", params: {}, conn: {"A": "n_any", "Y": "p_zero"}),
+    Inst(id: "u_some", name: "some", of: "reduce_or", params: {"WIDTH": "W"}, conn: {"A": "p_q", "Y": "n_any"}),
+  ],
+  nets: [
+    Net(id: "n_any", name: "any", width: 1),
+    Net(id: "n_next", name: "next", width: "W"),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: 2, y: 12, rot: 0),
+      Place(of: "p_d", x: 2, y: 5, rot: 0),
+      Place(of: "p_q", x: 44, y: 10, rot: 0),
+      Place(of: "p_rst", x: 2, y: 15, rot: 0),
+      Place(of: "p_sub", x: 2, y: 7, rot: 0),
+      Place(of: "p_zero", x: 44, y: 18, rot: 0),
+      Place(of: "u_calc", x: 12, y: 3, rot: 0),
+      Place(of: "u_hold", x: 24, y: 9, rot: 0),
+      Place(of: "u_none", x: 36, y: 17, rot: 0),
+      Place(of: "u_some", x: 30, y: 17, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_any", net: "n_any", path: [(34, 18), (36, 18)]),
+      Wire(id: "w_clk", net: "p_clk", path: [(2, 12), (22, 12), (22, 10), (24, 10)]),
+      Wire(id: "w_d", net: "p_d", path: [(2, 5), (12, 5)]),
+      Wire(id: "w_next", net: "n_next", path: [(16, 4), (20, 4), (20, 11), (24, 11)]),
+      Wire(id: "w_q", net: "p_q", path: [(28, 10), (44, 10)]),
+      Wire(id: "w_qfb", net: "p_q", path: [(29, 10), (29, 1), (8, 1), (8, 4), (12, 4)]),
+      Wire(id: "w_qsome", net: "p_q", path: [(29, 10), (29, 18), (30, 18)]),
+      Wire(id: "w_rst", net: "p_rst", path: [(2, 15), (22, 15), (22, 13), (24, 13)]),
+      Wire(id: "w_sub", net: "p_sub", path: [(2, 7), (10, 7), (10, 6), (12, 6)]),
+      Wire(id: "w_zero", net: "p_zero", path: [(40, 18), (44, 18)]),
+    ],
+  ),
+)

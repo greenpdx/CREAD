@@ -1,0 +1,43 @@
+Module(
+  name: "step",
+  note: "a + b, or a - b when sub is 1. The step of tests/designs/levels.",
+  params: [
+    Param(name: "W", default: 4),
+  ],
+  ports: [
+    Port(id: "p_a", name: "a", dir: In, width: "W"),
+    Port(id: "p_b", name: "b", dir: In, width: "W"),
+    Port(id: "p_sub", name: "sub", dir: In, width: 1),
+    Port(id: "p_y", name: "y", dir: Out, width: "W"),
+  ],
+  instances: [
+    Inst(id: "u_minus", name: "minus", of: "sub", params: {"WIDTH": "W"}, conn: {"A": "p_a", "B": "p_b", "Y": "n_diff"}),
+    Inst(id: "u_pick", name: "pick", of: "mux2", params: {"WIDTH": "W"}, conn: {"A": "n_sum", "B": "n_diff", "S": "p_sub", "Y": "p_y"}),
+    Inst(id: "u_plus", name: "plus", of: "add", params: {"WIDTH": "W"}, conn: {"A": "p_a", "B": "p_b", "Y": "n_sum"}),
+  ],
+  nets: [
+    Net(id: "n_diff", name: "diff", width: "W"),
+    Net(id: "n_sum", name: "sum", width: "W"),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_a", x: 2, y: 4, rot: 0),
+      Place(of: "p_b", x: 2, y: 8, rot: 0),
+      Place(of: "p_sub", x: 2, y: 14, rot: 0),
+      Place(of: "p_y", x: 30, y: 7, rot: 0),
+      Place(of: "u_minus", x: 10, y: 9, rot: 0),
+      Place(of: "u_pick", x: 20, y: 6, rot: 0),
+      Place(of: "u_plus", x: 10, y: 3, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_a", net: "p_a", path: [(2, 4), (10, 4)]),
+      Wire(id: "w_a2", net: "p_a", path: [(6, 4), (6, 10), (10, 10)]),
+      Wire(id: "w_b", net: "p_b", path: [(2, 8), (8, 8), (8, 5), (10, 5)]),
+      Wire(id: "w_b2", net: "p_b", path: [(8, 8), (8, 11), (10, 11)]),
+      Wire(id: "w_diff", net: "n_diff", path: [(14, 10), (17, 10), (17, 8), (20, 8)]),
+      Wire(id: "w_sub", net: "p_sub", path: [(2, 14), (19, 14), (19, 9), (20, 9)]),
+      Wire(id: "w_sum", net: "n_sum", path: [(14, 4), (17, 4), (17, 7), (20, 7)]),
+      Wire(id: "w_y", net: "p_y", path: [(24, 7), (30, 7)]),
+    ],
+  ),
+)

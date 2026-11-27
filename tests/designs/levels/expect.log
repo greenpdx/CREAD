@@ -1,0 +1,6 @@
+after reset: wide=00 narrow=0 both=1
+five times 13 added: wide=5f narrow=f both=0
+twice taken away: wide=39 narrow=9 both=0
+the rest taken away: wide=00 narrow=0 both=1
+three times f5 added: wide=df narrow=f both=0
+and once more: wide=d4 narrow=4 both=0

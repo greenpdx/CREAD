@@ -1,6 +1,6 @@
 # CReda Phase 4 Plan: Hierarchy
 
-Draft, Nov 27, 2026. Nothing here is started.
+Agreed Nov 27, 2026. H0 is done; the rest is not started.
 
 ## Outcome
 
@@ -49,6 +49,34 @@ Answered at H0 by reading the code and by small trials, and written into this do
 | How much history a design of some thousands of signals at all levels makes, against the cap | whether everything can be recorded, as at the top now |
 | Can lowering put the cells of a Yosys netlist in place of an instance, as it puts one cell for a starter block? What of the netlist's own names, memories and initial values? | Verilog blocks |
 
+## Confirmed at H0
+
+### The design to test on
+
+`tests/designs/levels` is three levels in Verilog: `levels` holds two `acc`, and each `acc` holds a `step`. `acc` and `step` take a width `W`, and are used at 8 bits (the instance `big`) and at 4 (`little`), so the two instances of each differ inside and carry different values. `tests/projects/levels` is the same design as a project written by hand, three modules, every connection drawn.
+
+| Check | Result |
+| --- | --- |
+| The Verilog and its Yosys netlist under Icarus print what `expect.log` has | yes |
+| `creda compare` of the project against the reference, power-up X and zero, both engines | match: 38 signals at 29 instants |
+| The project with its tap moved to the wrong four bits | refused at the first instant it matters, naming `little.calc.b` |
+
+The 38 are every port and net of every instance at all three levels, not the top's ten alone: the reference names them by the same paths.
+
+Found on the way: `creda power-up` wrote Verilog that did not parse when an instance had a name that is a word of Verilog's own (`small` was the first name tried for `little`). Such names are now escaped.
+
+### The questions
+
+| Question | Answer | What it means for the plan |
+| --- | --- | --- |
+| Does the flat netlist name every net of every instance, at every level and width? | Yes. Elaboration names each as the names of the instances from the top, joined by dots, then its own: `big.calc.sum`. A test (`creda_schem/tests/levels.rs`) works the names and widths out from the drawing by that rule and finds each one once in the netlist, public and of that width, with nothing public left over, for all three test projects | The map is made by rule, as planned. It goes by instance *names*, so a name may not have a dot in it; H1 refuses one. In the files a path is still of IDs, which do not change on a rename |
+| Is a child's port the same signal as the net it is on in the parent? | Yes: `wide`, `big.q` and `big.calc.a` are the same bits. The 38 names of `levels` are 18 signals | The history is kept by signal, not by name, or it would hold most things two or three times. A probe names a path; several paths may share one track |
+| What does undo need to take back a step across two modules? | More than it has. Each module has its own list of steps, in its own editor, and the editors are held by the page's `Project` in `creda_web`. Adding or removing a module and setting the top cannot be undone at all | H1 moves the set of modules being edited into `creda_schem`, with one list for the project: each entry says which modules it touched, and a module made or removed is part of an entry |
+| What does the scene need to draw a module as an instance? | One thing: it asks the module for its default parameters in one place, to tell a bus from a wire. The properties panel works widths out the same way | H3 gives the scene and the panel the instance's values in place of the defaults |
+| What does a double click do now, and which keys are free? | A double click with the Select tool adds a bend to the wire under it, and on anything else says there is no wire there. Enter is used only while a wire is being drawn. `U` is free | As decided: a double click on an instance of a module enters it, on a wire it still bends; Enter with an instance selected enters; `U` leaves |
+| How much history do all levels make? | By signal, not much more than the top makes now, since most names below the top are signals the level above already has. What decides it is the design's size. From the reference waveform of PicoRV32 running its benchmark: about 530 bytes a cycle for its 559 named signals, so the cap of 256 MB holds about 480,000 cycles | Record everything, as decided. A design the size of a small processor keeps its last half million cycles; the measurement on a generated hierarchy stays at H8 |
+| Can lowering put a Yosys netlist in place of an instance? | Yes, and with little new. The reader of Yosys JSON gives the same bit level form that lowering a drawing gives, with ports in their declared order, memories and initial values among what it carries; that is how every design of `tests/designs` reaches the simulator. A Verilog block is its modules added to the design, and an instance whose kind is its top | H7 is the command, the two files, the part and its symbol, and the check that the two files agree. Yosys's own names for modules with parameters (`$paramod...`) stay inside the block and are not shown |
+
 ## Decisions this plan makes
 
 Each is a suggestion until the plan is agreed.
@@ -59,7 +87,7 @@ Each is a suggestion until the plan is agreed.
 | A module opened from the list | shown with its default parameters and no values. If it is the top, or has one instance only, it is shown as that | there is no one instance to mean otherwise; the panel says so and lists the instances to enter through |
 | Entering and leaving | double click on an instance of a module, or Enter with it selected, goes in. The path is shown above the sheet, each step a button; `U` goes up one | a double click is what the system plan asks; a starter block has nothing inside and does nothing |
 | Editing inside | edits the module, so every instance. The path shows how many there are | one module, one drawing; a copy to change alone is made by duplicating the module |
-| What is recorded | every port and net of every instance at every level, under the same cap | a probe added later still shows the whole run, at any level; measured at H8, and if too much, levels are recorded on first being entered or probed |
+| What is recorded | every port and net of every instance at every level, once for each signal however many names it has, under the same cap | a probe added later still shows the whole run, at any level; measured at H8, and if too much, levels are recorded on first being entered or probed |
 | A probe below the top | kept in the top module's file, as the path of instance IDs and the port or net. It goes when an instance on its path goes | a probe is of a run, and a run is of the top; a probe in the child's file would mean every instance of it |
 | File format | version 3 only for a project that has a probe with a path, a port with a side or a Verilog block; versions 1 and 2 still read and are still written where they are enough | as version 2 was done |
 | The symbol | made from the ports: inputs left, outputs right, in the order of the ports. Order can be changed, and a port can be put on the other side. No drawing of symbols | what the system plan calls auto symbols, editable later |
@@ -156,7 +184,7 @@ H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. 
 
 | Milestone | Status |
 | --- | --- |
-| H0 | not started |
+| H0 | done Nov 27, 2026 |
 | H1 | not started |
 | H2 | not started |
 | H3 | not started |
@@ -170,7 +198,7 @@ H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. 
 
 | Risk | What limits it |
 | --- | --- |
-| The flat netlist does not name every net inside every instance, or merges across a boundary lose a name | asked at H0, before anything is built on it; the map is made by walking the project, and a test checks every net of every instance of every test project has a signal |
+| The flat netlist does not name every net inside every instance, or merges across a boundary lose a name | answered at H0: it names them all, and a test holds it to that for every test project |
 | Recording every level fills the cap quickly on a large design | measured at H8; the fallback is to record a level from when it is first entered or probed, which the decision table names |
 | One undo list for the project surprises: an undo changes a sheet not in view | the step says which module it changed, and the page shows that module |
 | Make block draws poor wires round the new instance | they are plain and marked for attention where they could not be straight; routing is phase 6 |
