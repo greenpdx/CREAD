@@ -2,6 +2,7 @@
 
 mod info;
 mod power_up;
+mod project;
 
 use std::fs;
 use std::io::BufWriter;
@@ -53,6 +54,20 @@ enum Command {
         #[command(flatten)]
         run: Run,
     },
+    /// Check a project: that every module is well formed and that the
+    /// project makes a circuit the simulator can run.
+    Check {
+        /// The project folder, which holds `creda.toml`.
+        project: PathBuf,
+    },
+    /// Rewrite a project's files in the one form creda writes them in.
+    Fmt {
+        /// The project folder, which holds `creda.toml`.
+        project: PathBuf,
+        /// Change nothing; fail if any file is not already in that form.
+        #[arg(long)]
+        check: bool,
+    },
     /// Run a program on the PicoRV32 reference core as fast as the engine
     /// goes, with a memory modeled here and no waveform file, and report
     /// the speed.
@@ -90,7 +105,7 @@ enum Command {
 
 #[derive(Args)]
 struct Design {
-    /// Netlist written by Yosys `write_json`.
+    /// A netlist written by Yosys `write_json`, or a project folder.
     netlist: PathBuf,
     /// Top module, if the netlist does not mark one.
     #[arg(long)]
@@ -156,6 +171,8 @@ fn main() -> ExitCode {
             simulate(&design, &run, delay, vcd.as_deref(), false)
         }
         Command::Compare { design, run } => simulate(&design, &run, Delay::Zero, None, true),
+        Command::Check { project } => project::check(&project),
+        Command::Fmt { project, check } => project::fmt(&project, check),
         Command::Bench {
             design,
             hex,
@@ -239,8 +256,12 @@ fn bench(
     Ok(())
 }
 
-/// Reads and elaborates a netlist.
+/// Reads and elaborates a design: a Yosys JSON netlist, or a project
+/// folder.
 fn load(path: &Path, top: Option<&str>) -> Result<Netlist, String> {
+    if path.is_dir() {
+        return project::netlist(path, top);
+    }
     let at = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let text = fs::read_to_string(path).map_err(|e| at(&e))?;
     let design = creda_hdl::yosys_json::read(&text, top).map_err(|e| at(&e))?;

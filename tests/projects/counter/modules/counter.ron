@@ -1,0 +1,38 @@
+Module(
+  name: "counter",
+  note: "The counter of tests/designs/counter, drawn from starter blocks. It must behave as that Verilog does.",
+  params: [
+    Param(name: "WIDTH", default: 8),
+  ],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_en", name: "en", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: "WIDTH"),
+    Port(id: "p_wrap", name: "wrap", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_all", name: "all_ones", of: "reduce_and", params: {"WIDTH": "WIDTH"}, conn: {"A": "p_q", "Y": "p_wrap"}),
+    Inst(id: "u_inc", name: "inc", of: "add", params: {"WIDTH": "WIDTH"}, conn: {"A": "p_q", "B": "n_one", "Y": "n_next"}),
+    Inst(id: "u_one", name: "step", of: "const", params: {"VALUE": 1, "WIDTH": "WIDTH"}, conn: {"Y": "n_one"}),
+    Inst(id: "u_reg", name: "count", of: "reg", params: {"WIDTH": "WIDTH"}, conn: {"CLK": "p_clk", "D": "n_next", "EN": "p_en", "Q": "p_q", "RST": "p_rst"}, note: "reset wins over enable"),
+  ],
+  nets: [
+    Net(id: "n_next", name: "next", width: "WIDTH"),
+    Net(id: "n_one", name: "one", width: "WIDTH"),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: 2, y: 10, rot: 0),
+      Place(of: "p_en", x: 2, y: 12, rot: 0),
+      Place(of: "p_q", x: 40, y: 8, rot: 0),
+      Place(of: "p_rst", x: 2, y: 14, rot: 0),
+      Place(of: "p_wrap", x: 40, y: 16, rot: 0),
+      Place(of: "u_all", x: 30, y: 15, rot: 0),
+      Place(of: "u_inc", x: 12, y: 6, rot: 0),
+      Place(of: "u_one", x: 4, y: 7, rot: 0),
+      Place(of: "u_reg", x: 22, y: 7, rot: 0),
+    ],
+    wires: [],
+  ),
+)

@@ -1,0 +1,20 @@
+[package]
+name = "creda_schem"
+description = "CReda schematics: the model, its text files, and lowering to the netlist IR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+creda_core.workspace = true
+ron.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+creda_sim.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

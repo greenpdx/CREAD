@@ -190,3 +190,132 @@ fn power_up_lists_no_state_for_pure_logic() {
     );
     assert!(!stdout.contains(".Q"), "{stdout}");
 }
+
+const TOGGLE: &str = r#"Module(
+  name: "toggle",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_inv", name: "inv", of: "not", params: {}, conn: {"A": "p_q", "Y": "n_d"}),
+    Inst(id: "u_reg", name: "state", of: "reg", params: {}, conn: {"CLK": "p_clk", "D": "n_d", "Q": "p_q"}),
+  ],
+  nets: [
+    Net(id: "n_d", name: "d", width: 1),
+  ],
+  geometry: Geometry(
+    places: [],
+    wires: [],
+  ),
+)
+"#;
+
+/// A project folder with one module, `toggle`, holding `module_text`.
+fn project_dir(test: &str, module_text: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("modules")).unwrap();
+    fs::write(
+        dir.join("creda.toml"),
+        "name = \"demo\"\ntop = \"toggle\"\nformat = 1\n",
+    )
+    .unwrap();
+    fs::write(dir.join("modules/toggle.ron"), module_text).unwrap();
+    dir
+}
+
+#[test]
+fn a_project_folder_is_checked_and_described() {
+    let dir = project_dir("project_ok", TOGGLE);
+    let path = dir.to_str().unwrap();
+    let (ok, stdout, stderr) = creda(&["check", path]);
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        stdout,
+        "ok: project `demo`, top `toggle`: 1 modules with 2 instances, 2 cells to simulate\n"
+    );
+    assert!(creda(&["fmt", "--check", path]).0);
+
+    // The other commands take the folder where they take a netlist.
+    let (ok, stdout, _) = creda(&["info", "--cells", path]);
+    assert!(ok);
+    assert_eq!(stdout, "$dff 1\n$not 1\n");
+}
+
+#[test]
+fn check_says_what_is_wrong_with_a_project() {
+    let wide = TOGGLE.replace(r#"name: "d", width: 1"#, r#"name: "d", width: 2"#);
+    let (ok, _, stderr) = creda(&[
+        "check",
+        project_dir("project_width", &wide).to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("module `toggle`: instance `inv`: pin `Y` is 1 bits wide and `d` is 2"),
+        "{stderr}"
+    );
+
+    let twice = TOGGLE.replace(r#"id: "u_reg""#, r#"id: "u_inv""#);
+    let (ok, _, stderr) = creda(&[
+        "check",
+        project_dir("project_ids", &twice).to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("module `toggle`: the ID `u_inv` is used more than once"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("1 problems"), "{stderr}");
+
+    let broken = TOGGLE.replace("dir: Out", "dir: Outward");
+    let (ok, _, stderr) = creda(&[
+        "check",
+        project_dir("project_syntax", &broken).to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("modules/toggle.ron: 6:") && stderr.contains("Outward"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn fmt_rewrites_a_file_as_creda_writes_it() {
+    // The same module with a comment, other spacing, and records out of order.
+    let untidy = TOGGLE
+        .replace("Module(\n", "// drawn by hand\nModule(\n")
+        .replace(
+            r#"    Port(id: "p_q", name: "q", dir: Out, width: 1),"#,
+            r#"    Port( id:"p_q",name:"q",  dir:Out, width:1 ),"#,
+        )
+        .replace("params: [],\n", "");
+    let dir = project_dir("project_fmt", &untidy);
+    let path = dir.to_str().unwrap();
+
+    let (ok, stdout, _) = creda(&["check", path]);
+    assert!(ok);
+    assert!(
+        stdout.contains("note: modules/toggle.ron has comments, which a save does not keep"),
+        "{stdout}"
+    );
+    let (ok, _, stderr) = creda(&["fmt", "--check", path]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("not as creda writes them: modules/toggle.ron"),
+        "{stderr}"
+    );
+
+    let (ok, stdout, _) = creda(&["fmt", path]);
+    assert!(ok);
+    assert!(
+        stdout.contains("rewrote") && stdout.contains("toggle.ron"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("modules/toggle.ron")).unwrap(),
+        TOGGLE
+    );
+    assert!(creda(&["fmt", "--check", path]).0);
+}

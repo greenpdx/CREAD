@@ -59,13 +59,75 @@ These settle the open questions the system plan left for phase 2, and a few that
 | Wires overlay other wires | not solved by routing until phase 6; in phase 2 the editor refuses to leave two nets collinear on top of each other, and marks it | drawing a wire along another net's segment is flagged, never silently accepted |
 | Simulation needs the clock running | phase 3; nothing in phase 2 stands in its way | |
 
+## The model and files at N1
+
+`creda_schem` holds the schematic model, parameter expressions, the file reader and writer, the starter library and the lowering to the netlist. It reads no files and knows no browser.
+
+| Check | Result |
+| --- | --- |
+| A counter written as starter blocks, `tests/projects/counter`, against the Icarus reference of the Verilog `tests/designs/counter` | matches on all 5 ports at all 523 instants, on the event and fast engines, in both power-up modes |
+| Random modules, any text in any field | 2,000 cases: write, read gives the same module; a second write gives the same bytes |
+| Renaming one net | changes exactly one line of the file |
+| Random expressions | printing then parsing gives the same expression |
+| `cargo xtask project` | runs the first check; part of `cargo xtask ci` |
+
+A module file, in full:
+
+```ron
+Module(
+  name: "counter",
+  params: [
+    Param(name: "WIDTH", default: 8),
+  ],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: "WIDTH"),
+  ],
+  instances: [
+    Inst(id: "u_inc", name: "inc", of: "add", params: {"WIDTH": "WIDTH"}, conn: {"A": "p_q", "B": "n_one", "Y": "n_next"}),
+  ],
+  nets: [
+    Net(id: "n_next", name: "next", width: "WIDTH"),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "u_inc", x: 12, y: 8, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_a", net: "n_next", path: [(16, 9), (24, 9), (24, 14)], hand: true),
+    ],
+  ),
+)
+```
+
+### Where it differs from the sketch in the system plan
+
+- **Connections name IDs, not names.** A pin is connected to `"p_q"` or `"n_next"`, the ID of a port or net. Renaming a net then changes its own line and nothing else; with names, every instance on it would change too.
+- **Ports and parameters keep their declared order**, because it means something: the order of a symbol's pins and of a Verilog port list. Instances, nets, places and wires are written in order of ID.
+- **A port is a signal as a net is.** Pins connect to either. There is no separate net behind a port.
+- **Instances have a name and an ID.** The ID is for the files; the name is what a person reads, and what paths in waveforms are made of.
+- **A note is plain text**, left out of the file when empty.
+
+### Lowering
+
+- A starter block becomes one Yosys cell with its parameters filled in. `reg` chooses among `$dff`, `$dffe`, `$sdff` and `$sdffe` by which of its optional `EN` and `RST` pins are connected.
+- A module with parameters is lowered once for each set of values it is instantiated with, as `inverter` and `inverter#(W=4)`. This is in place now, though opening modules in the editor is phase 4, because the files and the simulator need it.
+- Errors name the module, instance and pin: `module counter: instance inc: pin A is 4 bits wide and q is 8`.
+
+### Added beyond the plan
+
+- **`reduce_and` and `reduce_or`** in the starter library. The counter's `wrap` output needs one.
+- **`creda fmt`**, which rewrites a project's files as creda writes them, and `creda fmt --check`, which CI runs on `tests/projects`. Useful while files are still written by hand.
+- **`creda check` notes comments** in a module file, since a save will lose them.
+
 ## Crates
 
 ```
 crates/
-  creda_schem/     the schematic: model, file format, lowering to the IR,
-                   editing commands, undo, hit testing, the editor state
-                   machine, the display list. No browser, no file access.
+  creda_schem/     the schematic: model, file format, lowering to the IR
+                   (all there since N1), then editing commands, undo, hit
+                   testing, the editor state machine, the display list.
+                   No browser, no file access.
   creda_web/       gains the canvas backend and the editor's bindings
   creda_cli/       gains `check` and reads project folders
 web/               the Vue 3 application
@@ -139,7 +201,8 @@ Enough to draw a counter and a small ALU, each block a thin layer over cells pha
 | equal, less than | `$eq $lt` |
 | 2 to 1 mux | `$mux` |
 | register with optional enable and synchronous reset | `$dff $dffe $sdff $sdffe` |
-| slice, join | wiring |
+| slice, join | `$slice $concat` |
+| reduce AND, reduce OR | `$reduce_and $reduce_or` |
 
 ## Milestones
 
@@ -148,7 +211,8 @@ Each ends in a check that either passes or does not.
 | Milestone | Status |
 | --- | --- |
 | N0 | done Nov 27, 2026 |
-| N1 to N7 | not started |
+| N1 | done Nov 27, 2026 |
+| N2 to N7 | not started |
 
 **N0. Web toolchain.** The Vue application in `web/`, loading `creda_web` and drawing a test pattern on a canvas. `cargo xtask web` builds it. Chromium and Playwright installed; a smoke test opens the page and finds the canvas drawn. COOP and COEP headers on the development server.
 *Done when* `cargo xtask ci` builds the application and the smoke test passes from a clean checkout.

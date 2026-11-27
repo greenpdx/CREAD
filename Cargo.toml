@@ -11,13 +11,16 @@ publish = false
 [workspace.dependencies]
 creda_core = { path = "crates/creda_core" }
 creda_hdl = { path = "crates/creda_hdl" }
+creda_schem = { path = "crates/creda_schem" }
 creda_sim = { path = "crates/creda_sim" }
 creda_wave = { path = "crates/creda_wave" }
 clap = { version = "4", features = ["derive"] }
 indexmap = { version = "2", features = ["serde"] }
 proptest = "1"
+ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

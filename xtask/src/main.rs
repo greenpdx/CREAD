@@ -23,6 +23,7 @@ usage: cargo xtask <command>
   ci               everything below, plus format, lint and unit tests
   ref [design]     build the references for one design, or for all of them
   check [design]   build the references, then check creda against them
+  project [name]   check a schematic project, or all of them
   conform [cell]   check cell kernels against the Yosys models under Icarus
   fuzz [count]     run random netlists on both engines and under Icarus
   wasm             build for WebAssembly and check it against the native build
@@ -38,6 +39,8 @@ fn main() -> ExitCode {
         ["ref", design] => reference(design).map(drop),
         ["check"] => for_each_design(check),
         ["check", design] => check(design),
+        ["project"] => for_each_in("tests/projects", project),
+        ["project", name] => project(name),
         ["conform"] => conform(None),
         ["conform", cell] => conform(Some(cell)),
         ["wasm"] => wasm(),
@@ -97,6 +100,8 @@ fn ci() -> Result<()> {
             "creda_core",
             "-p",
             "creda_sim",
+            "-p",
+            "creda_schem",
         ],
     ];
     for step in steps {
@@ -105,6 +110,7 @@ fn ci() -> Result<()> {
     conform(None)?;
     fuzz("1000")?;
     for_each_design(check)?;
+    for_each_in("tests/projects", project)?;
     wasm()?;
     // A short run: that the simulators agree, not how fast they are.
     bench(400)?;
@@ -550,7 +556,83 @@ fn bench(loops: u64) -> Result<()> {
 }
 
 fn for_each_design(action: fn(&str) -> Result<()>) -> Result<()> {
-    let designs = root().join("tests/designs");
+    for_each_in("tests/designs", action)
+}
+
+/// Checks a schematic project in `tests/projects`: its files must be in
+/// the form creda writes, it must make a circuit, and if a design of the
+/// same name is in `tests/designs`, it must match that design's Icarus
+/// references on every signal they share, as the Verilog does. Run
+/// `cargo xtask ref <name>` first for those references.
+fn project(name: &str) -> Result<()> {
+    let root = root();
+    let dir = root.join("tests/projects").join(name);
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let must = |what: &str, args: &[&OsStr]| -> Result<String> {
+        let output = creda(args)?;
+        match output.status.success() {
+            true => Ok(text(&output.stdout)),
+            false => Err(format!(
+                "project {name}: {what} failed\n{}",
+                text(&output.stderr)
+            )),
+        }
+    };
+    must(
+        "fmt --check",
+        &["fmt".as_ref(), "--check".as_ref(), dir.as_os_str()],
+    )?;
+    let summary = must("check", &["check".as_ref(), dir.as_os_str()])?;
+    println!(
+        "project {name}: {}",
+        summary.lines().next().unwrap_or_default()
+    );
+
+    let design = root.join("tests/designs").join(name);
+    if !design.is_dir() {
+        println!("project {name}: ok, no design of that name to compare with");
+        return Ok(());
+    }
+    let refs = root.join("target/ref").join(name);
+    for bench in benches(&design)? {
+        for (power_up, stem) in [("x", "ref"), ("zero", "ref_zero")] {
+            let vcd = refs.join(format!("{}.vcd", bench.stem(stem)));
+            if !vcd.is_file() {
+                return Err(format!(
+                    "{} is missing; run `cargo xtask ref {name}` first",
+                    vcd.display()
+                ));
+            }
+            for engine in ["event", "fast"] {
+                let args: [&OsStr; 8] = [
+                    "compare".as_ref(),
+                    dir.as_os_str(),
+                    "--ref".as_ref(),
+                    vcd.as_os_str(),
+                    "--powerup".as_ref(),
+                    power_up.as_ref(),
+                    "--engine".as_ref(),
+                    engine.as_ref(),
+                ];
+                let matched = must(
+                    &format!("compare, power-up {power_up}, {engine} engine"),
+                    &args,
+                )?;
+                println!(
+                    "project {}: power-up {power_up}, {engine}: {}",
+                    bench.label(name),
+                    matched.lines().next().unwrap_or_default()
+                );
+            }
+        }
+    }
+    println!("project {name}: ok");
+    Ok(())
+}
+
+/// Runs `action` on the name of every folder in `folder`, in name order.
+fn for_each_in(folder: &str, action: fn(&str) -> Result<()>) -> Result<()> {
+    let designs = root().join(folder);
     let mut names: Vec<String> = read_dir(&designs)?
         .into_iter()
         .filter(|path| path.is_dir())

@@ -16,12 +16,14 @@ design in `docs/xiangshan-notes.md`.
 | `crates/creda_hdl` | Yosys JSON reader, Verilog writers |
 | `crates/creda_sim` | simulator |
 | `crates/creda_wave` | signal history, VCD |
+| `crates/creda_schem` | schematics: the model, its text files, lowering to the netlist |
 | `crates/creda_cli` | the `creda` binary |
 | `crates/creda_web` | WebAssembly bindings |
 | `web` | the Vue application |
 | `xtask` | automation |
 | `scripts/elab.ys` | the pinned Yosys elaboration passes |
 | `tests/designs` | test designs with Icarus testbenches |
+| `tests/projects` | schematic projects, as the editor will save them |
 
 ## Commands
 
@@ -34,6 +36,7 @@ cargo xtask bench [loops]   time every simulator on the PicoRV32 benchmark progr
 cargo xtask web             build the web application and test it in a headless browser
 cargo xtask check <design>  build the references, then check creda against them
 cargo xtask ref <design>    build the references into target/ref/<design>
+cargo xtask project [name]  check a schematic project, or all of them
 ```
 
 Leaving out `<design>` runs `check` or `ref` on every design.
@@ -58,6 +61,10 @@ creda sim ... --delay unit --vcd out.vcd     every cell takes one time unit
 creda compare ... --powerup zero             against a reference that powers up to zero
 creda compare ... --engine fast              the fast engine; `level` and `event` are the references
 creda bench target/ref/picorv32/design.json --hex target/ref/picorv32/bench.hex --loops 20000
+
+creda check tests/projects/counter           a schematic project: is it well formed, is it a circuit
+creda fmt tests/projects/counter             rewrite its files in the one form creda writes
+creda compare tests/projects/counter --ref target/ref/counter/ref.vcd
 creda compare ... --rewinds 100              snapshot, run ahead and return, 100 times; must change nothing
 creda power-up target/ref/initvals/design.json   Verilog that sets a reference's power-up state
 ```

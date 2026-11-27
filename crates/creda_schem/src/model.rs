@@ -1,0 +1,427 @@
+//! The schematic model: what the editor edits and the files hold.
+//!
+//! A module has three parts. Its **interface** is its parameters and
+//! ports. Its **netlist** is its instances and nets, and says what is
+//! connected to what. Its **geometry** says where things are drawn. The
+//! netlist is the truth; the geometry is a view of it.
+//!
+//! Everything that can be referred to has a short ID that never changes,
+//! so renaming a thing changes one line of its file and nothing else.
+//! An ID starts with a letter for its kind: `p` port, `n` net, `u`
+//! instance, `w` wire.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+
+use crate::expr::Expr;
+
+pub type Id = String;
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Deserialize)]
+pub enum Dir {
+    In,
+    Out,
+    InOut,
+}
+
+/// A parameter of a module, with the value it has unless an instance
+/// gives another.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename = "Param", deny_unknown_fields)]
+pub struct ParamDef {
+    pub name: String,
+    pub default: Expr,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Port {
+    pub id: Id,
+    pub name: String,
+    pub dir: Dir,
+    pub width: Expr,
+}
+
+/// An instance of a library block or of another module of the project.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename = "Inst", deny_unknown_fields)]
+pub struct Instance {
+    pub id: Id,
+    pub name: String,
+    /// The block or module it is an instance of.
+    pub of: String,
+    /// Parameter values, where they differ from the defaults.
+    #[serde(default)]
+    pub params: BTreeMap<String, Expr>,
+    /// For each connected pin, the ID of the port or net it is on.
+    #[serde(default)]
+    pub conn: BTreeMap<String, Id>,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Net {
+    pub id: Id,
+    pub name: String,
+    pub width: Expr,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Where an instance or a port is drawn, on the integer grid.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    /// The ID of the instance or port.
+    pub of: Id,
+    pub x: i32,
+    pub y: i32,
+    /// Degrees, in quarter turns: 0, 90, 180 or 270.
+    #[serde(default)]
+    pub rot: u16,
+}
+
+/// A drawn piece of a net: a path of horizontal and vertical segments.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wire {
+    pub id: Id,
+    /// The ID of the net or port it belongs to.
+    pub net: Id,
+    pub path: Vec<(i32, i32)>,
+    /// True if a person shaped this path, which the router then prefers
+    /// to leave alone.
+    #[serde(default)]
+    pub hand: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Geometry {
+    #[serde(default)]
+    pub places: Vec<Place>,
+    #[serde(default)]
+    pub wires: Vec<Wire>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Module {
+    pub name: String,
+    #[serde(default)]
+    pub note: String,
+    /// In the order they are declared, which is the order they are shown.
+    #[serde(default)]
+    pub params: Vec<ParamDef>,
+    /// In the order they are declared, which orders the symbol's pins.
+    #[serde(default)]
+    pub ports: Vec<Port>,
+    #[serde(default)]
+    pub instances: Vec<Instance>,
+    #[serde(default)]
+    pub nets: Vec<Net>,
+    #[serde(default)]
+    pub geometry: Geometry,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Project {
+    pub name: String,
+    /// The module simulation starts from.
+    pub top: String,
+    pub modules: BTreeMap<String, Module>,
+}
+
+/// True if `id` is well formed for the kind `kind`: the kind's letter, an
+/// underscore, then lower case letters and digits.
+pub fn is_id(id: &str, kind: char) -> bool {
+    let mut chars = id.chars();
+    chars.next() == Some(kind)
+        && chars.next() == Some('_')
+        && id.len() > 2
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// A new ID of the given kind that `taken` does not hold. `seed` is
+/// advanced; the same seed gives the same IDs, which tests rely on, and
+/// the editor seeds it from the clock.
+pub fn fresh_id(kind: char, seed: &mut u64, taken: &dyn Fn(&str) -> bool) -> Id {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    loop {
+        // SplitMix64.
+        *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        let tail: String = (0..4)
+            .map(|index| ALPHABET[(z >> (index * 5)) as usize & 31] as char)
+            .collect();
+        let id = format!("{kind}_{tail}");
+        if !taken(&id) {
+            return id;
+        }
+    }
+}
+
+impl Module {
+    /// Every ID in the module.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        let ports = self.ports.iter().map(|port| port.id.as_str());
+        let nets = self.nets.iter().map(|net| net.id.as_str());
+        let instances = self.instances.iter().map(|instance| instance.id.as_str());
+        let wires = self.geometry.wires.iter().map(|wire| wire.id.as_str());
+        ports.chain(nets).chain(instances).chain(wires)
+    }
+
+    /// The width expression of the port or net with this ID.
+    pub fn signal_width(&self, id: &str) -> Option<&Expr> {
+        let port = self
+            .ports
+            .iter()
+            .find(|port| port.id == id)
+            .map(|port| &port.width);
+        port.or_else(|| {
+            self.nets
+                .iter()
+                .find(|net| net.id == id)
+                .map(|net| &net.width)
+        })
+    }
+
+    /// What is wrong with the module by itself, as sentences: malformed
+    /// or repeated IDs, repeated names, references to things that are not
+    /// there, and geometry that cannot be drawn. An empty list means the
+    /// module is well formed; whether it makes a circuit is for lowering
+    /// to say.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut id = |id: &str, kind: char, what: &str, problems: &mut Vec<String>| {
+            if !is_id(id, kind) {
+                problems.push(format!("{what} has the ID `{id}`, which should be `{kind}_` and lower case letters or digits"));
+            }
+            if !seen.insert(id.to_owned()) {
+                problems.push(format!("the ID `{id}` is used more than once"));
+            }
+        };
+        for port in &self.ports {
+            id(
+                &port.id,
+                'p',
+                &format!("port `{}`", port.name),
+                &mut problems,
+            );
+        }
+        for net in &self.nets {
+            id(&net.id, 'n', &format!("net `{}`", net.name), &mut problems);
+        }
+        for instance in &self.instances {
+            id(
+                &instance.id,
+                'u',
+                &format!("instance `{}`", instance.name),
+                &mut problems,
+            );
+        }
+        for wire in &self.geometry.wires {
+            id(&wire.id, 'w', "a wire", &mut problems);
+        }
+
+        let mut repeated = |what: &str, names: &mut dyn Iterator<Item = &str>| {
+            let mut seen = BTreeSet::new();
+            for name in names {
+                if name.is_empty() {
+                    problems.push(format!("a {what} has no name"));
+                } else if !seen.insert(name) {
+                    problems.push(format!("the {what} name `{name}` is used more than once"));
+                }
+            }
+        };
+        repeated(
+            "parameter",
+            &mut self.params.iter().map(|param| param.name.as_str()),
+        );
+        // A port and a net are both signals, and share one space of names.
+        let signals = self.ports.iter().map(|port| port.name.as_str());
+        repeated(
+            "port or net",
+            &mut signals.chain(self.nets.iter().map(|net| net.name.as_str())),
+        );
+        repeated(
+            "instance",
+            &mut self.instances.iter().map(|instance| instance.name.as_str()),
+        );
+
+        for instance in &self.instances {
+            for (pin, signal) in &instance.conn {
+                if self.signal_width(signal).is_none() {
+                    problems.push(format!(
+                        "pin `{pin}` of instance `{}` is connected to `{signal}`, which is not a port or net",
+                        instance.name
+                    ));
+                }
+            }
+        }
+
+        let mut placed = BTreeSet::new();
+        for place in &self.geometry.places {
+            let known = self.ports.iter().any(|port| port.id == place.of)
+                || self
+                    .instances
+                    .iter()
+                    .any(|instance| instance.id == place.of);
+            if !known {
+                problems.push(format!(
+                    "a place is given for `{}`, which is not a port or instance",
+                    place.of
+                ));
+            }
+            if !placed.insert(&place.of) {
+                problems.push(format!("`{}` is given a place more than once", place.of));
+            }
+            if !matches!(place.rot, 0 | 90 | 180 | 270) {
+                problems.push(format!(
+                    "`{}` is turned {} degrees; only quarter turns are drawn",
+                    place.of, place.rot
+                ));
+            }
+        }
+        for wire in &self.geometry.wires {
+            if self.signal_width(&wire.net).is_none() {
+                problems.push(format!(
+                    "wire `{}` belongs to `{}`, which is not a port or net",
+                    wire.id, wire.net
+                ));
+            }
+            if wire.path.len() < 2 {
+                problems.push(format!("wire `{}` has fewer than two points", wire.id));
+            }
+            for pair in wire.path.windows(2) {
+                let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+                if (x0 != x1) == (y0 != y1) {
+                    problems.push(format!(
+                        "wire `{}` goes from ({x0}, {y0}) to ({x1}, {y1}), which is neither horizontal nor vertical",
+                        wire.id
+                    ));
+                }
+            }
+        }
+        problems
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_have_a_kind_and_a_tail() {
+        assert!(is_id("u_k3f9", 'u'));
+        assert!(is_id("p_clk", 'p'));
+        for bad in ["u_", "uk3f9", "n_k3f9", "u_K3F9", "u_k3-9", ""] {
+            assert!(!is_id(bad, 'u'), "{bad}");
+        }
+    }
+
+    #[test]
+    fn fresh_ids_are_new_and_repeatable() {
+        let mut taken: Vec<Id> = Vec::new();
+        let mut seed = 7;
+        for _ in 0..2000 {
+            let id = fresh_id('u', &mut seed, &|id| taken.iter().any(|each| each == id));
+            assert!(is_id(&id, 'u') && id.len() == 6, "{id}");
+            taken.push(id);
+        }
+        let mut again = 7;
+        assert_eq!(fresh_id('u', &mut again, &|_| false), taken[0]);
+    }
+
+    #[test]
+    fn problems_are_found() {
+        let port = |id: &str, name: &str| Port {
+            id: id.into(),
+            name: name.into(),
+            dir: Dir::In,
+            width: 1.into(),
+        };
+        let net = |id: &str, name: &str| Net {
+            id: id.into(),
+            name: name.into(),
+            width: 8.into(),
+            note: String::new(),
+        };
+        let good = Module {
+            name: "m".into(),
+            ports: vec![port("p_a", "a")],
+            nets: vec![net("n_x", "x")],
+            instances: vec![Instance {
+                id: "u_1".into(),
+                name: "inv".into(),
+                of: "not".into(),
+                params: BTreeMap::new(),
+                conn: BTreeMap::from([("A".into(), "p_a".into()), ("Y".into(), "n_x".into())]),
+                note: String::new(),
+            }],
+            geometry: Geometry {
+                places: vec![Place {
+                    of: "u_1".into(),
+                    x: 4,
+                    y: 4,
+                    rot: 90,
+                }],
+                wires: vec![Wire {
+                    id: "w_1".into(),
+                    net: "n_x".into(),
+                    path: vec![(6, 4), (9, 4), (9, 7)],
+                    hand: false,
+                }],
+            },
+            ..Module::default()
+        };
+        assert_eq!(good.problems(), Vec::<String>::new());
+
+        let has = |module: &Module, wanted: &str| {
+            let problems = module.problems();
+            assert!(
+                problems.iter().any(|problem| problem.contains(wanted)),
+                "no `{wanted}` in {problems:?}"
+            );
+        };
+        let mut bad = good.clone();
+        bad.nets.push(net("n_x", "a"));
+        has(&bad, "the ID `n_x` is used more than once");
+        has(&bad, "the port or net name `a` is used more than once");
+        let mut bad = good.clone();
+        bad.ports[0].id = "a".into();
+        has(&bad, "port `a` has the ID `a`");
+        has(
+            &bad,
+            "pin `A` of instance `inv` is connected to `p_a`, which is not a port or net",
+        );
+        let mut bad = good.clone();
+        bad.geometry.places[0].rot = 45;
+        bad.geometry.places.push(Place {
+            of: "u_9".into(),
+            x: 0,
+            y: 0,
+            rot: 0,
+        });
+        has(&bad, "turned 45 degrees");
+        has(&bad, "a place is given for `u_9`");
+        let mut bad = good.clone();
+        bad.geometry.wires[0].path = vec![(0, 0), (3, 4)];
+        bad.geometry.wires[0].net = "n_gone".into();
+        has(
+            &bad,
+            "from (0, 0) to (3, 4), which is neither horizontal nor vertical",
+        );
+        has(&bad, "wire `w_1` belongs to `n_gone`");
+        let mut bad = good;
+        bad.geometry.wires[0].path = vec![(1, 1), (1, 1)];
+        has(&bad, "neither horizontal nor vertical");
+    }
+}

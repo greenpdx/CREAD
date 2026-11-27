@@ -237,34 +237,40 @@ myproj/
 ```
 
 - **Three parts per module.** Interface (ports, parameters), netlist (instances, nets) and geometry (placement, wire paths). A logic change and a wire tidy show up as separate diff hunks.
-- **Stable short IDs** for instances, nets and wires, never renumbered on save, so renaming or moving one thing changes one line. Sequential IDs like `u1` collide when two git branches each add an instance, so the ID scheme is an open question.
+- **Stable short IDs** for ports, instances, nets and wires, never renumbered on save, so renaming or moving one thing changes one line. They are a kind letter and a short random tail, such as `u_k3f9`, so two git branches that each add an instance do not collide.
 - **Port directions** are `In`, `Out` and `InOut`. `InOut` is needed for tristate buses and wired nets.
 - **Parameter expressions.** A width such as `"WIDTH"` is an expression over the module's parameters. The grammar is small and fixed: integer literals, parameter names, `+ - * /`, parentheses and `clog2()`. It exports unchanged to Verilog parameter expressions.
 - **Deterministic order** and integer grid coordinates, so saving twice gives identical files.
-- **Why RON.** It maps directly onto Rust types through serde, allows comments, reads cleanly with enums like `In` and `Out`, and serde can export JSON for other tools.
+- **Why RON.** It maps directly onto Rust types through serde, reads cleanly with enums like `In` and `Out`, and serde can export JSON for other tools. It is read with the `ron` crate and written by CReda's own writer, which is what gives one record per line.
 
 ```ron
 Module(
-  name: "alu32",
-  params: { "WIDTH": 32 },
+  name: "counter",
+  params: [
+    Param(name: "WIDTH", default: 8),
+  ],
   ports: [
-    Port(id: "p1", name: "a",  dir: In,  width: "WIDTH"),
-    Port(id: "p2", name: "b",  dir: In,  width: "WIDTH"),
-    Port(id: "p3", name: "op", dir: In,  width: 4),
-    Port(id: "p4", name: "y",  dir: Out, width: "WIDTH"),
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: "WIDTH"),
   ],
   instances: [
-    Inst(id: "u1", cell: "$add", params: { "WIDTH": "WIDTH" },
-         conn: { "A": "a", "B": "b", "Y": "sum" }),
+    Inst(id: "u_inc", name: "inc", of: "add", params: {"WIDTH": "WIDTH"}, conn: {"A": "p_q", "B": "n_one", "Y": "n_next"}),
   ],
-  nets: [ Net(id: "n7", name: "sum", width: "WIDTH") ],
+  nets: [
+    Net(id: "n_next", name: "next", width: "WIDTH"),
+  ],
   geometry: Geometry(
-    symbol: Auto,
-    place: { "u1": (x: 12, y: 8, rot: 0) },
-    wires: [ Wire(net: "n7", path: [(16, 9), (24, 9), (24, 14)], hand: true) ],
+    places: [
+      Place(of: "u_inc", x: 12, y: 8, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_a", net: "n_next", path: [(16, 9), (24, 9), (24, 14)], hand: true),
+    ],
   ),
 )
 ```
+
+One record per line, so one change is one line. A pin is connected to the ID of a port or net, so a rename changes only the renamed thing's own line. Comments in a file are not kept across a save; a `note` field is.
 
 The `hand: true` flag is what gives a hand edited wire its higher routing cost.
 
@@ -394,7 +400,8 @@ The first extension pack doubles as the test of the extension API. It holds the 
 | Project name | CReda |
 | License | private |
 | Crate naming | `creda_*` with underscores |
-| Design format | RON text, one file per module |
+| Design format | RON text, one file per module, one record per line; connections by ID; comments not kept, notes are |
+| IDs | a kind letter and a short random tail, such as `u_k3f9` |
 | Desktop build | later, likely Tauri with the same Vue shell |
 | COOP and COEP | expected on the host, needed for SharedArrayBuffer |
 | Gate level primitives | required, alongside RTL blocks |
@@ -422,7 +429,6 @@ The first extension pack doubles as the test of the extension API. It holds the 
 | Question | Options | Needed by | Suggestion |
 | --- | --- | --- | --- |
 | How does signal history reach the waveform canvas? | (a) WASM threads with one shared memory, which needs nightly Rust, `build-std` and atomics; (b) stable Rust, worker copies compressed history blocks into a SharedArrayBuffer or posts them | phase 3 | (b) first. It stays on stable, and the viewer only needs decimated data per pixel column. Revisit if the partition experiment justifies threads. |
-| ID scheme for instances, nets and wires | sequential (`u1`), or short random (`u_k3f9`) | phase 2 | Short random, so branches merge without collisions. |
 | Canvas rendering backend | Canvas2D through web-sys, WebGL, or wgpu | phase 2 | Canvas2D for the schematic, with the waveform behind a small trait so it can move to WebGL if drawing is the bottleneck. |
 | Speed target | cycles per second on the reference RV32I core | phase 1 | Measure the first levelized build, then set the target from what a `printf` test program needs. |
 

@@ -1,0 +1,150 @@
+//! Project folders: reading them, checking them, and rewriting them in
+//! the form creda writes.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use creda_core::elab::elaborate;
+use creda_core::netlist::Netlist;
+use creda_schem::file::{self, has_comments, read_project, write_module, write_project_file};
+use creda_schem::{Project, lower};
+use creda_sim::Kernel;
+
+/// The text of `creda.toml`, and of each file in `modules/` with its
+/// name, in name order.
+struct Files {
+    project: String,
+    modules: Vec<(String, String)>,
+}
+
+fn read_files(dir: &Path) -> Result<Files, String> {
+    let read =
+        |path: PathBuf| fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()));
+    let project = read(dir.join("creda.toml"))?;
+    let modules_dir = dir.join("modules");
+    let entries =
+        fs::read_dir(&modules_dir).map_err(|e| format!("{}: {e}", modules_dir.display()))?;
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".ron"))
+        .collect();
+    names.sort();
+    let modules = names
+        .into_iter()
+        .map(|name| Ok((name.clone(), read(modules_dir.join(&name))?)))
+        .collect::<Result<_, String>>()?;
+    Ok(Files { project, modules })
+}
+
+fn read(dir: &Path) -> Result<(Files, Project), String> {
+    let files = read_files(dir)?;
+    let project = read_project(&files.project, &files.modules)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok((files, project))
+}
+
+/// The netlist of a project, from its top module or from `top`.
+pub fn netlist(dir: &Path, top: Option<&str>) -> Result<Netlist, String> {
+    let (_, mut project) = read(dir)?;
+    if let Some(top) = top {
+        project.top = top.to_owned();
+    }
+    let design = lower(&project).map_err(|e| format!("{}: {e}", dir.display()))?;
+    elaborate(&design).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+pub fn check(dir: &Path) -> Result<(), String> {
+    let (files, project) = read(dir)?;
+    let mut problems = 0;
+    for module in project.modules.values() {
+        for problem in module.problems() {
+            eprintln!("creda: module `{}`: {problem}", module.name);
+            problems += 1;
+        }
+    }
+    // Not an error, but a save would lose them.
+    for (name, text) in &files.modules {
+        if has_comments(text) {
+            println!(
+                "note: modules/{name} has comments, which a save does not keep; use a `note` instead"
+            );
+        }
+    }
+    if problems > 0 {
+        return Err(format!("{}: {problems} problems", dir.display()));
+    }
+
+    let design = lower(&project).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let netlist = elaborate(&design).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for cell in &netlist.cells {
+        Kernel::for_cell(&netlist, cell)
+            .map_err(|e| format!("{}: cell `{}`: {e}", dir.display(), cell.name))?;
+    }
+    let instances: usize = project
+        .modules
+        .values()
+        .map(|module| module.instances.len())
+        .sum();
+    println!(
+        "ok: project `{}`, top `{}`: {} modules with {instances} instances, {} cells to simulate",
+        project.name,
+        project.top,
+        project.modules.len(),
+        netlist.cells.len()
+    );
+    if netlist.undriven_bits > 0 {
+        println!(
+            "note: {} bits are read that nothing drives",
+            netlist.undriven_bits
+        );
+    }
+    if netlist.multi_driven_bits > 0 {
+        println!(
+            "note: {} bits have more than one driver",
+            netlist.multi_driven_bits
+        );
+    }
+    Ok(())
+}
+
+pub fn fmt(dir: &Path, check: bool) -> Result<(), String> {
+    let (files, project) = read(dir)?;
+    let project_file =
+        file::read_project_file(&files.project).map_err(|e| format!("creda.toml: {e}"))?;
+    let mut wanted = vec![(
+        "creda.toml".to_owned(),
+        files.project.clone(),
+        write_project_file(&project_file),
+    )];
+    for (name, text) in &files.modules {
+        let module = &project.modules[name.trim_end_matches(".ron")];
+        wanted.push((
+            format!("modules/{name}"),
+            text.clone(),
+            write_module(module),
+        ));
+    }
+    let stale: Vec<&(String, String, String)> = wanted
+        .iter()
+        .filter(|(_, now, canonical)| now != canonical)
+        .collect();
+    if check {
+        return match stale.is_empty() {
+            true => Ok(()),
+            false => {
+                let names: Vec<&str> = stale.iter().map(|(name, _, _)| name.as_str()).collect();
+                Err(format!(
+                    "{}: not as creda writes them: {}",
+                    dir.display(),
+                    names.join(", ")
+                ))
+            }
+        };
+    }
+    for (name, _, canonical) in &stale {
+        let path = dir.join(name);
+        fs::write(&path, canonical).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("rewrote {}", path.display());
+    }
+    Ok(())
+}
