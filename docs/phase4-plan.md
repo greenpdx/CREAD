@@ -1,0 +1,194 @@
+# CReda Phase 4 Plan: Hierarchy
+
+Draft, Nov 27, 2026. Nothing here is started.
+
+## Outcome
+
+A design is built of blocks that are themselves drawn. A block is made from logic already on the sheet, or drawn first and then placed. It is entered and left, and while a simulation is open the values inside the instance entered are on its wires. One block serves at several widths. A bus is tapped by a range of its bits. A component written in Verilog is brought in from the command line and placed like any other block.
+
+Phase 4 is done when all of these hold:
+
+1. A module is renamed, and every instance of it, its file and the project's top follow. Its ports are put in another order, and the symbol's pins follow on every sheet it is placed on.
+2. An instance of a module is entered from the sheet and left again, with the way back shown as a path. An edit made inside is an edit to the module, and shows in every instance of it.
+3. With a simulation open, the wires inside an entered instance carry that instance's values, and two instances of one module show different values.
+4. A module with a `WIDTH` parameter is placed at two widths in one design. Entered through each, its buses show that instance's width, and it simulates right at both.
+5. A probe is put on a net inside an instance. Its row is named by its path, shows the whole run, and is saved with the project and found again on reopening.
+6. A selection of blocks and wires is made into a block: a new module holds them, the nets that crossed the edge are its ports, an instance stands where they were, and the circuit is the same before and after, checked by simulation. One undo takes it all back.
+7. A range of a bus is tapped, as `data[7:4]`, by a tool, and several wires are joined into a bus, with widths checked on every connection.
+8. A design of three levels with a parameterised module, drawn in the browser both bottom up and by making blocks, matches its Verilog under Icarus on every port at every instant, and the values inside match the reference's signals of the same paths.
+9. Entering and leaving an instance of a large design takes less than a frame's worth of work that can be seen; measured and recorded, with the cost in speed and memory of recording every level.
+10. A synthesizable Verilog module is brought into a project by `creda import`, is in the palette with its ports as pins, is placed and wired in the browser, and the design simulates as the same design does under Icarus with the original Verilog.
+11. `cargo xtask ci` runs a browser test of all of the above.
+
+## What phase 4 starts from
+
+| Already there | Where |
+| --- | --- |
+| A project of several modules, one file each; a module list in the page; add, remove, show, set the top | phase 2, N6 |
+| A module placed as a part: its pins are the module's ports, its parameters the module's | phase 2, N6 |
+| Parameters on a module, widths as expressions over them, values set on an instance | the model, `SetModuleParams` |
+| Lowering once for each set of parameter values, as `inverter` and `inverter#(W=4)`; elaboration to a flat netlist with names by path | phase 2, phase 1 |
+| A module changed under its instances shown as problems: a port gone, a module gone | phase 2, N6 |
+| `slice` and `join` blocks, which are what a tap and a joiner lower to | the starter library |
+| A session, history, probes, waveform and cross-probing, of the top module only | phase 3 |
+| A reader of Yosys JSON netlists, and the pinned Yosys pass script; every test design goes through them | phase 1 |
+| Undo, within one module | phase 2 |
+
+What is missing is everything that crosses from one module to another: going in and out, values and probes below the top, one edit that touches two modules, and renaming.
+
+## To confirm first
+
+Answered at H0 by reading the code and by small trials, and written into this document.
+
+| Question | Why it matters |
+| --- | --- |
+| Does the flat netlist keep a name for every net of every instance, at every level, for every set of parameter values? Where a child's port and a parent's net are one signal, does it have both names? | the map from a wire seen through an instance to its value |
+| What does undo need to take back one step that changed two modules, and made or removed one? | make block, and rename |
+| What does the scene need to draw a module as one instance of it: widths worked out with that instance's parameters, and a module's own defaults when it is opened from the list | exit criterion 4 |
+| What a double click on an instance does now, and what keys are free | how an instance is entered |
+| How much history a design of some thousands of signals at all levels makes, against the cap | whether everything can be recorded, as at the top now |
+| Can lowering put the cells of a Yosys netlist in place of an instance, as it puts one cell for a starter block? What of the netlist's own names, memories and initial values? | Verilog blocks |
+
+## Decisions this plan makes
+
+Each is a suggestion until the plan is agreed.
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| What is entered | an instance, not a module: the sheet shown is the module, seen as that instance, by a path of instance IDs from the top | values and widths belong to an instance; the module alone has neither |
+| A module opened from the list | shown with its default parameters and no values. If it is the top, or has one instance only, it is shown as that | there is no one instance to mean otherwise; the panel says so and lists the instances to enter through |
+| Entering and leaving | double click on an instance of a module, or Enter with it selected, goes in. The path is shown above the sheet, each step a button; `U` goes up one | a double click is what the system plan asks; a starter block has nothing inside and does nothing |
+| Editing inside | edits the module, so every instance. The path shows how many there are | one module, one drawing; a copy to change alone is made by duplicating the module |
+| What is recorded | every port and net of every instance at every level, under the same cap | a probe added later still shows the whole run, at any level; measured at H8, and if too much, levels are recorded on first being entered or probed |
+| A probe below the top | kept in the top module's file, as the path of instance IDs and the port or net. It goes when an instance on its path goes | a probe is of a run, and a run is of the top; a probe in the child's file would mean every instance of it |
+| File format | version 3 only for a project that has a probe with a path, a port with a side or a Verilog block; versions 1 and 2 still read and are still written where they are enough | as version 2 was done |
+| The symbol | made from the ports: inputs left, outputs right, in the order of the ports. Order can be changed, and a port can be put on the other side. No drawing of symbols | what the system plan calls auto symbols, editable later |
+| Make block | the selected instances and the wires among them move to a new module. A net with pins on both sides becomes a port, an input if it is driven from outside and an output if from inside; a port of the parent among them stays outside. The new instance is placed where the selection was, and wires to it are redrawn as straight as they can be | the nets say what the ports are; nothing is asked but a name |
+| The other way, a block dissolved into its parent | not in phase 4; undo takes back a block just made | it needs wire routing to do well |
+| Taps | a tap is the `slice` block drawn small, labelled with its range, put on a bus by a tool that asks the range. A joiner is the `join` block the same way, and "join selection" places one for the wires selected | nothing new to lower or simulate |
+| Joining by label, and bundles | not in phase 4 | they change what a net is; they come with the full library or after |
+| A Verilog block | `creda import <project> <file.v>... [--top <module>] [--param NAME=value] [--as <name>]` runs Yosys in the container with the pinned pass script and writes two files into the project: the Verilog as given, in `verilog/`, and beside it the netlist Yosys made of it, as JSON. The page reads the netlist; it never runs Yosys | Yosys in the browser is phase 7. Until then the project must carry what the browser needs, and the Verilog stays as the source |
+| What a Verilog block is on the sheet | a part in the palette under the module's name, its pins the module's ports in their declared order, inputs left and outputs right. It cannot be entered or edited; its properties name the file it came from | the same symbol rule as a drawn module |
+| Its parameters | fixed when it is imported. Another width is another import, under another name (`--as`) | one netlist is one set of values; choosing per instance needs Yosys at hand, which is phase 7 |
+| Hierarchy inside the Verilog | flattened by Yosys into the one block | the pass script already does it |
+| Values inside a Verilog block | its ports only, in phase 4. Its inner signals are simulated but not shown or probed | there is no drawing to show them on; a list of them to probe is small and can follow |
+| The Verilog changed after import | the netlist records a hash of the Verilog; `creda check` and the page say when the two no longer agree, and `creda import` again brings it up to date | two files that must agree need something that notices when they do not |
+| A module inside itself | refused when it is placed, at any depth, with the loop named | lowering would not end |
+
+## Design
+
+### Paths
+
+A path is the list of instance IDs from the top module down to an instance. The editor holds the path being looked at as well as the module. The same module reached by two paths is one drawing with two sets of widths and values.
+
+### The session
+
+The session's map, now from each port and net of the top to a signal, becomes a map from a path and a port or net to a signal. It is built by walking the project as lowering does, so that the name of each net in the flat netlist is found by rule and not by search. A child's port is the same signal as the net it is on in the parent; both are in the map.
+
+`creda play --vcd` writes a scope for each instance, as Icarus does, so the two can be compared level by level with `creda same`.
+
+### The worker and the page
+
+The page tells the worker which path it is looking at, and gets the values of that level each frame, as now for the top. The history holds all levels. A window is asked for by signal, whatever its level.
+
+### Probes and the waveform
+
+A row is named by its path, as `alu.adder.carry`. Selecting a row whose signal is on another level enters that instance and selects the wire. Selecting a wire marks its row only if the probe's path is the one being looked at.
+
+### Verilog blocks
+
+The project gains a third kind of thing to place, after starter blocks and drawn modules. Reading a project reads `verilog/*.json` with the reader phase 1 has, and each becomes a part: its name, its ports with their directions and widths. Lowering puts the netlist's cells in place of an instance, their names under the instance's, so two instances are two copies. Nothing else downstream changes: elaboration and the simulator already take these cells, which is how PicoRV32 is run.
+
+Only synthesizable Verilog comes through: no delays, no `initial` blocks that drive signals, no system tasks. What Yosys refuses, `creda import` reports in Yosys's words and writes nothing. A cell the simulator does not have is an error naming the cell.
+
+The page reads and writes the two files unchanged, in a folder or a zip, and shows the Verilog nowhere yet: the pane for it is phase 7.
+
+### Edits across modules
+
+A project level step: a list of commands, each on a named module, with modules made or removed, done and undone as one. Make block and rename are such steps. Undo is then one list for the project, in the order things were done; an undo that changes a module not on the sheet says which.
+
+### Renaming and the interface
+
+Renaming a module changes its name, its file, the `of` of every instance, and the top if it is the top. Reordering ports and changing a side are commands on the module; sheets that hold an instance are redrawn, and a wire that no longer meets its pin is shown as unrouted, as it would be after any change to a module.
+
+## Crates
+
+| Crate | Gains |
+| --- | --- |
+| `creda_schem` | Verilog blocks as parts, and their lowering; paths; the scene drawn as an instance; project level steps and undo; rename, port order and side; make block; the tap and join symbols and tools; the loop check |
+| `creda_live` | the map by path; values and history at every level; scopes in the VCD |
+| `creda_web` | entering and leaving; the path; values by level; probes with paths |
+| `creda_cli` | `play` and `same` at every level; `import` |
+| `web` | Verilog blocks in the palette, their files kept through open and save; the path above the sheet, an instance tree, the tap tool's range, make block |
+
+## Milestones
+
+Each ends in a check that either passes or does not.
+
+**H0. Questions, and a design to test on.** The questions above answered here. A design of three levels in Verilog with a testbench, one module of it parameterised and used at two widths, its Icarus reference, and the same design as a project written by hand.
+*Done when* `creda compare` matches the hand written project to the reference on every port, and the answers are in this document.
+
+**H1. Steps across modules.** Project level steps and undo. Rename a module. Port order and side. The loop check.
+*Done when* native tests rename a module that is used and is the top, undo it, and find every file as it was; reorder ports and see the pins move on a parent's sheet; and place a module inside itself two levels down and are refused.
+
+**H2. The session at every level.** The map by path, values and history for all levels, scopes in the VCD.
+*Done when* the design of H0, played from a bench, matches Icarus on every signal of every instance that both name, at every instant, for both power-ups; and two instances of one module have different histories.
+
+**H3. In and out.** Entering and leaving in the editor and the page, the path, the instance tree, the scene drawn with an instance's widths, live values inside.
+*Done when* a browser test enters each of two instances of one module, reads different values from the pixels of the same wire, and different widths on the same bus; edits inside one and sees the other changed; and leaves by the path.
+
+**H4. Probes inside.** Probes with paths, format 3, rows named by path, cross-probing across levels.
+*Done when* a probe put inside an instance after a run shows all of it; a project with one is saved, reopened and has the same rows; a version 2 project is read and written unchanged; and selecting the row enters the instance.
+
+**H5. Make block.** From a selection, with its inverse by undo.
+*Done when* a property test makes a block from random selections of random sound modules and finds the flat netlist the same but for names; a browser test makes the counter's increment logic a block, simulates, and reads the same count; and one undo restores every file.
+
+**H6. Taps and joins.** The two symbols, the tap tool, join selection, width checks.
+*Done when* golden drawings of both match; a browser test taps `q[7:4]` of the counter and joins two wires, and the simulated values are those bits; and a tap past the end of its bus is a problem with the widths named.
+
+**H7. Verilog blocks.** `creda import`, the two files, the part, its lowering, the check that they agree.
+*Done when* a component in Verilog, with a memory and a parameter among what it uses, is imported into a project; a module that places it twice matches Icarus running the original Verilog on every port at every instant, for both power-ups; a browser test places and wires it from the palette, saves, reopens and simulates it; Verilog that cannot be synthesized is refused with the reason; and the Verilog edited after import is reported.
+
+**H8. End to end.** The design of H0 drawn in a browser twice, bottom up and flat then by making blocks, each against Icarus at every level, with one of its leaves an imported Verilog block. Measurements: entering and leaving on a generated design of 2,000 blocks in instances three deep; cycles a second and history with every level recorded, against the top alone.
+*Done when* exit criteria 8, 9 and 10 hold and the numbers are in this document.
+
+H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. H6 and H7 need nothing before them but H0, and can go anywhere; H7 can come first if the components are wanted soon.
+
+| Milestone | Status |
+| --- | --- |
+| H0 | not started |
+| H1 | not started |
+| H2 | not started |
+| H3 | not started |
+| H4 | not started |
+| H5 | not started |
+| H6 | not started |
+| H7 | not started |
+| H8 | not started |
+
+## Risks
+
+| Risk | What limits it |
+| --- | --- |
+| The flat netlist does not name every net inside every instance, or merges across a boundary lose a name | asked at H0, before anything is built on it; the map is made by walking the project, and a test checks every net of every instance of every test project has a signal |
+| Recording every level fills the cap quickly on a large design | measured at H8; the fallback is to record a level from when it is first entered or probed, which the decision table names |
+| One undo list for the project surprises: an undo changes a sheet not in view | the step says which module it changed, and the page shows that module |
+| Make block draws poor wires round the new instance | they are plain and marked for attention where they could not be straight; routing is phase 6 |
+| A changed interface leaves parents with loose wires | already shown as problems on each parent; rename and reorder keep connections, since they are by ID |
+| Format version 3 | only written when needed; versions 1 and 2 read, and `creda fmt` rewrites only when asked |
+| An imported netlist is large in the project and in git | it is one JSON file for each block, written the same way each time so it diffs; a few hundred cells is tens of kilobytes |
+| The Verilog and its netlist drift apart | the hash, checked by `creda check`, in CI for the test projects, and by the page on opening |
+| Verilog that someone else wrote is put in a project | its licence is for the person importing it to check; the tool copies the file as given, header and all |
+| Editing inside while simulating restarts the run, more often now | the rule of phase 3 stands: inputs, clocks and probes are kept; an edit to the drawing alone restarts nothing |
+
+## Not in phase 4
+
+- Dissolving a block into its parent.
+- Drawing a symbol by hand.
+- Joining by label, and bundles.
+- A net lit through every level of the hierarchy when pressed.
+- A module shared between projects, and libraries of them.
+- The full block library, the ALU and the FSM editor: phase 5.
+- Auto routing: phase 6.
+- Yosys in the browser, so that Verilog can be imported, edited and given parameters in the page; the Verilog pane; Verilog out: phase 7.
+- Entering a Verilog block, and probes on the signals inside one.
