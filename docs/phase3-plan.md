@@ -191,6 +191,60 @@ So the cap of 256 MB holds about 25 million cycles of the counter before anythin
 - A clock that runs over a very long time is that many lines of VCD. Nothing stops an export of it.
 - What is dropped past the cap is gone. Getting it back by running again from a checkpoint is phase 8.
 
+## Live values at P3
+
+The Simulate button runs the project's top module in the worker and draws what it carries on the sheet. There is no clock yet; that is P4.
+
+### On the sheet
+
+| What | How it shows |
+| --- | --- |
+| A one bit wire, and the line of a one bit port | in the color of its value: bright green and thicker for 1, dim green for 0, red for unknown, pale blue for driven by nothing |
+| A bus | its own color, as before. Its value is written in hex where it leaves the pin that drives it |
+| A port | its value above it: a bit, or hex |
+| A hex digit with unknown bits | `x` if all four are unknown, `z` if all are undriven, `X` if they are mixed |
+| With Simulate off | the sheet as it always was; the golden display lists have not changed |
+
+### In the page
+
+| What | How |
+| --- | --- |
+| Simulate | a button at the top right. On, a panel on the right lists every input and output of the top module, and the time |
+| An input of one bit | a button in the panel that turns it over; or a press on its port on the sheet |
+| An input of several bits | a field in the panel: a number, `0x` hex, `0b` binary with `x` and `z`, or `x`. A press on its port on the sheet goes to the field |
+| Time | with no clock, each change by hand moves time on one unit, so each is its own instant in the history |
+| An edit to the drawing alone | the simulation goes on untouched |
+| An edit to the circuit | the simulation starts again from time zero, each input keeping its value if it is still there and the value still fits |
+| A project that is not a circuit | the panel says why, in the sentence the problems list has, and the sheet shows no values; the next edit is tried again |
+| Another module on screen | values are on the top module only, and the panel says so |
+
+The worker holds one simulation. The page sends it the project's files, or an input and a value, and gets back the time and what every port and net carries; that answer is the next frame. What counts as the circuit is the modules without their drawing and notes, and which is the top.
+
+An undriven output, seen at P0, is now in the problems list: "8 bits are read and driven by nothing; simulated, they are Z".
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| The fifth row of ChipInventor's table, in the browser | on the ALU drawn at N7, with no clock anywhere: `a` and `b` typed, and `y` reads 08; the operation changed, fe, then 06; `b` made 3 and `y` is 00, the output `zero` reads 1 and its wire turns bright green. Read from the panel and from the pixels of the wire |
+| How soon | from the key to the frame that shows the result: 18 to 30 ms in headless Chromium, which is the worker's answer and the next frame |
+| Unknown in, unknown out | `a` set to `x`: `y` reads xx and the wire to `zero` is red |
+| The counter, in the browser | before any clock `q` reads xx and the wire to `wrap` is red; a press on the port `en` on the sheet turns it over and its wire goes from dim to bright; `rst` from the panel the same |
+| Edits while simulating, in the browser | a wire removed: the run goes on at the same time. An inverter with nothing on its input: not a circuit, said in the panel, no values on the sheet. Taken back: from time zero, the inputs as they were |
+| Simulate off | the sheet and the files are as they were |
+| The colors natively | a scene given 1, 0, X and Z draws each one bit wire and port line in its style, leaves buses as they were, writes the eight values where they belong, and with the values taken away is the display list it was |
+| A press on an input natively | reported once, only while simulating, only for an input, and not when the port was dragged |
+| The session behind the worker, natively | the ALU answers each change at once, X goes through as it should, inputs are kept when a session is opened again, and what cannot be set says why |
+| It found a fault | an answer from the worker redrew the panel and wiped a field that was being typed in. A field in use is now left alone |
+| Seventeen deliberate breaks | fifteen caught at first. The colors of 0 and 1 swapped was not, since the test counted as many of one as of the other; it now names which wire is which, and catches it. The last asks the module on screen for a pressed input and not the top module, which comes to the same, since only the top module is ever given values |
+
+### Left for later
+
+- Registers power up as X. The choice of zero is in the session and the worker; the page gets it with reset, at P4.
+- The values of every signal are sent as text and parsed twice on the way to the sheet. Nothing shows it is slow; P7 measures it with a clock running.
+- A net that is one bit wide but whose width could not be worked out is drawn as a bus and gets no color.
+- An instance of another module shows nothing inside it. Phase 4.
+
 ## Design
 
 ### The session
@@ -284,7 +338,8 @@ Each ends in a check that either passes or does not.
 | P0 | done Nov 27, 2026 |
 | P1 | done Nov 27, 2026 |
 | P2 | done Nov 27, 2026 |
-| P3 to P7 | not started |
+| P3 | done Nov 27, 2026 |
+| P4 to P7 | not started |
 
 **P0. A worker.** The simulator loaded in a Web Worker by the page, a message there and back. The questions under "To confirm" answered and written into this document.
 *Done when* `cargo xtask ci` runs a browser test in which the worker simulates the counter of `tests/projects` for a thousand cycles and the page shows the value of `q` it reports.

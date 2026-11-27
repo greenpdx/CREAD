@@ -235,40 +235,82 @@ try {
     expect(what, await page.textContent("#hint"), wanted);
   };
 
-  // ---- The simulator, in a worker ----
+  const texts = (selector) => page.locator(selector).allTextContents();
 
-  // The counter as drawn, run for a thousand cycles after its reset.
-  await page.click("#sim-run");
-  await page.waitForFunction(() => document.querySelector("#sim-result").textContent.startsWith("q = "), null, { timeout: 15000 });
-  const ran = await page.textContent("#sim-result");
-  expect("the worker's count", ran.replace(/ in [\d.]+ ms$/, ""), "q = 232 at time 10020, 1002 cycles");
-  await page.waitForFunction(() => Number(document.querySelector("#sim-result").dataset.echo) > 0, null, { timeout: 15000 });
-  const echo = Number(await page.getAttribute("#sim-result", "data-echo"));
-  expect("four kilobytes to the worker and back in under a frame", echo < 16, true);
-  console.log(`worker: ${ran}; 4 KB there and back in ${echo.toFixed(2)} ms`);
-  // What cannot be simulated says why, where refusals are shown.
-  // Without its register nothing drives `q`, and the simulator says
-  // so in the way of four-state logic: every bit is Z.
+  // ---- Simulating ----
+
+  // The colors of one bit wires while simulating, from canvas.rs.
+  const ONE = [0x56, 0xd3, 0x64];
+  const ZERO = [0x1f, 0x6f, 0x37];
+  const UNKNOWN = [0xf8, 0x51, 0x49];
+  const simTime = async () => Number(await page.getAttribute("#sim", "data-time"));
+  const output = async (name) => page.textContent(`#sim [data-output="${name}"] output`);
+  const timeIs = (time) => page.waitForFunction((time) => document.querySelector("#sim")?.dataset.time === String(time), time, { timeout: 5000 }).catch(() => {});
+
+  // The counter as drawn, in the worker. Nothing has been clocked, so
+  // the register holds what it powered up with: unknown.
   await page.click('#tools [data-tool="select"]');
-  await press(24, 9.5);
+  await page.click("#sim-toggle");
+  await timeIs(0);
+  await settled();
+  expect("at the start", [await simTime(), await output("q"), await output("wrap")], [0, "xx", "x"]);
+  expect("the inputs, all zero", await texts("#sim [data-input] button"), ["0", "0", "0"]);
+  expect("the wire en carries 0", await pixel(10.5, 12), ZERO);
+  expect("the wire wrap is unknown", await pixel(37.5, 16), UNKNOWN);
+  expect("a bus keeps its color", await pixel(33.5, 8), BUS);
+  if (screenshot) {
+    await page.screenshot({ path: screenshot.replace(/\.png$/, "-simulating.png") });
+  }
+
+  // A press on the port `en`, on the sheet: it turns over, and the wire
+  // shows it. No clock runs; time moves on one unit for the change.
+  await press(1.2, 12);
+  await timeIs(1);
+  await settled();
+  expect("en pressed on the sheet", [await simTime(), await texts('#sim [data-input="en"] button')], [1, ["1"]]);
+  expect("the wire en carries 1", await pixel(10.5, 12), ONE);
+  // And `rst` from the panel.
+  await page.click('#sim [data-input="rst"] button');
+  await timeIs(2);
+  await settled();
+  expect("the wire rst carries 1", await pixel(10.5, 14), ONE);
+  const lag = Number(await page.getAttribute("#sim", "data-lag"));
+  expect("from the press to the frame that shows it, under 50 ms", lag > 0 && lag < 50, true);
+  console.log(`simulating: an input changed is on the sheet ${lag.toFixed(1)} ms later`);
+
+  // An edit to the drawing alone leaves the simulation as it is: a wire
+  // removed is still a connection.
+  await press(10, 8);
   await page.keyboard.press("Delete");
   await settled();
-  expect("the register is gone", (await status()).instances, 3);
-  await page.click("#sim-run");
-  await page.waitForFunction(() => document.querySelector("#sim-result").textContent.startsWith("q = z"), null, { timeout: 15000 }).catch(() => {});
-  expect("nothing drives q", (await page.textContent("#sim-result")).replace(/ in [\d.]+ ms$/, ""), "q = zzzzzzzz at time 10020, 1002 cycles");
+  await settled();
+  expect("a wire gone, the run goes on", [(await status()).wires, await simTime()], [8, 2]);
   await page.keyboard.press("Control+z");
   await settled();
-  // What is not a circuit is not run, and the page says why: an
-  // inverter with nothing on its input.
+  // An edit to the circuit starts it again, with the inputs as they
+  // were: an inverter put down, with nothing on its input, is not a
+  // circuit, and the panel says why; taken back, it runs from zero.
   await page.click('#palette [data-tool="not"]');
   await press(30, 22);
-  await page.click("#sim-run");
-  await hintIs("a design that is not a circuit", "module `counter`: instance `not1`: input pin `A` is not connected");
-  expect("and no result is shown", await page.textContent("#sim-result"), "");
+  await page.waitForSelector("#sim-error", { timeout: 5000 }).catch(() => {});
+  expect("not a circuit, said in the panel", await texts("#sim-error"), ["module `counter`: instance `not1`: input pin `A` is not connected"]);
+  expect("and no values are on the sheet", await pixel(10.5, 12), WIRE);
   await page.keyboard.press("Control+z");
+  await timeIs(0);
   await settled();
-  expect("the counter is as it was", [(await status()).instances, (await status()).canUndo], [4, false]);
+  expect("a circuit again: from time zero, inputs kept", [await simTime(), await texts("#sim [data-input] button"), await texts("#sim-error")], [0, ["0", "1", "1"], []]);
+  expect("and the values are back", await pixel(10.5, 12), ONE);
+
+  // Simulate off: the sheet is as it was.
+  await page.click("#sim-toggle");
+  await settled();
+  expect("the panel is gone", await page.locator("#sim").count(), 0);
+  await looksRight("simulation off");
+  expect("the counter is as it was", [(await status()).instances, (await status()).wires], [4, 9]);
+  // The edits made and undone leave redo; clear it so that what follows
+  // starts as before.
+  await page.reload();
+  await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
 
   // ---- The shell ----
 
@@ -290,7 +332,6 @@ try {
     await page.click(`#palette [data-tool="${name}"]`);
   };
   const isDirty = () => page.getAttribute("#project-name", "data-dirty");
-  const texts = (selector) => page.locator(selector).allTextContents();
 
   // The sample, as it was opened, has nothing to save and nothing wrong.
   expect("the sample is as saved", await isDirty(), "false");

@@ -55,6 +55,13 @@ pub fn paint(style: Style) -> Paint {
         },
         Style::Error => line("#f85149", 2.0),
         Style::Hover => line("#f0b72f", 1.0),
+        // While simulating: bright for 1, dim for 0, red for unknown,
+        // blue for driven by nothing.
+        Style::One => line("#56d364", 2.0),
+        Style::Zero => line("#1f6f37", 1.0),
+        Style::Unknown => line("#f85149", 1.0),
+        Style::Floating => line("#79c0ff", 1.0),
+        Style::Live => line("#f0e68c", 1.0),
     }
 }
 

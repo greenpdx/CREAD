@@ -54,10 +54,55 @@ pub enum Style {
     Error,
     /// On the pin or wire the pointer would connect to.
     Hover,
+    /// A one bit wire while simulating, by what it carries: 1, 0, X
+    /// for unknown, Z for driven by nothing.
+    One,
+    Zero,
+    Unknown,
+    Floating,
+    /// A value written beside a port or a pin while simulating.
+    Live,
+}
+
+/// What every port and net of the module carries, while simulating.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Values {
+    /// By the ID of the port or net: its bits, the most significant
+    /// first, each `0`, `1`, `x` or `z`.
+    pub bits: HashMap<Id, String>,
+}
+
+/// Bits as they are written on the sheet: one bit as it is, more in
+/// hex. A hex digit whose four bits are all unknown is `x`, all
+/// undriven `z`, and one with a mix of those or of them and known bits
+/// is `X`.
+pub fn written(bits: &str) -> String {
+    if bits.len() <= 1 {
+        return bits.to_owned();
+    }
+    let padded = format!("{bits:0>width$}", width = bits.len().div_ceil(4) * 4);
+    let digits: Vec<char> = padded.chars().collect();
+    digits
+        .chunks(4)
+        .map(|four| {
+            if four.iter().all(|bit| matches!(bit, '0' | '1')) {
+                let number = four
+                    .iter()
+                    .fold(0, |sum, bit| sum * 2 + u32::from(*bit == '1'));
+                char::from_digit(number, 16).expect("four bits are a hex digit")
+            } else if four.iter().all(|bit| *bit == 'x') {
+                'x'
+            } else if four.iter().all(|bit| *bit == 'z') {
+                'z'
+            } else {
+                'X'
+            }
+        })
+        .collect()
 }
 
 impl Style {
-    pub const ALL: [Style; 19] = [
+    pub const ALL: [Style; 24] = [
         Style::Grid,
         Style::Body,
         Style::Name,
@@ -77,6 +122,11 @@ impl Style {
         Style::Preview,
         Style::Error,
         Style::Hover,
+        Style::One,
+        Style::Zero,
+        Style::Unknown,
+        Style::Floating,
+        Style::Live,
     ];
 
     pub fn name(self) -> &'static str {
@@ -100,6 +150,11 @@ impl Style {
             Style::Preview => "preview",
             Style::Error => "error",
             Style::Hover => "hover",
+            Style::One => "one",
+            Style::Zero => "zero",
+            Style::Unknown => "unknown",
+            Style::Floating => "floating",
+            Style::Live => "live",
         }
     }
 }
@@ -186,6 +241,8 @@ enum Thing {
         name: String,
         kind: String,
         connected: Vec<bool>,
+        /// For each pin, the port or net it is on.
+        signals: Vec<Option<Id>>,
         /// What a constant holds, written in its body.
         value: Option<String>,
     },
@@ -345,10 +402,16 @@ impl Scene {
                 .pins
                 .iter()
                 .map(|pin| pin.optional || instance.conn.contains_key(&pin.name));
+            let signals = symbol
+                .pins
+                .iter()
+                .map(|pin| instance.conn.get(&pin.name).cloned())
+                .collect();
             things.push(Thing::Instance {
                 id: instance.id.clone(),
                 place: place.clone(),
                 connected: connected.collect(),
+                signals,
                 symbol,
                 name: instance.name.clone(),
                 kind: instance.of.clone(),
@@ -568,6 +631,20 @@ impl Scene {
 
     /// The display list for this view.
     pub fn draw(&self, view: &View) -> Vec<Item> {
+        self.draw_with(view, None)
+    }
+
+    /// The display list, with what the signals carry if that is given:
+    /// one bit wires in the color of their value, and the values of
+    /// ports and of the buses that leave pins written beside them.
+    pub fn draw_with(&self, view: &View, values: Option<&Values>) -> Vec<Item> {
+        let bits_of = |signal: &str| values.and_then(|values| values.bits.get(signal));
+        let level = |bits: &str| match bits {
+            "1" => Style::One,
+            "0" => Style::Zero,
+            "z" => Style::Floating,
+            _ => Style::Unknown,
+        };
         let mut items = Vec::new();
         let visible = view.visible();
 
@@ -616,13 +693,15 @@ impl Scene {
                 Thing::Rat { from, to } => {
                     line(&mut items, float(*from), float(*to), Style::Unrouted)
                 }
-                Thing::Segment { from, to, bus, .. } => {
-                    line(
-                        &mut items,
-                        float(*from),
-                        float(*to),
-                        if *bus { Style::Bus } else { Style::Wire },
-                    );
+                Thing::Segment {
+                    from, to, bus, net, ..
+                } => {
+                    let style = match bits_of(net) {
+                        Some(bits) if bits.len() == 1 => level(bits),
+                        _ if *bus => Style::Bus,
+                        _ => Style::Wire,
+                    };
+                    line(&mut items, float(*from), float(*to), style);
                 }
                 Thing::Instance {
                     place,
@@ -630,6 +709,7 @@ impl Scene {
                     name,
                     kind,
                     connected,
+                    signals,
                     value,
                     ..
                 } => {
@@ -684,10 +764,25 @@ impl Scene {
                     if zoom < SMALLEST_PINS {
                         continue;
                     }
-                    for (pin, connected) in symbol.pins.iter().zip(connected) {
+                    for ((pin, connected), signal) in symbol.pins.iter().zip(connected).zip(signals)
+                    {
                         let (dx, dy) = (f64::from(pin.dx), f64::from(pin.dy));
                         // Which way the body is from the pin.
                         let inward = if pin.dx == 0 { 1.0 } else { -1.0 };
+                        // What a bus carries is written where it leaves
+                        // the pin that drives it, above the wire.
+                        let carried = signal.as_deref().and_then(bits_of);
+                        if let Some(bits) =
+                            carried.filter(|bits| bits.len() > 1 && pin.dir != Dir::In)
+                        {
+                            let align = match place.rot {
+                                0 => Align::Start,
+                                180 => Align::End,
+                                _ => Align::Center,
+                            };
+                            let at = turned(place, dx - inward * 0.2, dy - 0.45);
+                            text(&mut items, at, &written(bits), 0.55, align, Style::Live);
+                        }
                         let style = if *connected {
                             Style::Pin
                         } else {
@@ -711,14 +806,34 @@ impl Scene {
                         text(&mut items, at, &pin.name, 0.45, align, Style::PinName);
                     }
                 }
-                Thing::Port { at, name, dir, .. } => {
+                Thing::Port {
+                    at, name, dir, id, ..
+                } => {
                     let (x, y) = float(*at);
                     let (reach, align) = if *dir == Dir::In {
                         (-PORT, Align::End)
                     } else {
                         (PORT, Align::Start)
                     };
-                    line(&mut items, (x, y), (x + reach, y), Style::Port);
+                    // While simulating, a port's value is above it, and a
+                    // one bit port has the color of its value.
+                    let carried = bits_of(id);
+                    let style = match carried {
+                        Some(bits) if bits.len() == 1 => level(bits),
+                        _ => Style::Port,
+                    };
+                    line(&mut items, (x, y), (x + reach, y), style);
+                    if let Some(bits) = carried {
+                        let at = (x + reach * 0.5, y - 0.55);
+                        text(
+                            &mut items,
+                            at,
+                            &written(bits),
+                            0.55,
+                            Align::Center,
+                            Style::Live,
+                        );
+                    }
                     text(
                         &mut items,
                         (x + reach * 1.25, y),

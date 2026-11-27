@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::draw::{Item, Scene, Style};
+use crate::draw::{Item, Scene, Style, Values};
 use crate::edit::{Command, Document};
 use crate::expr::Expr;
 use crate::geometry::{dangling_ends, disagreements, runs_along, unrouted};
@@ -169,6 +169,11 @@ pub struct Editor {
     seed: u64,
     /// Goes up whenever the module may have changed.
     revision: u64,
+    /// What the signals carry, while the module is being simulated.
+    values: Option<Values>,
+    /// The input port last pressed and let go where it was, while
+    /// simulating, until it is asked for.
+    pressed_input: Option<Id>,
 }
 
 /// The corners of a path from one point to another along the grid: the
@@ -226,6 +231,8 @@ impl Editor {
             message: None,
             seed,
             revision: 0,
+            values: None,
+            pressed_input: None,
         };
         editor.fit();
         editor
@@ -236,6 +243,24 @@ impl Editor {
     /// until then.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Gives the editor what the signals carry, to draw on the wires, or
+    /// with `None` takes that away.
+    pub fn set_values(&mut self, values: Option<Values>) {
+        self.values = values;
+    }
+
+    pub fn values(&self) -> Option<&Values> {
+        self.values.as_ref()
+    }
+
+    /// The input port that was pressed and let go without being
+    /// dragged, while simulating, since this was last asked: a press on
+    /// an input is how it is given another value. The page does that,
+    /// since the simulator is its to talk to.
+    pub fn take_pressed_input(&mut self) -> Option<Id> {
+        self.pressed_input.take()
     }
 
     pub fn parts(&self) -> &Parts {
@@ -1182,7 +1207,22 @@ impl Editor {
                     self.state = State::Idle;
                 }
             }
-            State::Pressed { .. } | State::Idle => {}
+            // A press let go where it was. On an input of a module that
+            // is being simulated, that is a press of the input.
+            State::Pressed { .. } => {
+                let module = self.document.module();
+                let mut selected = self.selection.iter();
+                if let (Some(id), None, true) =
+                    (selected.next(), selected.next(), self.values.is_some())
+                    && module
+                        .ports
+                        .iter()
+                        .any(|port| port.id == *id && port.dir == Dir::In)
+                {
+                    self.pressed_input = Some(id.clone());
+                }
+            }
+            State::Idle => {}
         }
     }
 
@@ -1267,7 +1307,7 @@ impl Editor {
     /// The display list: the module, and over it the selection and
     /// whatever the gesture in hand would make.
     pub fn items(&self) -> Vec<Item> {
-        let mut items = self.scene.draw(&self.view);
+        let mut items = self.scene.draw_with(&self.view, self.values.as_ref());
         let view = &self.view;
         let selected = |id: &str| self.selection.contains(id);
         self.scene

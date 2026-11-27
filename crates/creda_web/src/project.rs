@@ -8,7 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use creda_schem::draw::dump;
+use creda_core::elab::elaborate;
+use creda_schem::draw::{Values, dump};
 use creda_schem::editor::{Button, Editor, Tool};
 use creda_schem::file::{
     FORMAT, ProjectFile, has_comments, read_project, write_module, write_project_file,
@@ -172,6 +173,22 @@ impl Project {
         self.seed
     }
 
+    /// Gives the top module values to draw from JSON: the bits of each
+    /// port and net by its ID.
+    pub fn values_from(&mut self, values: &str) -> Result<(), String> {
+        let bits: std::collections::HashMap<String, String> =
+            serde_json::from_str(values).map_err(|error| error.to_string())?;
+        self.show_values(Some(Values { bits }));
+        Ok(())
+    }
+
+    /// Gives the top module's editor values to draw, or takes them away.
+    pub fn show_values(&mut self, values: Option<Values>) {
+        if let Some(editor) = self.editors.get_mut(&self.top) {
+            editor.set_values(values);
+        }
+    }
+
     pub fn editor(&self) -> &Editor {
         &self.editors[&self.current]
     }
@@ -312,8 +329,22 @@ impl Project {
                 .map(|(name, editor)| (name.clone(), editor.module().clone()))
                 .collect(),
         };
-        if let Err(error) = lower(&project) {
-            list.push((format!("not yet a circuit: {error}"), None));
+        match lower(&project) {
+            Err(error) => list.push((format!("not yet a circuit: {error}"), None)),
+            // A circuit, but with something read that nothing drives:
+            // allowed, and worth saying.
+            Ok(design) => {
+                let undriven = elaborate(&design).map_or(0, |netlist| netlist.undriven_bits);
+                if undriven > 0 {
+                    let bits = if undriven == 1 { "bit is" } else { "bits are" };
+                    list.push((
+                        format!(
+                            "{undriven} {bits} read and driven by nothing; simulated, they are Z"
+                        ),
+                        None,
+                    ));
+                }
+            }
         }
         list.extend(self.notes.iter().map(|note| (note.clone(), None)));
         list
@@ -534,6 +565,53 @@ impl Project {
         Value::from(list).to_string()
     }
 
+    // ---- simulating ----
+
+    /// The name of the top module, the one that is simulated.
+    pub fn top(&self) -> String {
+        self.top.clone()
+    }
+
+    /// Everything about the project that the simulator sees, as text:
+    /// the modules without their drawing, and which is the top. Two
+    /// states of a project with the same text are the same circuit.
+    pub fn circuit(&self) -> String {
+        let mut text = format!(
+            "top {}
+",
+            self.top
+        );
+        for editor in self.editors.values() {
+            let mut module = editor.module().clone();
+            module.geometry = Default::default();
+            module.note.clear();
+            text.push_str(&write_module(&module));
+        }
+        text
+    }
+
+    /// Gives the top module what its ports and nets carry, to draw on
+    /// its wires: JSON, the bits of each by its ID.
+    pub fn set_values(&mut self, values: &str) -> Result<(), JsError> {
+        refused(self.values_from(values))
+    }
+
+    /// Takes the values away: the sheet is drawn as when not simulating.
+    pub fn clear_values(&mut self) {
+        self.show_values(None);
+    }
+
+    /// The name of the input of the top module that was pressed on the
+    /// sheet since this was last asked, if one was.
+    pub fn pressed_input(&mut self) -> Option<String> {
+        let id = self.editors.get_mut(&self.top)?.take_pressed_input()?;
+        let ports = &self.editors[&self.top].module().ports;
+        ports
+            .iter()
+            .find(|port| port.id == id)
+            .map(|port| port.name.clone())
+    }
+
     /// Brings a point of the sheet to the middle of the canvas.
     pub fn look_at(&mut self, x: i32, y: i32) {
         self.editor_mut().show((x, y));
@@ -749,6 +827,83 @@ mod tests {
         assert_eq!(
             palette[0],
             json!({"tool": "port:in", "label": "input", "summary": "a port the module takes a value in by", "group": "ports"})
+        );
+    }
+
+    #[test]
+    fn simulating_goes_through_the_project() {
+        let mut project = sample();
+        // Large enough for the values to be written.
+        project.resize(1280.0, 720.0);
+        project.fit();
+        let circuit = project.circuit();
+        assert!(circuit.starts_with("top counter\nModule(\n  name: \"counter\",\n  params: ["));
+        assert!(!circuit.contains("Wire(") && !circuit.contains("Place("));
+        assert_eq!(project.top(), "counter");
+
+        // A wire removed or a port moved is the same circuit; a
+        // connection removed is another.
+        let zoom = project.zoom();
+        let at = |x: f64, y: f64, project: &Project| {
+            (
+                (x - project.origin_x()) * zoom,
+                (y - project.origin_y()) * zoom,
+            )
+        };
+        let (x, y) = at(10.0, 8.0, &project);
+        project.pointer_down(x, y, 0, false);
+        project.pointer_up(x, y);
+        project.key("Delete", false, false);
+        assert_eq!(json(&project.status())["wires"], 8);
+        assert_eq!(project.circuit(), circuit);
+        assert!(project.set("", "note", "another note"));
+        assert_eq!(project.circuit(), circuit, "a note is not the circuit");
+        assert!(project.set("n_next", "name", "sum"));
+        assert_ne!(
+            project.circuit(),
+            circuit,
+            "a name is: values are found by it"
+        );
+        project.undo();
+        assert_eq!(project.circuit(), circuit);
+
+        // Values go to the top module's sheet, and come off again.
+        let plain = project.display_list();
+        assert!(project.pressed_input().is_none());
+        project
+            .values_from(r#"{"p_en": "1", "p_q": "00001111"}"#)
+            .unwrap();
+        let live = project.display_list();
+        assert!(
+            live.contains("line one ") && live.contains("text live ") && live.contains("\"0f\"")
+        );
+        // A press on `en` while values are shown is a press of the input.
+        let (x, y) = at(1.2, 12.0, &project);
+        project.pointer_down(x, y, 0, false);
+        project.pointer_up(x, y);
+        assert_eq!(project.pressed_input().as_deref(), Some("en"));
+        assert_eq!(project.pressed_input(), None);
+        project.key("Escape", false, false);
+        project.clear_values();
+        assert_eq!(project.display_list(), plain);
+        assert!(project.values_from("not json").is_err());
+
+        // Without its register nothing drives `q`, which the adder and
+        // the output read: said as a problem, not refused.
+        let (x, y) = at(24.0, 9.5, &project);
+        project.pointer_down(x, y, 0, false);
+        project.pointer_up(x, y);
+        project.key("Delete", false, false);
+        let problems = json(&project.problems());
+        let texts: Vec<&str> = problems
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|problem| problem["text"].as_str().unwrap())
+            .collect();
+        assert!(
+            texts.contains(&"8 bits are read and driven by nothing; simulated, they are Z"),
+            "{texts:?}"
         );
     }
 

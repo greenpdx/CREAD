@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import { Project, version } from "../pkg/creda_web.js";
-import { Simulator } from "./sim";
+import { type SimInput, type SimState, Simulator } from "./sim";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
 
 interface Status {
@@ -141,6 +141,10 @@ function paint() {
   const start = performance.now();
   items.value = project.draw(context, window.devicePixelRatio);
   paintTime.value = performance.now() - start;
+  if (asked > 0) {
+    simLag.value = performance.now() - asked;
+    asked = 0;
+  }
   zoom.value = project.zoom();
   origin.value = [project.origin_x(), project.origin_y()];
   const now = JSON.parse(project.status()) as Status;
@@ -154,6 +158,10 @@ function paint() {
     palette.value = JSON.parse(project.palette()) as PaletteEntry[];
     properties.value = JSON.parse(project.properties()) as Properties;
     problems.value = JSON.parse(project.problems()) as Problem[];
+    // The circuit changed under a simulation: it starts again.
+    if (simulating.value && project.circuit() !== simCircuit) {
+      void openSim();
+    }
   }
   drawn.value = true;
 }
@@ -228,6 +236,12 @@ function move(event: PointerEvent) {
 
 function up(event: PointerEvent) {
   project?.pointer_up(event.offsetX, event.offsetY);
+  // A press on an input of what is being simulated changes it.
+  const pressed = project?.pressed_input();
+  const input = sim.value?.inputs.find((each) => each.name === pressed);
+  if (input) {
+    pressInput(input);
+  }
   repaint();
 }
 
@@ -322,35 +336,118 @@ function lookAt(problem: Problem) {
 
 // ---- the simulator ----
 
-// P0 of phase 3: the project as it is now, run in a worker for a
-// thousand cycles of `clk` after a reset, and `q` shown. The controls
-// of P3 and P4 take this button's place.
+// While Simulate is on, the project's top module is run in a worker, and
+// what its ports and nets carry is drawn on the sheet. An input changed
+// is a message to the worker, and its answer is the next frame.
 let simulator: Simulator | null = null;
-const simResult = ref("");
-const simEcho = ref(0);
+const simulating = ref(false);
+const sim = ref<SimState | null>(null);
+// Why the project cannot be simulated as it is, if it cannot.
+const simError = ref("");
+// From an input changed by hand to the frame that showed what came of
+// it, in milliseconds.
+const simLag = ref(0);
+// The circuit the worker has, as the text Rust gives for it, and whether
+// a newer one is on its way.
+let simCircuit = "";
+let opening = false;
+let asked = 0;
 
-async function trial() {
-  if (!project) {
+function show(state: SimState | null) {
+  sim.value = state;
+  if (state) {
+    project?.set_values(JSON.stringify(state.values));
+  } else {
+    project?.clear_values();
+  }
+  repaint();
+}
+
+/// Starts the simulation, or starts it again for the circuit as it now
+/// is, keeping what each input was given.
+async function openSim() {
+  if (!project || opening) {
     return;
   }
-  simulator ??= new Simulator();
-  const paths = project.all_files();
-  const texts = paths.map((path) => project?.file(path) ?? "");
-  simResult.value = "running";
+  opening = true;
   try {
-    const { outcome, ms } = await simulator.trial(paths, texts, "clk", "rst=1 en=0 *2 rst=0 en=1 *1000", "q");
-    const known = /^[01]+$/.test(outcome.value);
-    simResult.value = `q = ${known ? parseInt(outcome.value, 2) : outcome.value} at time ${outcome.time}, ${outcome.cycles} cycles in ${ms.toFixed(1)} ms`;
-    // How long 4 kilobytes take there and back: the middle of 51 trips.
-    const trips: number[] = [];
-    for (let trip = 0; trip < 51; trip += 1) {
-      trips.push(await simulator.echo(4096));
+    simulator ??= new Simulator();
+    const circuit = project.circuit();
+    const paths = project.all_files();
+    const texts = paths.map((path) => project?.file(path) ?? "");
+    const keep = (sim.value?.inputs ?? []).filter((input) => input.text !== null).map((input): [string, string] => [input.name, input.text as string]);
+    simCircuit = circuit;
+    try {
+      show(await simulator.open(paths, texts, false, keep));
+      simError.value = "";
+    } catch (error) {
+      // Not a circuit as it stands. The sheet shows no values, and the
+      // next change to it is tried again.
+      simError.value = error instanceof Error ? error.message : String(error);
+      project.clear_values();
+      repaint();
     }
-    simEcho.value = trips.sort((a, b) => a - b)[25];
-  } catch (error) {
-    simResult.value = "";
-    throw error;
+  } finally {
+    opening = false;
   }
+  // Changed again while that was on its way.
+  if (simulating.value && project && project.circuit() !== simCircuit) {
+    await openSim();
+  }
+}
+
+async function toggleSim() {
+  simulating.value = !simulating.value;
+  if (simulating.value) {
+    sim.value = null;
+    await openSim();
+  } else {
+    simError.value = "";
+    show(null);
+    await simulator?.close();
+  }
+}
+
+async function setInput(name: string, value: string) {
+  if (!simulator || !simulating.value) {
+    return;
+  }
+  asked = performance.now();
+  show(await simulator.set(name, value));
+}
+
+/// Shows a value in a field, unless the field is being typed in: an
+/// answer from the worker must not take away what a hand is writing.
+const vShown = {
+  mounted: (field: HTMLInputElement, binding: { value: string | null }) => {
+    field.value = binding.value ?? "";
+  },
+  updated: (field: HTMLInputElement, binding: { value: string | null }) => {
+    if (document.activeElement !== field) {
+      field.value = binding.value ?? "";
+    }
+  },
+};
+
+/// An input pressed: one bit turns over, more are typed in the panel.
+function pressInput(input: SimInput) {
+  if (input.width === 1) {
+    void attempt(() => setInput(input.name, input.bits === "1" ? "0" : "1"));
+  } else {
+    document.querySelector<HTMLInputElement>(`#sim [data-input="${input.name}"] input`)?.select();
+  }
+}
+
+function typeInput(input: SimInput, event: Event) {
+  const field = event.target as HTMLInputElement;
+  void attempt(async () => {
+    try {
+      await setInput(input.name, field.value);
+    } catch (error) {
+      field.value = input.text ?? "";
+      throw error;
+    }
+  });
 }
 
 // ---- files ----
@@ -364,6 +461,9 @@ function mayDiscard(): boolean {
 function replace(next: Project, kept: Folder | null) {
   project?.free();
   project = next;
+  // A simulation is of the project that was; it starts again on this.
+  sim.value = null;
+  simCircuit = "";
   folder.value = kept;
   seen = "";
   repaint();
@@ -510,6 +610,7 @@ onBeforeUnmount(() => {
     <button id="undo" type="button" title="Undo (Ctrl+Z)" :disabled="!status?.canUndo" @click="act('undo')">Undo</button>
     <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
     <button id="fit" type="button" title="Show everything (F)" @click="act('fit')">Fit</button>
+    <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
   </header>
   <main>
     <aside id="left">
@@ -574,6 +675,22 @@ onBeforeUnmount(() => {
           <input v-else :value="field.value" :placeholder="field.hint" spellcheck="false" @change="setField(field, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
         </label>
       </section>
+      <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag">
+        <h2>Simulation <span v-if="sim" class="count">time {{ sim.time }}</span></h2>
+        <p v-if="simError" id="sim-error">{{ simError }}</p>
+        <p v-else-if="sim && status?.module !== project?.top()" class="note">values are on the top module</p>
+        <template v-if="sim && !simError">
+          <label v-for="input in sim.inputs" :key="input.id" :data-input="input.name">
+            <span>{{ input.name }}</span>
+            <button v-if="input.width === 1" type="button" :class="{ on: input.bits === '1' }" :title="`Turn ${input.name} over`" @click="pressInput(input)">{{ input.bits }}</button>
+            <input v-else v-shown="input.text" :title="`${input.width} bits: a number, 0x hex, 0b binary, or x`" spellcheck="false" @change="typeInput(input, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
+          </label>
+          <label v-for="output in sim.outputs" :key="output.id" :data-output="output.name">
+            <span>{{ output.name }}</span>
+            <output>{{ output.text }}</output>
+          </label>
+        </template>
+      </section>
       <section id="problems">
         <h2>Problems <span class="count">{{ problems.length }}</span></h2>
         <ul>
@@ -595,8 +712,6 @@ onBeforeUnmount(() => {
   <footer>
     <span id="hint" :class="{ refused: status?.message || notice?.bad }">{{ hint }}</span>
     <span class="spacer" />
-    <button id="sim-run" type="button" title="Simulate a thousand clock cycles in a worker: clk as the clock, after two cycles of rst" @click="attempt(trial)">Run 1,000</button>
-    <span id="sim-result" :data-echo="simEcho">{{ simResult }}</span>
     <span id="status">{{ status?.module }} · {{ status?.instances }} instances · {{ status?.wires }} wires · {{ Math.round((zoom / 16) * 100) }}% · {{ items }} items</span>
   </footer>
 </template>
@@ -888,15 +1003,42 @@ footer {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#sim-run {
-  margin-right: 0.5rem;
-  padding: 0 0.5rem;
-  font-size: 0.8rem;
+#sim label {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.25rem;
 }
-#sim-result {
-  margin-right: 1rem;
-  color: #e6edf3;
+#sim label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #8b949e;
+}
+#sim label button {
+  justify-self: start;
+  min-width: 2rem;
   font-variant-numeric: tabular-nums;
+}
+#sim output {
+  color: #f0e68c;
+  font-variant-numeric: tabular-nums;
+}
+#sim .count {
+  color: #e6edf3;
+  text-transform: none;
+  letter-spacing: 0;
+}
+#sim p {
+  margin: 0 0 0.4rem;
+  color: #8b949e;
+}
+#sim #sim-error {
+  color: #f85149;
+  overflow-wrap: anywhere;
+}
+#sim-toggle {
+  margin-left: 0.5rem;
 }
 #hint.refused {
   color: #f85149;

@@ -1,13 +1,42 @@
 // The page's end of the simulator's worker: a request goes out, a
-// promise comes back.
+// promise of the simulation's state comes back.
 
 import type { Answer, Request } from "./sim.worker";
 
 type Body = Request extends infer Each ? (Each extends { id: number } ? Omit<Each, "id"> : never) : never;
 
+export interface SimInput {
+  id: string;
+  name: string;
+  width: number;
+  /// Its bits, the most significant first.
+  bits: string | null;
+  /// Its value as it can be typed back.
+  text: string | null;
+  /// Its period, if it is a clock.
+  clock: number | null;
+}
+
+export interface SimOutput {
+  id: string;
+  name: string;
+  width: number;
+  bits: string;
+  /// As it is written on the sheet: a bit, or hex.
+  text: string;
+}
+
+export interface SimState {
+  time: number;
+  /// The bits of every port and net of the top module, by ID.
+  values: Record<string, string>;
+  inputs: SimInput[];
+  outputs: SimOutput[];
+}
+
 export class Simulator {
   private worker = new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module" });
-  private waiting = new Map<number, { resolve: (answer: Answer) => void; reject: (error: Error) => void }>();
+  private waiting = new Map<number, { resolve: (state: SimState | null) => void; reject: (error: Error) => void }>();
   private next = 1;
 
   constructor() {
@@ -17,7 +46,7 @@ export class Simulator {
       if ("error" in event.data) {
         waiter?.reject(new Error(event.data.error));
       } else {
-        waiter?.resolve(event.data);
+        waiter?.resolve(event.data.state === null ? null : (JSON.parse(event.data.state) as SimState));
       }
     };
     this.worker.onerror = (event) => {
@@ -28,31 +57,28 @@ export class Simulator {
     };
   }
 
-  private ask(body: Body, transfer: Transferable[] = []): Promise<Answer> {
+  private ask(body: Body): Promise<SimState | null> {
     const id = this.next++;
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { resolve, reject });
-      this.worker.postMessage({ id, ...body }, transfer);
+      this.worker.postMessage({ id, ...body });
     });
   }
 
-  /// Sends bytes to the worker and gets them back. Returns how long the
-  /// trip took, in milliseconds.
-  async echo(size: number): Promise<number> {
-    const bytes = new ArrayBuffer(size);
-    const start = performance.now();
-    await this.ask({ kind: "echo", bytes }, [bytes]);
-    return performance.now() - start;
+  /// Starts simulating a project from its files, with these inputs
+  /// given these values from the start.
+  async open(paths: string[], texts: string[], zero: boolean, keep: [string, string][]): Promise<SimState> {
+    const state = await this.ask({ kind: "open", paths, texts, zero, keepNames: keep.map(([name]) => name), keepTexts: keep.map(([, text]) => text) });
+    return state as SimState;
   }
 
-  /// Runs a project's top module: see `trial.rs`. Gives the outcome and
-  /// how long the worker took over it, in milliseconds.
-  async trial(paths: string[], texts: string[], clock: string, script: string, watch: string): Promise<{ outcome: { time: number; cycles: number; value: string }; ms: number }> {
-    const answer = await this.ask({ kind: "trial", paths, texts, clock, script, watch });
-    if (!("result" in answer)) {
-      throw new Error("the worker answered something else");
-    }
-    return { outcome: JSON.parse(answer.result), ms: answer.ms };
+  /// Gives an input a value, from text.
+  async set(input: string, value: string): Promise<SimState> {
+    return (await this.ask({ kind: "set", input, value })) as SimState;
+  }
+
+  async close(): Promise<void> {
+    await this.ask({ kind: "close" });
   }
 
   stop() {

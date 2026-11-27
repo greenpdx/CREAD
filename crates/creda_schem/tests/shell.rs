@@ -2,6 +2,7 @@
 //! palette, the properties of what is selected, the list of problems,
 //! and modules of the project used as parts.
 
+use creda_schem::draw::{Item, Style, Values, written};
 use creda_schem::editor::{Button, Editor, Field, Tool};
 use creda_schem::file::{read_module, write_module};
 use creda_schem::model::{Dir, Module};
@@ -430,4 +431,128 @@ fn a_drawing_that_disagrees_opens_and_can_be_put_right() {
         error.err().unwrap(),
         "the ID `u_inc` is used more than once"
     );
+}
+
+#[test]
+fn values_are_written_as_bits_or_hex() {
+    for (bits, text) in [
+        ("1", "1"),
+        ("x", "x"),
+        ("", ""),
+        ("101", "5"),
+        ("00001111", "0f"),
+        ("0001xxxx", "1x"),
+        ("zzzzzzzz", "zz"),
+        ("000x", "X"),
+        ("10zz1", "1X"),
+        ("1111000010100101", "f0a5"),
+    ] {
+        assert_eq!(written(bits), text, "{bits}");
+    }
+}
+
+#[test]
+fn while_simulating_wires_show_what_they_carry() {
+    let mut editor = counter();
+    let plain = editor.items();
+    let styles = |items: &[Item], wanted: Style| {
+        let lines = items
+            .iter()
+            .filter(|item| matches!(item, Item::Line { style, .. } if *style == wanted));
+        lines.count()
+    };
+    assert_eq!(styles(&plain, Style::One) + styles(&plain, Style::Zero), 0);
+
+    let bits = [
+        ("p_clk", "1"),
+        ("p_en", "0"),
+        ("p_rst", "x"),
+        ("p_wrap", "z"),
+        ("p_q", "00001111"),
+        ("n_next", "0001xxxx"),
+        ("n_one", "00000001"),
+    ];
+    editor.set_values(Some(Values {
+        bits: bits
+            .iter()
+            .map(|(id, bits)| ((*id).to_owned(), (*bits).to_owned()))
+            .collect(),
+    }));
+    let live = editor.items();
+    // Each one bit wire is three segments, or one for `wrap`, and the
+    // line of its port: in the color of its value.
+    assert_eq!(styles(&live, Style::One), 4, "clk");
+    assert_eq!(styles(&live, Style::Zero), 4, "en");
+    // Which is which: the first stretch of `clk` is 1, of `en` 0.
+    for (y, style) in [(10.0, Style::One), (12.0, Style::Zero)] {
+        let stretch = Item::Line {
+            from: (2.0 * 16.0, y * 16.0),
+            to: (if y == 10.0 { 19.0 } else { 20.0 } * 16.0, y * 16.0),
+            style,
+        };
+        assert!(live.contains(&stretch), "{stretch:?}");
+    }
+    assert_eq!(styles(&live, Style::Unknown), 4, "rst");
+    assert_eq!(styles(&live, Style::Floating), 2, "wrap");
+    // Nothing one bit wide is left in the plain color; buses keep theirs.
+    assert_eq!(styles(&live, Style::Wire), 0);
+    assert_eq!(styles(&live, Style::Bus), styles(&plain, Style::Bus));
+    assert_eq!(styles(&live, Style::Port), 1, "only the port of the bus q");
+
+    // Values are written above every port, and where a bus leaves the
+    // pin that drives it: the constant, the adder and the register.
+    let mut written: Vec<&str> = live
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text {
+                text,
+                style: Style::Live,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    written.sort_unstable();
+    assert_eq!(written, ["0", "01", "0f", "0f", "1", "1x", "x", "z"]);
+    // Beside the adder's output, at (16, 7): just right of the pin and
+    // above the wire.
+    assert!(live.contains(&Item::Text {
+        at: (16.2 * 16.0, 6.55 * 16.0),
+        text: "1x".into(),
+        size: 0.55 * 16.0,
+        align: creda_schem::draw::Align::Start,
+        style: Style::Live,
+    }));
+    // Everything else is drawn as it was.
+    assert_eq!(live.len(), plain.len() + 8);
+
+    // Taken away, the sheet is as it was.
+    editor.set_values(None);
+    assert_eq!(editor.items(), plain);
+}
+
+#[test]
+fn a_press_on_an_input_is_reported_while_simulating() {
+    let mut editor = counter();
+    // Not simulating: a press on a port only selects it.
+    click(&mut editor, 1.2, 12.0);
+    assert_eq!(editor.take_pressed_input(), None);
+
+    editor.set_values(Some(Values::default()));
+    click(&mut editor, 1.2, 12.0);
+    assert_eq!(editor.properties().title, "port en");
+    assert_eq!(editor.take_pressed_input().as_deref(), Some("p_en"));
+    assert_eq!(editor.take_pressed_input(), None, "once");
+    // An output is not an input, nor is an instance.
+    click(&mut editor, 40.8, 8.0);
+    assert_eq!(editor.properties().title, "port q");
+    assert_eq!(editor.take_pressed_input(), None);
+    click(&mut editor, 24.0, 9.5);
+    assert_eq!(editor.take_pressed_input(), None);
+    // Dragged, the port moves and is not pressed.
+    editor.pointer_down(1.2 * 16.0, 12.0 * 16.0, Button::Left, false);
+    editor.pointer_move(1.2 * 16.0, 13.0 * 16.0);
+    editor.pointer_move(1.2 * 16.0, 17.0 * 16.0);
+    editor.pointer_up(1.2 * 16.0, 17.0 * 16.0);
+    assert_eq!(editor.take_pressed_input(), None);
 }

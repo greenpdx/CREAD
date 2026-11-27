@@ -1,30 +1,40 @@
 // The simulator, off the main thread. The page sends a request and gets
 // one answer to it; nothing here is ever waited for by a frame.
 //
-// At P0 of phase 3 there are two requests: an echo, to time the trip,
-// and a trial run of a project. The session of P1 takes the run's place.
+// The worker holds one simulation at a time: of the project last opened.
+// Every answer that is not an error carries its state, as JSON: the time
+// and what every port and net of the top module carries.
 
-import init, { trial_run } from "../pkg/creda_web.js";
+import init, { Live } from "../pkg/creda_web.js";
 
-export type Request = { id: number; kind: "echo"; bytes: ArrayBuffer } | { id: number; kind: "trial"; paths: string[]; texts: string[]; clock: string; script: string; watch: string };
+export type Request =
+  | { id: number; kind: "open"; paths: string[]; texts: string[]; zero: boolean; keepNames: string[]; keepTexts: string[] }
+  | { id: number; kind: "set"; input: string; value: string }
+  | { id: number; kind: "close" };
 
-export type Answer = { id: number; bytes: ArrayBuffer } | { id: number; result: string; ms: number } | { id: number; error: string };
+export type Answer = { id: number; state: string | null } | { id: number; error: string };
 
 const ready = init();
+let live: Live | null = null;
 
 self.onmessage = async (event: MessageEvent<Request>) => {
   const request = event.data;
-  const post = (answer: Answer, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(answer, transfer);
+  const post = (answer: Answer) => (self as unknown as Worker).postMessage(answer);
   try {
     await ready;
-    if (request.kind === "echo") {
-      // Handed back, not copied, as history will be.
-      post({ id: request.id, bytes: request.bytes }, [request.bytes]);
+    if (request.kind === "open") {
+      live?.free();
+      live = null;
+      live = new Live(request.paths, request.texts, request.zero, request.keepNames, request.keepTexts);
+    } else if (request.kind === "close") {
+      live?.free();
+      live = null;
+    } else if (!live) {
+      throw new Error("nothing is being simulated");
     } else {
-      const start = performance.now();
-      const result = trial_run(request.paths, request.texts, request.clock, request.script, request.watch);
-      post({ id: request.id, result, ms: performance.now() - start });
+      live.set_input(request.input, request.value);
     }
+    post({ id: request.id, state: live ? live.state() : null });
   } catch (error) {
     post({ id: request.id, error: error instanceof Error ? error.message : String(error) });
   }

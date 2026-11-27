@@ -363,6 +363,60 @@ try {
   await wire([[46, 15], [50, 15]]);
   await keep("mini_alu", [11, 23, 9]);
 
+  // ---- The ALU, live: the fifth row of ChipInventor's table ----
+
+  // Simulation needed the clock running. Here there is no clock at all:
+  // an input is typed, and the result is on the sheet by the next frame.
+  const ONE = [0x56, 0xd3, 0x64];
+  const ZERO = [0x1f, 0x6f, 0x37];
+  const pixel = async (x, y) => {
+    const now = await view();
+    return page.evaluate(
+      ([px, py]) => Array.from(document.querySelector("#schematic").getContext("2d").getImageData(px, py, 1, 1).data.slice(0, 3)),
+      [Math.floor((x - now.x) * now.zoom), Math.floor((y - now.y) * now.zoom)],
+    );
+  };
+  const give = async (name, value) => {
+    const field = page.locator(`#sim [data-input="${name}"] input`);
+    await field.fill(String(value));
+    await field.press("Enter");
+  };
+  // What the panel and the sheet show once the worker has answered for
+  // time `time`: the outputs as written, and the color of the wire to
+  // `zero`.
+  const result = async (time) => {
+    await page.waitForFunction((time) => document.querySelector("#sim")?.dataset.time === String(time), time, { timeout: 5000 }).catch(() => {});
+    await settled();
+    const out = (name) => page.textContent(`#sim [data-output="${name}"] output`);
+    return [await out("y"), await out("zero"), await pixel(48, 15)];
+  };
+  await page.click("#sim-toggle");
+  expect("row 5: nothing given yet, 0 + 0", await result(0), ["00", "1", ONE]);
+  await give("a", 3);
+  await give("b", "0x05");
+  expect("row 5: 3 + 5, with no clock", await result(2), ["08", "0", ZERO]);
+  await shot("row5-live");
+  await give("op", 1);
+  expect("row 5: 3 - 5", await result(3), ["fe", "0", ZERO]);
+  await give("op", 3);
+  expect("row 5: 3 ^ 5", await result(4), ["06", "0", ZERO]);
+  await give("b", 3);
+  expect("row 5: 3 ^ 3 is zero, and the wire says so", await result(5), ["00", "1", ONE]);
+  const lag = Number(await page.getAttribute("#sim", "data-lag"));
+  expect("row 5: on the sheet within 50 ms of the key", lag > 0 && lag < 50, true);
+  // What does not fit is refused in words, and the field put back.
+  await give("a", 256);
+  await page.waitForFunction(() => document.querySelector("#hint").textContent.includes("does not fit"), null, { timeout: 5000 }).catch(() => {});
+  expect("row 5: a value too wide", [await page.textContent("#hint"), await page.inputValue('#sim [data-input="a"] input')], ["`256` does not fit in 8 bits", "3"]);
+  // An unknown input makes an unknown result, drawn as one.
+  await give("a", "x");
+  const unknown = await result(6);
+  expect("row 5: X in, X out", [unknown[0], unknown[1], unknown[2]], ["xx", "x", [0xf8, 0x51, 0x49]]);
+  await page.click("#sim-toggle");
+  await settled();
+  expect("simulating changed nothing in the files", await page.getAttribute("#project-name", "data-dirty"), "false");
+  console.log(`live: an input typed is on the sheet ${lag.toFixed(1)} ms later`);
+
   expect("errors on the page", errors, []);
 } finally {
   await browser.close();

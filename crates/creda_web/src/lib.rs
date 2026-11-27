@@ -5,8 +5,8 @@
 //! `creda` command uses, so both give the same bytes.
 
 pub mod canvas;
+pub mod live;
 pub mod project;
-pub mod trial;
 pub mod zip;
 
 use creda_core::elab::elaborate;
