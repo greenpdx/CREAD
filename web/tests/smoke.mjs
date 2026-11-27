@@ -254,7 +254,7 @@ try {
   await timeIs(0);
   await settled();
   expect("at the start", [await simTime(), await output("q"), await output("wrap")], [0, "xx", "x"]);
-  expect("the inputs, all zero", await texts("#sim [data-input] button"), ["0", "0", "0"]);
+  expect("the inputs, all zero", await texts('#sim [data-input] [data-act="value"]'), ["0", "0", "0"]);
   expect("the wire en carries 0", await pixel(10.5, 12), ZERO);
   expect("the wire wrap is unknown", await pixel(37.5, 16), UNKNOWN);
   expect("a bus keeps its color", await pixel(33.5, 8), BUS);
@@ -267,10 +267,10 @@ try {
   await press(1.2, 12);
   await timeIs(1);
   await settled();
-  expect("en pressed on the sheet", [await simTime(), await texts('#sim [data-input="en"] button')], [1, ["1"]]);
+  expect("en pressed on the sheet", [await simTime(), await texts('#sim [data-input="en"] [data-act="value"]')], [1, ["1"]]);
   expect("the wire en carries 1", await pixel(10.5, 12), ONE);
   // And `rst` from the panel.
-  await page.click('#sim [data-input="rst"] button');
+  await page.click('#sim [data-input="rst"] [data-act="value"]');
   await timeIs(2);
   await settled();
   expect("the wire rst carries 1", await pixel(10.5, 14), ONE);
@@ -298,8 +298,129 @@ try {
   await page.keyboard.press("Control+z");
   await timeIs(0);
   await settled();
-  expect("a circuit again: from time zero, inputs kept", [await simTime(), await texts("#sim [data-input] button"), await texts("#sim-error")], [0, ["0", "1", "1"], []]);
+  expect("a circuit again: from time zero, inputs kept", [await simTime(), await texts('#sim [data-input] [data-act="value"]'), await texts("#sim-error")], [0, ["0", "1", "1"], []]);
   expect("and the values are back", await pixel(10.5, 12), ONE);
+
+  // ---- A clock ----
+
+  const q = () => output("q");
+  const when = async (time) => {
+    await timeIs(time);
+    await settled();
+    return [await simTime(), await q()];
+  };
+  expect("no clock yet, nothing to step", [await page.isDisabled("#sim-edge"), await page.isDisabled("#sim-run"), await texts("#sim-controls .note")], [true, true, ["make an input a clock to step or run"]]);
+  await page.click('#sim [data-input="clk"] [data-act="clock"]');
+  await page.waitForFunction(() => !document.querySelector("#sim-edge").disabled, null, { timeout: 5000 }).catch(() => {});
+  expect("clk is a clock of period 10", [await page.inputValue('#sim [data-input="clk"] [data-act="period"]'), await page.isDisabled("#sim-edge")], ["10", false]);
+  // rst is 1 from before: a cycle clears the register. Then rst is let
+  // go, which with a clock does not move time.
+  await page.click("#sim-cycle");
+  expect("a cycle under reset", await when(10), [10, "00"]);
+  await page.click('#sim [data-input="rst"] [data-act="value"]');
+  await page.waitForFunction(() => document.querySelector('#sim [data-input="rst"] [data-act="value"]').textContent === "0", null, { timeout: 5000 }).catch(() => {});
+  expect("rst let go, time as it was", await simTime(), 10);
+  // An edge up counts and the clock's wire is bright; an edge down does
+  // not count.
+  await page.click("#sim-edge");
+  expect("an edge up", await when(15), [15, "01"]);
+  expect("the clock's wire is high", await pixel(10.5, 10), ONE);
+  await page.click("#sim-edge");
+  expect("an edge down", await when(20), [20, "01"]);
+  expect("the clock's wire is low", await pixel(10.5, 10), ZERO);
+  await page.click("#sim-cycle");
+  expect("a cycle", await when(30), [30, "02"]);
+  await page.fill("#sim-many", "5");
+  await page.click("#sim-n");
+  expect("five cycles", await when(80), [80, "07"]);
+
+  // Run, flat out, and move the sheet about while it runs: a pointer
+  // event before every frame for two seconds. No frame is late, and the
+  // run has gone on meanwhile.
+  await page.click("#sim-run");
+  await page.waitForSelector("#sim-pause", { timeout: 5000 });
+  const frames = await page.evaluate(async () => {
+    const canvas = document.querySelector("#schematic");
+    const box = canvas.getBoundingClientRect();
+    const send = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: box.x + x, clientY: box.y + y, pointerId: 1, button: 1 }));
+    const frame = () => new Promise((done) => requestAnimationFrame(done));
+    const time = () => Number(document.querySelector("#sim").dataset.time);
+    const started = time();
+    send("pointerdown", 560, 326);
+    const intervals = [];
+    let last = await frame();
+    for (let step = 0; step < 120; step += 1) {
+      const angle = (step / 120) * 2 * Math.PI;
+      send("pointermove", 410 + 150 * Math.cos(angle), 326 + 150 * Math.sin(angle));
+      const now = await frame();
+      intervals.push(now - last);
+      last = now;
+    }
+    send("pointerup", 560, 326);
+    return { longest: Math.max(...intervals), cycles: (time() - started) / 10, rate: Number(document.querySelector("#sim").dataset.rate) };
+  });
+  expect("no frame was late while it ran", frames.longest < 25, true);
+  expect("and it ran", frames.cycles > 1000 && frames.rate > 1000, true);
+  console.log(`running: ${Math.round(frames.rate).toLocaleString("en")} cycles a second in the worker; the longest of 120 frames while panning ${frames.longest.toFixed(1)} ms`);
+
+  // Pause: the time is the worker's, it stays, and the count is what
+  // that many cycles make it.
+  await page.click("#sim-pause");
+  await page.waitForSelector("#sim-run", { timeout: 5000 });
+  await settled();
+  const paused = await simTime();
+  await settled();
+  await settled();
+  const count = ((paused - 10) / 10) % 256;
+  expect("paused: the time stays, on a whole cycle, and q is what it should be", [await simTime(), paused % 10, await q()], [paused, 0, count.toString(16).padStart(2, "0")]);
+  await page.click("#fit");
+
+  // An edit to the drawing while it runs: the run goes on.
+  await page.selectOption("#sim-speed", "100");
+  await page.click("#sim-run");
+  await page.waitForSelector("#sim-pause", { timeout: 5000 });
+  await press(10, 8);
+  await page.keyboard.press("Delete");
+  await settled();
+  const earlier = await simTime();
+  await page.waitForFunction((earlier) => Number(document.querySelector("#sim").dataset.time) >= earlier + 100, earlier, { timeout: 5000 }).catch(() => {});
+  expect("a wire gone, still running", [(await status()).wires, await page.getAttribute("#sim", "data-running"), (await simTime()) >= earlier + 100], [8, "true", true]);
+  const slow = Number(await page.getAttribute("#sim", "data-rate"));
+  expect("at about a hundred cycles a second", slow > 50 && slow < 150, true);
+  await page.keyboard.press("Control+z");
+  await settled();
+  expect("the wire back, still running", [(await status()).wires, await page.getAttribute("#sim", "data-running")], [9, "true"]);
+  // An edit to the circuit while it runs: the run ends. Taken back, the
+  // simulation is at time zero, not running, the clock still a clock.
+  await page.click('#palette [data-tool="not"]');
+  await press(30, 22);
+  await page.waitForSelector("#sim-error", { timeout: 5000 }).catch(() => {});
+  expect("the circuit changed: no run", await page.getAttribute("#sim", "data-running"), "false");
+  await page.keyboard.press("Control+z");
+  await timeIs(0);
+  await settled();
+  expect("from zero, not running, the clock and the inputs kept", [await simTime(), await page.getAttribute("#sim", "data-running"), await page.inputValue('#sim [data-input="clk"] [data-act="period"]'), await texts('#sim [data-input] [data-act="value"]')], [0, "false", "10", ["0", "1"]]);
+
+  // Reset, and what registers power up as. As X, with no reset given,
+  // the count is never known; as zero it counts from there.
+  await page.fill("#sim-many", "3");
+  await page.click("#sim-n");
+  expect("three cycles from X", await when(30), [30, "xx"]);
+  await page.selectOption("#sim-powerup", "zero");
+  expect("power up as zero: time zero, the count known", await when(0), [0, "00"]);
+  await page.click("#sim-n");
+  expect("three cycles from zero", await when(30), [30, "03"]);
+  await page.click("#sim-reset");
+  expect("reset", await when(0), [0, "00"]);
+  // A period that cannot be is refused and put back; the clock stopped
+  // is an input at 0 again.
+  await page.fill('#sim [data-input="clk"] [data-act="period"]', "7");
+  await page.press('#sim [data-input="clk"] [data-act="period"]', "Enter");
+  await hintIs("an odd period", "a clock's period is an even number of time units, 2 or more, not 7");
+  expect("the period is as it was", await page.inputValue('#sim [data-input="clk"] [data-act="period"]'), "10");
+  await page.click('#sim [data-input="clk"] [data-act="clock"]');
+  await page.waitForFunction(() => document.querySelector("#sim-edge").disabled, null, { timeout: 5000 }).catch(() => {});
+  expect("no clock again", [await texts('#sim [data-input="clk"] [data-act="value"]'), await page.isDisabled("#sim-run")], [["0"], true]);
 
   // Simulate off: the sheet is as it was.
   await page.click("#sim-toggle");

@@ -245,6 +245,57 @@ An undriven output, seen at P0, is now in the problems list: "8 bits are read an
 - A net that is one bit wide but whose width could not be worked out is drawn as a bus and gets no color.
 - An instance of another module shows nothing inside it. Phase 4.
 
+## Clocks and running at P4
+
+### In the panel
+
+| Control | What it does |
+| --- | --- |
+| `clock`, beside each one bit input | makes it a clock of period 10, low now; pressed again, a plain input at 0. The period is a field beside it, an even number of time units |
+| Edge | to the next edge of any clock |
+| Cycle | one period of the fastest clock |
+| Cycles, with a number | that many |
+| Run, then Pause | until paused, at the speed chosen: 1, 10 or 100 cycles a second, or flat out. The panel shows the cycles a second it is making |
+| Reset | time zero, registers as they power up, every input and clock as it is |
+| Power up X, or 0 | what registers hold before anything is stored. Changing it resets |
+
+With a clock, a change to an input by hand does not move time. Without one, the stepping controls are off and the panel says what to do.
+
+### How a run goes
+
+The worker runs cycles in slices of about 8 ms, finding by timing how many fit, and gives way between slices by a message to itself, so a request is never kept waiting more than a slice. About once a frame it tells the page where it has got to, and the page draws that. Any request ends a run in hand: a pause, a step, an input changed, a reset. A design that stops settling ends it too, with the reason shown.
+
+A run does not go on behind a page that is not looked at: when the page is hidden it is paused. That takes the place of the limit in cycles the plan gave it; the history's cap is what bounds memory.
+
+### Edits while simulating
+
+| Edit | What happens |
+| --- | --- |
+| To the drawing alone: a wire, a place, a note | nothing; a run in hand goes on |
+| To the circuit | the simulation starts again at time zero and is not running. Each input keeps its value and each clock stays a clock of its period, if it is still there |
+| That leaves no circuit | no values, the reason in the panel, tried again at the next edit |
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Stepping the counter, in the browser | a cycle under reset clears it; an edge up counts and the clock's wire is bright, an edge down does not and the wire is dim; a cycle; five cycles: `q` is 00, 01, 01, 02, 07 at times 10, 15, 20, 30, 80 |
+| Running while the sheet is moved | flat out, with a pointer event before each of 120 frames: the longest frame 16.7 ms, none late, and the worker made 505,000 cycles a second meanwhile, history and all |
+| Pause | the time stops on a whole cycle and stays; `q` is what that many cycles make it, after some millions |
+| At a hundred a second | measured between 50 and 150 |
+| An edit of each kind during a run | a wire removed and put back: still running, time going on. An inverter with no input: the run ends. Taken back: time zero, not running, the clock still a clock of 10 and `en` still 1 |
+| Reset and power-up | as X with no reset, three cycles leave `q` unknown; as zero, 03; Reset returns to time zero |
+| What cannot be | a period of 7 is refused in words and the field put back |
+| Natively | the same steps on the session behind the worker, with clocks kept across opening again |
+| Eight deliberate breaks of that | all caught |
+
+### Left for later
+
+- The worker's run loop, its speeds and the pause on hiding are tested only through the browser test; they have no deliberate breaks against them.
+- Whether a browser holds a worker back when its tab is not in front was not tested, as at P0; the run is paused then, so nothing depends on it.
+- Speeds are four fixed choices.
+- There is no key for stepping.
+
 ## Design
 
 ### The session
@@ -339,7 +390,8 @@ Each ends in a check that either passes or does not.
 | P1 | done Nov 27, 2026 |
 | P2 | done Nov 27, 2026 |
 | P3 | done Nov 27, 2026 |
-| P4 to P7 | not started |
+| P4 | done Nov 27, 2026 |
+| P5 to P7 | not started |
 
 **P0. A worker.** The simulator loaded in a Web Worker by the page, a message there and back. The questions under "To confirm" answered and written into this document.
 *Done when* `cargo xtask ci` runs a browser test in which the worker simulates the counter of `tests/projects` for a thousand cycles and the page shows the value of `q` it reports.

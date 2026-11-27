@@ -4,24 +4,109 @@
 // The worker holds one simulation at a time: of the project last opened.
 // Every answer that is not an error carries its state, as JSON: the time
 // and what every port and net of the top module carries.
+//
+// A run goes on between requests, in slices of a few milliseconds, and
+// tells the page where it has got to about once a frame. Any request
+// but a change of speed ends it.
 
 import init, { Live } from "../pkg/creda_web.js";
 
 export type Request =
   | { id: number; kind: "open"; paths: string[]; texts: string[]; zero: boolean; keepNames: string[]; keepTexts: string[] }
   | { id: number; kind: "set"; input: string; value: string }
+  | { id: number; kind: "clock"; input: string; period: number }
+  | { id: number; kind: "edges"; count: number }
+  | { id: number; kind: "cycles"; count: number }
+  | { id: number; kind: "reset"; zero: boolean }
+  /// Runs until paused. `rate` is cycles a second, or 0 for flat out.
+  | { id: number; kind: "run"; rate: number }
+  | { id: number; kind: "pause" }
   | { id: number; kind: "close" };
 
-export type Answer = { id: number; state: string | null } | { id: number; error: string };
+export type Answer =
+  | { id: number; state: string | null }
+  | { id: number; error: string }
+  /// Not an answer to anything: where a run has got to, how fast it is
+  /// going in cycles a second, and whether it has stopped, with why if
+  /// it stopped by itself.
+  | { run: true; state: string; rate: number; stopped: boolean; error?: string };
 
 const ready = init();
+const post = (answer: Answer) => (self as unknown as Worker).postMessage(answer);
 let live: Live | null = null;
+
+/// How long a slice of a run is, and how often the page is told, in
+/// milliseconds.
+const SLICE = 8;
+const TELL = 16;
+
+/// The run in hand: a number that a newer run, or a pause, changes.
+let running = 0;
+
+/// Lets a waiting request in. A message to oneself, not a timer, which a
+/// browser may hold back when the page is not in front.
+const channel = new MessageChannel();
+function giveWay(): Promise<void> {
+  return new Promise((resolve) => {
+    channel.port1.onmessage = () => resolve();
+    channel.port2.postMessage(0);
+  });
+}
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function run(rate: number) {
+  const mine = ++running;
+  // Cycles to a slice when flat out: found by timing them.
+  let chunk = 64;
+  let told = performance.now();
+  let since = told;
+  let done = 0;
+  let owed = 0;
+  let last = told;
+  try {
+    while (running === mine && live) {
+      const start = performance.now();
+      if (rate > 0) {
+        // So many a second: what is owed since the last look.
+        owed += ((start - last) / 1000) * rate;
+        last = start;
+        const now = Math.min(Math.floor(owed), Math.max(1, Math.ceil(rate / 30)));
+        if (now > 0) {
+          live.run_cycles(now);
+          owed -= now;
+          done += now;
+        }
+      } else {
+        live.run_cycles(chunk);
+        done += chunk;
+        const took = performance.now() - start;
+        chunk = Math.max(1, Math.min(1 << 20, Math.round((chunk * SLICE) / Math.max(took, 0.05))));
+      }
+      const now = performance.now();
+      if (now - told >= TELL) {
+        post({ run: true, state: live.state(), rate: (done * 1000) / (now - since), stopped: false });
+        told = now;
+        if (now - since > 1000) {
+          since = now;
+          done = 0;
+        }
+      }
+      await (rate > 0 ? sleep(4) : giveWay());
+    }
+  } catch (error) {
+    if (running === mine) {
+      running += 1;
+      post({ run: true, state: live ? live.state() : "null", rate: 0, stopped: true, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+}
 
 self.onmessage = async (event: MessageEvent<Request>) => {
   const request = event.data;
-  const post = (answer: Answer) => (self as unknown as Worker).postMessage(answer);
   try {
     await ready;
+    // Whatever is asked, a run in hand ends first.
+    running += 1;
     if (request.kind === "open") {
       live?.free();
       live = null;
@@ -31,8 +116,20 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       live = null;
     } else if (!live) {
       throw new Error("nothing is being simulated");
-    } else {
+    } else if (request.kind === "set") {
       live.set_input(request.input, request.value);
+    } else if (request.kind === "clock") {
+      live.set_clock(request.input, request.period);
+    } else if (request.kind === "edges") {
+      live.step_edges(request.count);
+    } else if (request.kind === "cycles") {
+      live.run_cycles(request.count);
+    } else if (request.kind === "reset") {
+      live.reset(request.zero);
+    } else if (request.kind === "run") {
+      // One cycle now, so that what cannot run says so in the answer.
+      live.run_cycles(1);
+      void run(request.rate);
     }
     post({ id: request.id, state: live ? live.state() : null });
   } catch (error) {

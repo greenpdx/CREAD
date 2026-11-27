@@ -15,6 +15,8 @@ use wasm_bindgen::prelude::*;
 
 use crate::project::read_files;
 
+const NO_CLOCK: &str = "no input is a clock; make one a clock to step or run";
+
 #[wasm_bindgen]
 pub struct Live {
     session: Session,
@@ -34,8 +36,12 @@ impl Live {
         let mut session = Session::new(&project, power_up)?;
         for (name, text) in keep {
             // An input that has gone, or changed its width, starts at
-            // zero like any other.
-            let _ = session.set_text(name, text);
+            // zero like any other. A clock is kept as `clock` and its
+            // period.
+            let _ = match text.strip_prefix("clock ").map(str::parse) {
+                Some(Ok(period)) => session.set_clock(name, period),
+                _ => session.set_text(name, text),
+            };
         }
         Ok(Live { session })
     }
@@ -53,6 +59,36 @@ impl Live {
             self.session.wait(1)?;
         }
         Ok(())
+    }
+
+    /// Makes a one bit input a clock of this period, low now.
+    pub fn clock(&mut self, input: &str, period: u64) -> Result<(), String> {
+        self.session.set_clock(input, period)
+    }
+
+    /// Moves to the next edge of any clock, `edges` times.
+    pub fn edges(&mut self, edges: u32) -> Result<(), String> {
+        for _ in 0..edges {
+            if !self.session.step_edge()? {
+                return Err(NO_CLOCK.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `cycles` periods of the fastest clock.
+    pub fn cycles(&mut self, cycles: u32) -> Result<(), String> {
+        match self.session.run(u64::from(cycles))? {
+            true => Ok(()),
+            false => Err(NO_CLOCK.into()),
+        }
+    }
+
+    /// Back to time zero, registers powered up as zero or as X, inputs
+    /// and clocks as they are.
+    pub fn restart(&mut self, zero: bool) -> Result<(), String> {
+        let power_up = if zero { PowerUp::Zero } else { PowerUp::X };
+        self.session.reset(power_up)
     }
 
     /// The state for the page: the time, what every port and net of the
@@ -83,6 +119,11 @@ impl Live {
                     "bits": value.map(ToString::to_string),
                     // As it can be typed back.
                     "text": value.map(write_value),
+                    // What opening again with this input kept takes.
+                    "keep": match input.drive {
+                        Drive::Clock { period, .. } => Some(format!("clock {period}")),
+                        Drive::Value(_) => value.map(write_value),
+                    },
                     "clock": match input.drive {
                         Drive::Clock { period, .. } => Some(period),
                         Drive::Value(_) => None,
@@ -112,6 +153,9 @@ impl Live {
             .collect();
         json!({
             "time": session.time(),
+            // The period of the fastest clock, if any input is one.
+            "cycle": session.cycle(),
+            "zero": session.power_up() == PowerUp::Zero,
             "values": bits,
             "inputs": inputs,
             "outputs": outputs,
@@ -142,6 +186,33 @@ impl Live {
     /// or `x`.
     pub fn set_input(&mut self, input: &str, text: &str) -> Result<(), JsError> {
         self.set(input, text).map_err(|error| JsError::new(&error))
+    }
+
+    /// Makes a one bit input a clock of this period.
+    pub fn set_clock(&mut self, input: &str, period: u32) -> Result<(), JsError> {
+        self.clock(input, u64::from(period))
+            .map_err(|error| JsError::new(&error))
+    }
+
+    /// Moves to the next edge of any clock, `edges` times.
+    pub fn step_edges(&mut self, edges: u32) -> Result<(), JsError> {
+        self.edges(edges).map_err(|error| JsError::new(&error))
+    }
+
+    /// Runs `cycles` periods of the fastest clock.
+    pub fn run_cycles(&mut self, cycles: u32) -> Result<(), JsError> {
+        self.cycles(cycles).map_err(|error| JsError::new(&error))
+    }
+
+    /// Back to time zero, registers powered up as zero or as X.
+    pub fn reset(&mut self, zero: bool) -> Result<(), JsError> {
+        self.restart(zero).map_err(|error| JsError::new(&error))
+    }
+
+    /// The time the run has reached. A whole number as far as
+    /// JavaScript counts them.
+    pub fn time(&self) -> f64 {
+        self.session.time() as f64
     }
 
     /// The state for the page, as JSON.
@@ -206,7 +277,7 @@ mod tests {
         // What an input is, as bits and as it can be typed back.
         assert_eq!(
             state["inputs"][0],
-            json!({"id": state["inputs"][0]["id"], "name": "a", "width": 8, "bits": "00000011", "text": "3", "clock": null})
+            json!({"id": state["inputs"][0]["id"], "name": "a", "width": 8, "bits": "00000011", "text": "3", "keep": "3", "clock": null})
         );
         // Every port and net is in the values, by ID.
         let values = state["values"].as_object().unwrap();
@@ -235,6 +306,92 @@ mod tests {
             "the top module has no input `y`"
         );
         assert_eq!(live.state_json(), before);
+    }
+
+    #[test]
+    fn the_counter_is_clocked_stepped_and_reset() {
+        let mut live = Live::open(&files("counter"), false, &[]).unwrap();
+        let q = |live: &Live| {
+            live.state_json()["outputs"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let time = |live: &Live| live.state_json()["time"].as_u64().unwrap();
+        // With no clock there is nothing to step.
+        let no_clock = "no input is a clock; make one a clock to step or run";
+        assert_eq!(live.edges(1).unwrap_err(), no_clock);
+        assert_eq!(live.cycles(1).unwrap_err(), no_clock);
+        assert_eq!(live.state_json()["cycle"], Json::Null);
+
+        live.clock("clk", 10).unwrap();
+        assert_eq!(live.state_json()["cycle"], 10);
+        assert_eq!(live.state_json()["inputs"][0]["clock"], 10);
+        assert_eq!(live.state_json()["inputs"][0]["keep"], "clock 10");
+        // With a clock, a change by hand does not move time.
+        live.set("rst", "1").unwrap();
+        assert_eq!(time(&live), 0);
+        live.cycles(1).unwrap();
+        assert_eq!((time(&live), q(&live).as_str()), (10, "00"));
+        live.set("rst", "0").unwrap();
+        live.set("en", "1").unwrap();
+        // An edge up counts; an edge down does not.
+        live.edges(1).unwrap();
+        assert_eq!((time(&live), q(&live).as_str()), (15, "01"));
+        live.edges(1).unwrap();
+        assert_eq!((time(&live), q(&live).as_str()), (20, "01"));
+        live.cycles(1).unwrap();
+        assert_eq!((time(&live), q(&live).as_str()), (30, "02"));
+        live.cycles(5).unwrap();
+        assert_eq!((time(&live), q(&live).as_str()), (80, "07"));
+        live.edges(3).unwrap();
+        assert_eq!((time(&live), q(&live).as_str()), (95, "09"));
+
+        // Reset: time zero, the inputs and the clock as they were, the
+        // register as it powers up.
+        live.restart(false).unwrap();
+        let state = live.state_json();
+        assert_eq!((time(&live), q(&live).as_str()), (0, "xx"));
+        assert_eq!(
+            (
+                &state["zero"],
+                &state["inputs"][2]["bits"],
+                &state["inputs"][0]["clock"]
+            ),
+            (&json!(false), &json!("1"), &json!(10))
+        );
+        live.cycles(3).unwrap();
+        assert_eq!(q(&live), "xx", "never reset, never known");
+        live.restart(true).unwrap();
+        assert_eq!(live.state_json()["zero"], true);
+        live.cycles(3).unwrap();
+        assert_eq!(q(&live), "03", "powered up as zero, it counts from there");
+
+        // What is kept across opening again: values, and clocks as such.
+        let keep: Vec<(String, String)> = live.state_json()["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|input| {
+                (
+                    input["name"].as_str().unwrap().to_owned(),
+                    input["keep"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(keep[0], ("clk".to_owned(), "clock 10".to_owned()));
+        let mut again = Live::open(&files("counter"), true, &keep).unwrap();
+        assert_eq!(again.state_json()["inputs"][0]["clock"], 10);
+        again.cycles(2).unwrap();
+        assert_eq!(q(&again), "02", "the clock runs and en is still 1");
+
+        // A clock given a value stops.
+        again.set("clk", "0").unwrap();
+        assert_eq!(again.state_json()["cycle"], Json::Null);
+        assert_eq!(
+            again.clock("en", 7).unwrap_err(),
+            "a clock's period is an even number of time units, 2 or more, not 7"
+        );
     }
 
     #[test]

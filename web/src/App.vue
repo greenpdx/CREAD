@@ -371,14 +371,28 @@ async function openSim() {
   }
   opening = true;
   try {
-    simulator ??= new Simulator();
+    if (!simulator) {
+      simulator = new Simulator();
+      simulator.onRun = (state, rate, stopped, error) => {
+        if (!simulating.value) {
+          return;
+        }
+        simRate.value = rate;
+        if (stopped) {
+          running.value = false;
+          say(error ?? "the run stopped", true);
+        }
+        show(state);
+      };
+    }
+    running.value = false;
     const circuit = project.circuit();
     const paths = project.all_files();
     const texts = paths.map((path) => project?.file(path) ?? "");
-    const keep = (sim.value?.inputs ?? []).filter((input) => input.text !== null).map((input): [string, string] => [input.name, input.text as string]);
+    const keep = (sim.value?.inputs ?? []).filter((input) => input.keep !== null).map((input): [string, string] => [input.name, input.keep as string]);
     simCircuit = circuit;
     try {
-      show(await simulator.open(paths, texts, false, keep));
+      show(await simulator.open(paths, texts, sim.value?.zero ?? false, keep));
       simError.value = "";
     } catch (error) {
       // Not a circuit as it stands. The sheet shows no values, and the
@@ -403,8 +417,57 @@ async function toggleSim() {
     await openSim();
   } else {
     simError.value = "";
+    running.value = false;
     show(null);
     await simulator?.close();
+  }
+}
+
+// Whether a run is going, how fast in cycles a second, and what the
+// controls are set to.
+const running = ref(false);
+const simRate = ref(0);
+const runSpeed = ref(0);
+const manyCycles = ref(10);
+
+/// Asks the worker for something that ends a run in hand, and shows
+/// what came of it.
+async function control(body: Parameters<Simulator["ask_for"]>[0]) {
+  if (!simulator || !simulating.value) {
+    return;
+  }
+  const starting = body.kind === "run";
+  try {
+    const state = await simulator.ask_for(body);
+    running.value = starting;
+    show(state);
+  } catch (error) {
+    running.value = false;
+    throw error;
+  }
+}
+
+/// Makes an input a clock, or a clock a plain input at 0 again.
+function toggleClock(input: SimInput) {
+  void attempt(() => (input.clock === null ? control({ kind: "clock", input: input.name, period: 10 }) : setInput(input.name, "0")));
+}
+
+function setPeriod(input: SimInput, event: Event) {
+  const field = event.target as HTMLInputElement;
+  void attempt(async () => {
+    try {
+      await control({ kind: "clock", input: input.name, period: Number(field.value) });
+    } catch (error) {
+      field.value = String(input.clock ?? "");
+      throw error;
+    }
+  });
+}
+
+/// A run does not go on behind a page that is not looked at.
+function hidden() {
+  if (document.hidden && running.value) {
+    void attempt(() => control({ kind: "pause" }));
   }
 }
 
@@ -413,6 +476,8 @@ async function setInput(name: string, value: string) {
     return;
   }
   asked = performance.now();
+  // A change by hand ends a run in hand, as any request does.
+  running.value = false;
   show(await simulator.set(name, value));
 }
 
@@ -570,6 +635,7 @@ onMounted(async () => {
   }
   window.addEventListener("keydown", key);
   window.addEventListener("beforeunload", leaving);
+  document.addEventListener("visibilitychange", hidden);
   resize();
   if (folders) {
     lastFolder.value = await recall();
@@ -580,6 +646,7 @@ onBeforeUnmount(() => {
   observer?.disconnect();
   window.removeEventListener("keydown", key);
   window.removeEventListener("beforeunload", leaving);
+  document.removeEventListener("visibilitychange", hidden);
   cancelAnimationFrame(frame);
   project?.free();
   project = null;
@@ -675,14 +742,41 @@ onBeforeUnmount(() => {
           <input v-else :value="field.value" :placeholder="field.hint" spellcheck="false" @change="setField(field, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
         </label>
       </section>
-      <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag">
-        <h2>Simulation <span v-if="sim" class="count">time {{ sim.time }}</span></h2>
+      <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate">
+        <h2>
+          Simulation <span v-if="sim" class="count">time {{ sim.time }}</span>
+          <span v-if="running" id="sim-rate" class="count"> · {{ Math.round(simRate).toLocaleString("en") }} cycles/s</span>
+        </h2>
+        <div v-if="sim && !simError" id="sim-controls">
+          <button id="sim-edge" type="button" title="To the next edge of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'edges', count: 1 }))">Edge</button>
+          <button id="sim-cycle" type="button" title="One cycle of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: 1 }))">Cycle</button>
+          <input id="sim-many" v-model.number="manyCycles" type="number" min="1" title="How many cycles the next button runs" />
+          <button id="sim-n" type="button" title="That many cycles" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: Math.max(1, Math.floor(manyCycles) || 1) }))">Cycles</button>
+          <button v-if="!running" id="sim-run" type="button" title="Run until paused" :disabled="sim.cycle === null" @click="attempt(() => control({ kind: 'run', rate: runSpeed }))">Run</button>
+          <button v-else id="sim-pause" type="button" class="on" title="Stop where it is" @click="attempt(() => control({ kind: 'pause' }))">Pause</button>
+          <select id="sim-speed" v-model.number="runSpeed" title="How fast Run goes, in cycles a second" :disabled="running">
+            <option :value="1">1/s</option>
+            <option :value="10">10/s</option>
+            <option :value="100">100/s</option>
+            <option :value="0">flat out</option>
+          </select>
+          <button id="sim-reset" type="button" title="Back to time zero, the inputs as they are" @click="attempt(() => control({ kind: 'reset', zero: sim?.zero ?? false }))">Reset</button>
+          <select id="sim-powerup" :value="sim.zero ? 'zero' : 'x'" title="What registers hold before anything is stored; changing it resets" @change="attempt(() => control({ kind: 'reset', zero: ($event.target as HTMLSelectElement).value === 'zero' }))">
+            <option value="x">power up X</option>
+            <option value="zero">power up 0</option>
+          </select>
+          <p v-if="sim.cycle === null" class="note">make an input a clock to step or run</p>
+        </div>
         <p v-if="simError" id="sim-error">{{ simError }}</p>
         <p v-else-if="sim && status?.module !== project?.top()" class="note">values are on the top module</p>
         <template v-if="sim && !simError">
           <label v-for="input in sim.inputs" :key="input.id" :data-input="input.name">
             <span>{{ input.name }}</span>
-            <button v-if="input.width === 1" type="button" :class="{ on: input.bits === '1' }" :title="`Turn ${input.name} over`" @click="pressInput(input)">{{ input.bits }}</button>
+            <span v-if="input.width === 1" class="bit">
+              <button v-if="input.clock === null" type="button" data-act="value" :class="{ on: input.bits === '1' }" :title="`Turn ${input.name} over`" @click="pressInput(input)">{{ input.bits }}</button>
+              <input v-else v-shown="String(input.clock)" data-act="period" type="number" min="2" step="2" :title="`The period of ${input.name}, in time units`" @change="setPeriod(input, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
+              <button type="button" data-act="clock" :class="{ on: input.clock !== null }" :title="input.clock === null ? `Make ${input.name} a clock` : `Stop ${input.name} being a clock`" @click="toggleClock(input)">clock</button>
+            </span>
             <input v-else v-shown="input.text" :title="`${input.width} bits: a number, 0x hex, 0b binary, or x`" spellcheck="false" @change="typeInput(input, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
           </label>
           <label v-for="output in sim.outputs" :key="output.id" :data-output="output.name">
@@ -1010,15 +1104,42 @@ footer {
   gap: 0.4rem;
   margin-bottom: 0.25rem;
 }
-#sim label span {
+#sim label > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
   color: #8b949e;
 }
-#sim label button {
-  justify-self: start;
+#sim .bit {
+  display: flex;
+  gap: 0.25rem;
+}
+#sim .bit [data-act="value"] {
   min-width: 2rem;
   font-variant-numeric: tabular-nums;
+}
+#sim .bit [data-act="period"] {
+  width: 3.5rem;
+}
+#sim .bit [data-act="clock"] {
+  font-size: 0.75rem;
+}
+#sim-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-bottom: 0.5rem;
+}
+#sim-controls button,
+#sim-controls select {
+  padding: 0.1rem 0.4rem;
+  font-size: 0.8rem;
+}
+#sim-many {
+  width: 3.5rem;
+}
+#sim-controls .note {
+  flex-basis: 100%;
+  margin: 0.2rem 0 0;
 }
 #sim output {
   color: #f0e68c;

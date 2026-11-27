@@ -15,6 +15,8 @@ export interface SimInput {
   text: string | null;
   /// Its period, if it is a clock.
   clock: number | null;
+  /// What opening the simulation again takes to keep it as it is.
+  keep: string | null;
 }
 
 export interface SimOutput {
@@ -28,6 +30,10 @@ export interface SimOutput {
 
 export interface SimState {
   time: number;
+  /// The period of the fastest clock, if any input is one.
+  cycle: number | null;
+  /// Whether registers powered up as zero, and not as X.
+  zero: boolean;
   /// The bits of every port and net of the top module, by ID.
   values: Record<string, string>;
   inputs: SimInput[];
@@ -38,9 +44,16 @@ export class Simulator {
   private worker = new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module" });
   private waiting = new Map<number, { resolve: (state: SimState | null) => void; reject: (error: Error) => void }>();
   private next = 1;
+  /// Told where a run has got to, about once a frame: the state, cycles
+  /// a second, whether it has stopped, and why if it stopped by itself.
+  onRun: (state: SimState, rate: number, stopped: boolean, error?: string) => void = () => {};
 
   constructor() {
     this.worker.onmessage = (event: MessageEvent<Answer>) => {
+      if ("run" in event.data) {
+        this.onRun(JSON.parse(event.data.state) as SimState, event.data.rate, event.data.stopped, event.data.error);
+        return;
+      }
       const waiter = this.waiting.get(event.data.id);
       this.waiting.delete(event.data.id);
       if ("error" in event.data) {
@@ -75,6 +88,11 @@ export class Simulator {
   /// Gives an input a value, from text.
   async set(input: string, value: string): Promise<SimState> {
     return (await this.ask({ kind: "set", input, value })) as SimState;
+  }
+
+  /// Any other request: each answers with the state after it.
+  async ask_for(body: { kind: "clock"; input: string; period: number } | { kind: "edges" | "cycles"; count: number } | { kind: "reset"; zero: boolean } | { kind: "run"; rate: number } | { kind: "pause" }): Promise<SimState> {
+    return (await this.ask(body)) as SimState;
   }
 
   async close(): Promise<void> {
