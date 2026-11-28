@@ -368,3 +368,69 @@ fn states_move_and_go_with_what_goes_from_them() {
     assert_eq!(editor.module().fsm, None);
     assert_eq!(editor.module().ports.len(), 2);
 }
+
+#[test]
+fn simulated_the_state_it_is_in_is_lit_and_what_a_run_missed_dashed() {
+    use creda_schem::draw::Values;
+    let module = read_module(include_str!("fsm_detector.ron")).unwrap();
+    let mut editor = Editor::new(module, 1280.0, 720.0, 1).unwrap();
+    editor.fit();
+    let circles = |editor: &Editor, wanted: Style| {
+        editor
+            .items()
+            .iter()
+            .filter(|item| matches!(item, Item::Circle { style, .. } if *style == wanted))
+            .count()
+    };
+    let lines = |editor: &Editor, wanted: Style| {
+        editor
+            .items()
+            .iter()
+            .filter(|item| matches!(item, Item::Line { style, .. } if *style == wanted))
+            .count()
+    };
+    assert_eq!(circles(&editor, Style::State), 4);
+    // In one_zero, code 2; the run has been in none and one, by t_a.
+    editor.set_values(Some(Values {
+        bits: [(creda_schem::fsm::STATE.to_owned(), "10".to_owned())].into(),
+        visited: Some((
+            ["s_none", "s_one", "s_onezero"].map(String::from).into(),
+            ["t_a", "t_b"].map(String::from).into(),
+        )),
+    }));
+    assert_eq!(circles(&editor, Style::Current), 1);
+    assert_eq!(circles(&editor, Style::Unvisited), 1, "one_zero_one");
+    assert_eq!(circles(&editor, Style::State), 2);
+    // Four transitions not taken: each a curve of 16 lines and an arrow
+    // of 2.
+    assert_eq!(lines(&editor, Style::Unvisited), 4 * 18);
+    // A state's name in the waveform is for the state of a machine only.
+    editor.key("Escape", false, false);
+    let probe = editor
+        .properties()
+        .fields
+        .into_iter()
+        .find(|field| field.key == "fsm:probe")
+        .unwrap();
+    assert_eq!(probe.choices, ["none", "state", "binary", "hex", "decimal"]);
+    let module = editor.module().clone();
+    let port = module.ports.iter().find(|port| port.name == "din").unwrap();
+    editor.select(&port.id);
+    let choices = editor
+        .properties()
+        .fields
+        .into_iter()
+        .find(|field| field.key == "probe")
+        .unwrap()
+        .choices;
+    assert!(!choices.contains(&"state".to_owned()), "{choices:?}");
+    // The machine's state probed from its fields, by name.
+    editor.key("Escape", false, false);
+    assert!(editor.set("", "fsm:probe", "state"));
+    let probes = &editor.module().probes;
+    assert_eq!(
+        (probes[0].of.as_str(), probes[0].radix),
+        (creda_schem::fsm::STATE, creda_schem::model::Radix::State)
+    );
+    assert_eq!(creda_schem::file::format_of([editor.module()]), 6);
+}

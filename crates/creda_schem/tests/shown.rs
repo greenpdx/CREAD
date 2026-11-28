@@ -180,7 +180,10 @@ fn drawn(editor: &mut Editor, values: &[(&str, &str)]) -> Vec<Style> {
         .iter()
         .map(|(id, bits)| ((*id).to_owned(), (*bits).to_owned()))
         .collect();
-    editor.set_values(Some(Values { bits }));
+    editor.set_values(Some(Values {
+        bits,
+        ..Values::default()
+    }));
     let items = editor.items();
     let styles = items.iter().filter_map(|item| match item {
         Item::Marker { style, .. }
@@ -242,6 +245,7 @@ fn a_lamp_is_lit_by_a_one_and_a_switch_shows_where_it_is() {
     editor.set("p_count", "show", "digit");
     editor.set_values(Some(Values {
         bits: [("p_count".to_owned(), "00101010".to_owned())].into(),
+        ..Values::default()
     }));
     // In the digit's own box: the text at its middle. The wire beside
     // it shows the value too.
@@ -276,6 +280,7 @@ fn a_button_is_held_and_a_switch_pressed() {
     editor.set_tool(Tool::Select);
     editor.set_values(Some(Values {
         bits: [("p_a".to_owned(), "0".to_owned())].into(),
+        ..Values::default()
     }));
     let view = editor.view();
     // On the middle of the port's line, which goes left of its place.

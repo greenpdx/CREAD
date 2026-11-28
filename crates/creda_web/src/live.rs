@@ -35,6 +35,11 @@ pub struct Live {
     /// The level whose values the page is given: the IDs of the
     /// instances from the top down to it. The top, to begin with.
     look: Vec<String>,
+    /// The project, for the state machine at the level looked at.
+    project: creda_schem::Project,
+    /// What a run of that machine has been through, kept from one look
+    /// at the history to the next.
+    cover: std::cell::RefCell<Option<creda_live::cover::Cover>>,
 }
 
 impl Live {
@@ -60,13 +65,44 @@ impl Live {
         }
         Ok(Live {
             session,
-            top: project.top,
+            top: project.top.clone(),
             look: Vec::new(),
+            project,
+            cover: std::cell::RefCell::new(None),
         })
     }
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// The module at the level looked at, if the path leads to one.
+    fn looked_at(&self) -> Option<&creda_schem::model::Module> {
+        let mut module = self.project.modules.get(&self.project.top)?;
+        for step in &self.look {
+            let instance = module.instances.iter().find(|each| each.id == *step)?;
+            module = self.project.modules.get(&instance.of)?;
+        }
+        Some(module)
+    }
+
+    /// The states and transitions the run has been through, of the state
+    /// machine at the level looked at: brought up to date from where it
+    /// was last. `null` if that is not a machine.
+    fn visited(&self) -> Json {
+        let Some(module) = self.looked_at().filter(|module| module.fsm.is_some()) else {
+            return Json::Null;
+        };
+        let mut kept = self.cover.borrow_mut();
+        if kept
+            .as_ref()
+            .is_none_or(|cover| cover.path() != self.look.as_slice())
+        {
+            *kept = Some(creda_live::cover::Cover::new(self.look.clone()));
+        }
+        let cover = kept.as_mut().expect("made above");
+        cover.update(&self.session, module);
+        json!({"states": cover.states, "transitions": cover.transitions})
     }
 
     /// Gives an input a value, from text. Where no input is a clock,
@@ -232,6 +268,9 @@ impl Live {
             // The memory the worker has taken in all, in bytes.
             "memory": memory(),
             "values": bits,
+            // Of the state machine at that level: what the run has been
+            // through.
+            "visited": self.visited(),
             // Which level those are of: its path, as it was asked for.
             "look": self.look.join("/"),
             "inputs": inputs,

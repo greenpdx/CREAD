@@ -481,6 +481,7 @@ fn while_simulating_wires_show_what_they_carry() {
             .iter()
             .map(|(id, bits)| ((*id).to_owned(), (*bits).to_owned()))
             .collect(),
+        ..Values::default()
     }));
     let live = editor.items();
     // Each one bit wire is three segments, or one for `wrap`, and the

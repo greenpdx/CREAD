@@ -538,6 +538,10 @@ fn web() -> Result<()> {
         .arg(&drawn)
         .current_dir(&app))?;
     project_in(&drawn.join("detector"), "detector")?;
+    println!("web: a state machine simulated inside a schematic, in a browser");
+    run(Command::new("node")
+        .arg("tests/fsm_sim.mjs")
+        .current_dir(&app))?;
     // A hierarchy drawn two ways: from the bottom up, and flat and then
     // made into blocks. Each must behave as the Verilog of `levels`
     // does; and the first, whose names are the Verilog's at every

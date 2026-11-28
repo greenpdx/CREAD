@@ -44,6 +44,9 @@ export interface SimState {
   /// ID, and which level that is: its path, the IDs of the instances
   /// from the top joined by `/`, empty for the top.
   values: Record<string, string>;
+  /// Of the state machine at the level looked at: what the run has been
+  /// through, by ID; null if it is not a machine.
+  visited: { states: string[]; transitions: string[] } | null;
   look: string;
   inputs: SimInput[];
   outputs: SimOutput[];

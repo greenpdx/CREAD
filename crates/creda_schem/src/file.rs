@@ -44,7 +44,11 @@ pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
         let inside = module.probes.iter().any(|probe| !probe.is_own());
         let shown = module.ports.iter().any(|port| port.show != Show::Plain)
             || module.probes.iter().any(|probe| probe.radix == Radix::Op);
-        if module.fsm.is_some() {
+        let named = module
+            .probes
+            .iter()
+            .any(|probe| probe.radix == Radix::State);
+        if module.fsm.is_some() || named {
             6
         } else if shown {
             4
@@ -355,6 +359,7 @@ pub fn write_module(module: &Module) -> String {
                 Radix::Dec => "Dec",
                 Radix::Signed => "Signed",
                 Radix::Op => "Op",
+                Radix::State => "State",
             };
             // The way to it, where it is inside an instance.
             let via = match probe.via.is_empty() {

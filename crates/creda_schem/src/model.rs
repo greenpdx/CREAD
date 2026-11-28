@@ -193,6 +193,9 @@ pub enum Radix {
     /// The name of the operation an `alu` does for the code: `ADD`, `SUB`.
     /// A probe of this is in format 4.
     Op,
+    /// The name of the state of a state machine. A probe of this is in
+    /// format 6.
+    State,
 }
 
 /// A signal chosen to be shown in the waveform. The module's probes are
@@ -303,11 +306,27 @@ impl Project {
             name.push('.');
             module = self.modules.get(&instance.of)?;
         }
+        if of == crate::fsm::STATE && module.fsm.is_some() {
+            name.push_str(crate::fsm::state_name(module));
+            return Some(name);
+        }
         let port = module.ports.iter().find(|port| port.id == of);
         let net = module.nets.iter().find(|net| net.id == of);
         let own = port.map(|port| &port.name).or(net.map(|net| &net.name))?;
         name.push_str(own);
         Some(name)
+    }
+
+    /// The states of the machine at the end of a path of instances from
+    /// the top, each with its code and name; `None` if that is not a
+    /// state machine.
+    pub fn state_names(&self, via: &[Id]) -> Option<Vec<(u64, String)>> {
+        let mut module = self.modules.get(&self.top)?;
+        for step in via {
+            let instance = module.instances.iter().find(|each| each.id == *step)?;
+            module = self.modules.get(&instance.of)?;
+        }
+        module.fsm.as_ref().map(crate::fsm::state_names)
     }
 }
 
@@ -373,7 +392,12 @@ impl Module {
     }
 
     /// The width expression of the port or net with this ID.
-    pub fn signal_width(&self, id: &str) -> Option<&Expr> {
+    pub fn signal_width(&self, id: &str) -> Option<Expr> {
+        // The state of a machine, as wide as its code.
+        if id == crate::fsm::STATE {
+            let fsm = self.fsm.as_ref()?;
+            return Some(Expr::Int(u64::from(crate::lower_fsm::codes(fsm).0)));
+        }
         let port = self
             .ports
             .iter()
@@ -385,6 +409,7 @@ impl Module {
                 .find(|net| net.id == id)
                 .map(|net| &net.width)
         })
+        .cloned()
     }
 
     /// What is wrong with the module by itself, as sentences: malformed

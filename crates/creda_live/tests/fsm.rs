@@ -597,3 +597,69 @@ fn what_trying_a_machine_finds_is_so_when_it_runs() {
         "state machines: {checked} run with and without the {taken_away} transitions and states found never taken or reached, and {merged} states merged: the same"
     );
 }
+
+/// What a run has been through: the states the machine was in and the
+/// transitions it took, worked out from the history, a little at a time
+/// or all at once, the same either way.
+#[test]
+fn a_run_covers_the_states_and_transitions_it_goes_through() {
+    use creda_live::cover::Cover;
+    let module = detector();
+    let mut session = Session::new(&project(module.clone()), PowerUp::X).unwrap();
+    // The state is a signal, and is in the waveform by name.
+    assert_eq!(session.value_of("state").unwrap().to_string(), "xx");
+    let mut cover = Cover::new(Vec::new());
+    let clock = |session: &mut Session| {
+        session.wait(1).unwrap();
+        session.set_text("clk", "1").unwrap();
+        session.wait(1).unwrap();
+        session.set_text("clk", "0").unwrap();
+    };
+    session.set_text("clk", "0").unwrap();
+    session.set_text("din", "0").unwrap();
+    session.set_text("rst", "1").unwrap();
+    clock(&mut session);
+    session.set_text("rst", "0").unwrap();
+    // While it is reset, it is in none and takes nothing.
+    cover.update(&session, &module);
+    assert_eq!((cover.states.len(), cover.transitions.len()), (1, 0));
+    assert!(cover.states.contains("s_none"));
+    // 1 0 1: to one, one_zero, one_zero_one, by t_a, t_b, t_c.
+    for din in ["1", "0", "1"] {
+        session.set_text("din", din).unwrap();
+        clock(&mut session);
+    }
+    cover.update(&session, &module);
+    let taken: Vec<&str> = cover.transitions.iter().map(String::as_str).collect();
+    assert_eq!(taken, ["t_a", "t_b", "t_c"]);
+    assert_eq!(cover.states.len(), 4);
+    // 1 then 0: t_e to one, then t_b again; t_d and t_f not yet.
+    for din in ["1", "0"] {
+        session.set_text("din", din).unwrap();
+        clock(&mut session);
+    }
+    cover.update(&session, &module);
+    let taken: Vec<&str> = cover.transitions.iter().map(String::as_str).collect();
+    assert_eq!(taken, ["t_a", "t_b", "t_c", "t_e"]);
+    // In one_zero, whose t_d is taken always: but reset at this edge,
+    // it is not.
+    session.set_text("rst", "1").unwrap();
+    clock(&mut session);
+    session.set_text("rst", "0").unwrap();
+    cover.update(&session, &module);
+    assert!(
+        !cover.transitions.contains("t_d"),
+        "a reset is no transition"
+    );
+    // Looked at all at once, the same.
+    let mut whole = Cover::new(Vec::new());
+    whole.update(&session, &module);
+    assert_eq!(
+        (whole.states, whole.transitions),
+        (cover.states.clone(), cover.transitions.clone())
+    );
+    // Reset to time zero: looked at afresh.
+    session.reset(PowerUp::X).unwrap();
+    cover.update(&session, &module);
+    assert!(cover.transitions.is_empty());
+}

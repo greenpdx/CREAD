@@ -40,15 +40,23 @@ impl Wave {
                 let name = text(entry, "radix");
                 let radix = RADIXES.iter().find(|(each, _)| *each == name);
                 let radix = radix.and_then(|(_, radix)| *radix).unwrap_or(Radix::Hex);
+                // For the state of a machine, each state's code and name.
+                let names = entry["names"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|pair| Some((pair[0].as_u64()?, pair[1].as_str()?.to_owned())))
+                    .collect();
                 (
                     text(entry, "probe"),
                     text(entry, "of"),
                     text(entry, "name"),
                     radix,
+                    names,
                 )
             })
             .collect();
-        self.view.set_probes(rows);
+        self.view.set_named_probes(rows);
         Ok(())
     }
 

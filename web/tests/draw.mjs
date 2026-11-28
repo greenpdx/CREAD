@@ -162,6 +162,8 @@ try {
   const begin = async (name) => {
     await page.evaluate((name) => localStorage.setItem("folder", name), name);
     await page.click("#new");
+    // The new project's name is in its field before another is typed.
+    await page.waitForFunction(() => document.querySelector("#project-name")?.value === "untitled", null, { timeout: 5000 });
     await page.fill("#project-name", name);
     await page.press("#project-name", "Enter");
     await page.fill("#new-module", name);

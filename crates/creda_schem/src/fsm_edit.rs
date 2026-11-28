@@ -343,6 +343,17 @@ pub fn machine_fields(module: &Module) -> Vec<Field> {
         if fsm.safe { "go to the start" } else { "stay" },
         &["stay", "go to the start"],
     ));
+    // Its state in the waveform, by name or as a number.
+    let probe = module
+        .probes
+        .iter()
+        .find(|probe| probe.is_own() && probe.of == crate::fsm::STATE);
+    fields.push(choice(
+        "fsm:probe",
+        "its state in the waveform",
+        probe.map_or("none", |probe| crate::editor::radix_name(probe.radix)),
+        &["none", "state", "binary", "hex", "decimal"],
+    ));
     for mut each in output_fields(module, &fsm.defaults, "0") {
         each.key = each.key.replacen("out:", "fsm:default:", 1);
         each.label = format!("{} by default", each.label);

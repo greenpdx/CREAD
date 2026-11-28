@@ -68,6 +68,15 @@ pub fn paint(style: Style) -> Paint {
             ..line("#8b949e", 1.5)
         },
         Style::Transition => line("#8b949e", 1.5),
+        Style::Current => Paint {
+            fill: Some("#1f3a25"),
+            ..line("#56d364", 3.0)
+        },
+        Style::Unvisited => Paint {
+            dashed: true,
+            fill: Some("#101418"),
+            ..line("#6e7f91", 1.0)
+        },
         Style::Hover => line("#f0b72f", 1.0),
         // While simulating: bright for 1, dim for 0, red for unknown,
         // blue for driven by nothing.

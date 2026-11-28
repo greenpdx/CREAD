@@ -18,9 +18,9 @@ Module(
     defaults: {"p_code": "0", "p_found": "0"},
     states: [
       State(id: "s_none", name: "none", x: 4, y: 4, outputs: {"p_code": "0"}, note: "seen nothing"),
-      State(id: "s_one", name: "one", x: 14, y: 4, outputs: {"p_code": "1"}),
-      State(id: "s_onezero", name: "one_zero", x: 24, y: 4, outputs: {"p_code": "2"}),
-      State(id: "s_onezeroone", name: "one_zero_one", x: 34, y: 4, outputs: {"p_code": "3"}),
+      State(id: "s_one", name: "one", x: 20, y: 4, outputs: {"p_code": "1"}),
+      State(id: "s_onezero", name: "one_zero", x: 20, y: 18, outputs: {"p_code": "2"}),
+      State(id: "s_onezeroone", name: "one_zero_one", x: 4, y: 18, outputs: {"p_code": "3"}),
     ],
     transitions: [
       Transition(id: "t_a", from: "s_none", to: "s_one", when: "din"),

@@ -74,6 +74,10 @@ pub enum Style {
     Probe,
     /// A state of a state machine: its circle, filled.
     State,
+    /// The state a machine is in, while it is simulated.
+    Current,
+    /// A state or transition a run has not been through.
+    Unvisited,
     /// A transition of a state machine: its line and its arrowhead.
     Transition,
     /// The waveform: the time axis and its ticks, the name of a row,
@@ -96,6 +100,9 @@ pub struct Values {
     /// By the ID of the port or net: its bits, the most significant
     /// first, each `0`, `1`, `x` or `z`.
     pub bits: HashMap<Id, String>,
+    /// Of a state machine: the states and the transitions the run has
+    /// been through, if that is known.
+    pub visited: Option<(BTreeSet<Id>, BTreeSet<Id>)>,
 }
 
 /// Bits as they are written on the sheet: one bit as it is, more in
@@ -128,7 +135,7 @@ pub fn written(bits: &str) -> String {
 }
 
 impl Style {
-    pub const ALL: [Style; 39] = [
+    pub const ALL: [Style; 41] = [
         Style::Grid,
         Style::Body,
         Style::Name,
@@ -168,6 +175,8 @@ impl Style {
         Style::WaveMarker,
         Style::State,
         Style::Transition,
+        Style::Current,
+        Style::Unvisited,
     ];
 
     pub fn name(self) -> &'static str {
@@ -202,6 +211,8 @@ impl Style {
             Style::Live => "live",
             Style::Probe => "probe",
             Style::State => "state",
+            Style::Current => "current",
+            Style::Unvisited => "unvisited",
             Style::Transition => "transition",
             Style::WaveAxis => "wave-axis",
             Style::WaveName => "wave-name",
@@ -339,6 +350,8 @@ enum Thing {
         name: String,
         sets: String,
         start: bool,
+        /// Its code in the register of the state.
+        code: u64,
     },
     /// A transition: a curve from state to state, as the points along
     /// it, with what is written beside it.
@@ -1185,16 +1198,29 @@ impl Scene {
                     });
                 }
                 Thing::State {
+                    id,
                     at,
                     name,
                     sets,
                     start,
-                    ..
+                    code,
                 } => {
+                    // While simulating: the state it is in, lit; one the
+                    // run has not been through, dashed.
+                    let state = bits_of(crate::fsm::STATE)
+                        .and_then(|bits| u64::from_str_radix(bits, 2).ok());
+                    let unvisited = values
+                        .and_then(|values| values.visited.as_ref())
+                        .is_some_and(|(states, _)| !states.contains(id));
+                    let style = match (state == Some(*code), unvisited) {
+                        (true, _) => Style::Current,
+                        (false, true) => Style::Unvisited,
+                        (false, false) => Style::State,
+                    };
                     items.push(Item::Circle {
                         at: view.to_screen(*at),
                         radius: STATE_RADIUS * zoom,
-                        style: Style::State,
+                        style,
                     });
                     // The start has an arrow into it from the left.
                     if *start {
@@ -1227,17 +1253,24 @@ impl Scene {
                     }
                 }
                 Thing::Transition {
+                    id,
                     points,
                     label,
                     label_at,
-                    ..
                 } => {
+                    let unvisited = values
+                        .and_then(|values| values.visited.as_ref())
+                        .is_some_and(|(_, taken)| !taken.contains(id));
+                    let style = match unvisited {
+                        true => Style::Unvisited,
+                        false => Style::Transition,
+                    };
                     for pair in points.windows(2) {
-                        line(&mut items, pair[0], pair[1], Style::Transition);
+                        line(&mut items, pair[0], pair[1], style);
                     }
                     if let [.., before, tip] = points.as_slice() {
                         for head in arrowhead(*before, *tip) {
-                            line(&mut items, *tip, head, Style::Transition);
+                            line(&mut items, *tip, head, style);
                         }
                     }
                     if !label.is_empty() {
@@ -1378,13 +1411,15 @@ fn machine(module: &Module, fsm: &crate::fsm::Fsm) -> Vec<Thing> {
         fsm.state(id)
             .map(|state| (f64::from(state.x), f64::from(state.y)))
     };
-    for state in &fsm.states {
+    let codes = crate::lower_fsm::codes(fsm).1;
+    for (state, code) in fsm.states.iter().zip(codes) {
         things.push(Thing::State {
             id: state.id.clone(),
             at: (f64::from(state.x), f64::from(state.y)),
             name: state.name.clone(),
             sets: sets(&state.outputs),
             start: state.id == fsm.start,
+            code,
         });
     }
     // Which of those between the same two states, either way, each is.

@@ -176,6 +176,10 @@ let frame = 0;
 let observer: ResizeObserver | null = null;
 let seen = "";
 
+/// What the run of the state machine on screen has been through, as it
+/// was last given to the project.
+let visitedShown = "null";
+
 function paint() {
   frame = 0;
   const context = canvas.value?.getContext("2d");
@@ -194,7 +198,9 @@ function paint() {
   const now = JSON.parse(project.status()) as Status;
   status.value = now;
   const where = now.path === null ? "-" : now.path.join("/");
-  const key = `${now.revision} ${now.module} ${where} ${now.selection.join(" ")}`;
+  // What a run of a state machine has been through shows in its
+  // properties, and changes as the run goes on.
+  const key = `${now.revision} ${now.module} ${where} ${now.selection.join(" ")} ${visitedShown}`;
   if (key !== seen) {
     seen = key;
     tree.value = JSON.parse(project.tree()) as TreeNode[];
@@ -657,6 +663,8 @@ async function showValues() {
   const cursor = waveStatus.value?.cursor ?? null;
   if (cursor === null || cursor >= state.time) {
     sheetTime.value = null;
+    visitedShown = JSON.stringify(state.visited ?? null);
+    project.set_visited(visitedShown);
     project.set_values(JSON.stringify(state.values));
   } else {
     let then: Record<string, string>;

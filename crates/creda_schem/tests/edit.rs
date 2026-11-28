@@ -715,7 +715,7 @@ fn random_step(rng: &mut Rng, module: &Module, seed: &mut u64) -> (&'static str,
             let net = Net {
                 id: fresh_id('n', seed, &taken),
                 name: text(rng),
-                width: module.signal_width(from).unwrap().clone(),
+                width: module.signal_width(from).unwrap(),
                 note: String::new(),
             };
             (

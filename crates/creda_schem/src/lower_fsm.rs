@@ -260,11 +260,8 @@ pub(crate) fn lower(module: &Module, fsm: &Fsm, lowered: &mut ir::Module) -> Res
         .iter()
         .map(|net| net.name.as_str())
         .collect();
-    let net_name = if taken.contains(&"state") {
-        "state_"
-    } else {
-        "state"
-    };
+    let _ = taken;
+    let net_name = crate::fsm::state_name(module);
     build.lowered.nets.push(ir::Net {
         name: net_name.to_owned(),
         bits: state.clone(),

@@ -67,6 +67,11 @@ pub fn key(path: &[Id], id: &str) -> String {
 }
 
 impl Signal {
+    /// Which history it has: what [`History`] calls its signal.
+    pub fn track(&self) -> usize {
+        self.track
+    }
+
     /// See [`key`].
     pub fn key(&self) -> String {
         key(&self.path, &self.id)
@@ -138,9 +143,20 @@ impl Session {
         let mut track_of: HashMap<String, usize> = HashMap::new();
         let mut levels = vec![(top, String::new(), Vec::new())];
         while let Some((module, prefix, path)) = levels.pop() {
-            let ports = module.ports.iter().map(|port| (&port.id, &port.name));
-            let nets = module.nets.iter().map(|net| (&net.id, &net.name));
-            for (id, name) in ports.chain(nets) {
+            let ports = module
+                .ports
+                .iter()
+                .map(|port| (port.id.clone(), port.name.clone()));
+            let nets = module
+                .nets
+                .iter()
+                .map(|net| (net.id.clone(), net.name.clone()));
+            // A state machine's state is a signal too.
+            let state = module.fsm.iter().map(|_| {
+                let name = creda_schem::fsm::state_name(module).to_owned();
+                (creda_schem::fsm::STATE.to_owned(), name)
+            });
+            for (id, name) in ports.chain(nets).chain(state) {
                 let name = format!("{prefix}{name}");
                 let net = named
                     .get(name.as_str())

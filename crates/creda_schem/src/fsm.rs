@@ -17,6 +17,30 @@ use serde::{Deserialize, Deserializer};
 
 use crate::model::{Dir, Id, Module, is_id};
 
+/// The ID by which the state of a machine is a signal: probed, shown in
+/// the waveform and while simulating, as a port or net is. A machine
+/// has no nets, so no net has it.
+pub const STATE: &str = "n_state";
+
+/// The name of the state of a machine as a signal: `state`, or `state_`
+/// if a port has that name.
+pub fn state_name(module: &Module) -> &'static str {
+    match module.ports.iter().any(|port| port.name == "state") {
+        true => "state_",
+        false => "state",
+    }
+}
+
+/// Each state's code and name, in the order of the states: for writing
+/// the state of a machine by name.
+pub fn state_names(fsm: &Fsm) -> Vec<(u64, String)> {
+    let (_, codes) = crate::lower_fsm::codes(fsm);
+    codes
+        .into_iter()
+        .zip(fsm.states.iter().map(|state| state.name.clone()))
+        .collect()
+}
+
 /// A state machine: what a module is, instead of a drawing of blocks.
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

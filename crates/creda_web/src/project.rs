@@ -77,6 +77,27 @@ const VBLOCK: [(&str, &str); 4] = [
 
 /// The design of `tests/projects/regfile`: a ram written on the clock
 /// and read at two addresses at once, its first words from its file.
+/// Two detectors of 1011 as state machines, and a count of what one
+/// finds: a schematic with machines in it.
+const FSM: [(&str, &str); 4] = [
+    (
+        "creda.toml",
+        include_str!("../../../tests/projects/fsm/creda.toml"),
+    ),
+    (
+        "modules/fsm.ron",
+        include_str!("../../../tests/projects/fsm/modules/fsm.ron"),
+    ),
+    (
+        "modules/detector_s.ron",
+        include_str!("../../../tests/projects/fsm/modules/detector_s.ron"),
+    ),
+    (
+        "modules/detector_a.ron",
+        include_str!("../../../tests/projects/fsm/modules/detector_a.ron"),
+    ),
+];
+
 /// What the page opens with: a 4-bit ALU whose operation a 4-bit counter
 /// chooses, so that two values go through every operation in turn.
 const ALU_DEMO: [(&str, &str); 3] = [
@@ -282,6 +303,12 @@ pub struct Project {
     /// Whether its registers power up as 0 when it is simulated, as its
     /// `creda.toml` may say; else as X.
     power_up_zero: bool,
+    /// Of the state machine on screen, while simulating: the states and
+    /// transitions the run has been through.
+    visited: Option<(
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    )>,
 }
 
 impl Project {
@@ -325,6 +352,7 @@ impl Project {
             saved,
             notes,
             power_up_zero,
+            visited: None,
         })
     }
 
@@ -336,6 +364,7 @@ impl Project {
             saved: BTreeMap::new(),
             notes: Vec::new(),
             power_up_zero: false,
+            visited: None,
         };
         // Nothing has been drawn, so there is nothing yet to lose. The
         // first save to a folder writes every file whatever this says.
@@ -357,7 +386,24 @@ impl Project {
     pub fn values_from(&mut self, values: &str) -> Result<(), String> {
         let bits: std::collections::HashMap<String, String> =
             serde_json::from_str(values).map_err(|error| error.to_string())?;
-        self.show_values(Some(Values { bits }));
+        let visited = self.visited.clone();
+        self.show_values(Some(Values { bits, visited }));
+        Ok(())
+    }
+
+    /// Of the state machine on screen: the states and transitions the
+    /// run has been through, from JSON, `null` for not known.
+    pub fn visited_from(&mut self, visited: &str) -> Result<(), String> {
+        let json: Value = serde_json::from_str(visited).map_err(|error| error.to_string())?;
+        let ids = |key: &str| -> std::collections::BTreeSet<String> {
+            json[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        };
+        self.visited = (!json.is_null()).then(|| (ids("states"), ids("transitions")));
         Ok(())
     }
 
@@ -564,6 +610,9 @@ impl Project {
                 .map(|(path, text)| (path.to_owned(), text.to_owned()))
                 .to_vec(),
             "vblock" => VBLOCK
+                .map(|(path, text)| (path.to_owned(), text.to_owned()))
+                .to_vec(),
+            "fsm" => FSM
                 .map(|(path, text)| (path.to_owned(), text.to_owned()))
                 .to_vec(),
             "alu_demo" => ALU_DEMO
@@ -889,6 +938,37 @@ impl Project {
         if properties.id.is_empty() && properties.title.starts_with("module ") {
             let name = json!({"key": MODULE_NAME, "label": "name", "value": self.work.current(), "hint": "", "choices": [], "fixed": false});
             fields.insert(0, name);
+            // Of a state machine being simulated: what the run has been
+            // through, and what it has not yet.
+            if let (Some(fsm), Some((states, taken))) = (&editor.module().fsm, &self.visited) {
+                let name = |id: &str| {
+                    fsm.state(id)
+                        .map_or(id.to_owned(), |state| state.name.clone())
+                };
+                let mut not: Vec<String> = fsm
+                    .states
+                    .iter()
+                    .filter(|state| !states.contains(&state.id))
+                    .map(|state| state.name.clone())
+                    .collect();
+                not.extend(
+                    fsm.transitions
+                        .iter()
+                        .filter(|each| !taken.contains(&each.id))
+                        .map(|each| format!("{}→{}", name(&each.from), name(&each.to))),
+                );
+                let mut value = format!(
+                    "{} of {} states, {} of {} transitions",
+                    states.len(),
+                    fsm.states.len(),
+                    taken.len(),
+                    fsm.transitions.len()
+                );
+                if !not.is_empty() {
+                    value.push_str(&format!("; not yet: {}", not.join(", ")));
+                }
+                fields.push(json!({"key": "", "label": "this run has been through", "value": value, "hint": "", "choices": [], "fixed": true}));
+            }
         }
         json!({"title": properties.title, "id": properties.id, "fields": fields}).to_string()
     }
@@ -914,6 +994,10 @@ impl Project {
                     false
                 }
             };
+        }
+        // A machine's state in the waveform: a probe of its state.
+        if id.is_empty() && key == "fsm:probe" {
+            return self.set(creda_schem::fsm::STATE, "probe", value);
         }
         if key == "probe" {
             let signal = self.signal_of(id);
@@ -962,8 +1046,23 @@ impl Project {
     /// written.
     pub fn probes(&self) -> String {
         let rows = self.work.rows().into_iter();
+        let project = self.work.project();
+        let probes = &project.modules[&project.top].probes;
         let list: Vec<Value> = rows
-            .map(|(probe, key, name, radix)| json!({"probe": probe, "of": key, "name": name, "radix": radix_name(radix)}))
+            .map(|(probe, key, name, radix)| {
+                // A machine's state is written by the names of its states.
+                let found = probes.iter().find(|each| each.id == probe);
+                let names = found
+                    .filter(|each| each.of == creda_schem::fsm::STATE)
+                    .and_then(|each| project.state_names(&each.via))
+                    .unwrap_or_default();
+                let mut row =
+                    json!({"probe": probe, "of": key, "name": name, "radix": radix_name(radix)});
+                if !names.is_empty() {
+                    row["names"] = json!(names);
+                }
+                row
+            })
             .collect();
         Value::from(list).to_string()
     }
@@ -1017,8 +1116,16 @@ impl Project {
         refused(self.values_from(values))
     }
 
+    /// Gives the state machine on screen what the run has been through:
+    /// JSON, `{"states": [...], "transitions": [...]}` by ID, or `null`.
+    /// Shown with the next values.
+    pub fn set_visited(&mut self, visited: &str) -> Result<(), JsError> {
+        refused(self.visited_from(visited))
+    }
+
     /// Takes the values away: the sheet is drawn as when not simulating.
     pub fn clear_values(&mut self) {
+        self.visited = None;
         self.show_values(None);
     }
 

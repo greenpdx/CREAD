@@ -459,11 +459,18 @@ impl History {
     /// the value of every signal at the start, then each change. Gives
     /// the time, the signal and the value.
     pub fn each_change(&self, visit: &mut dyn FnMut(u64, usize, Value)) {
+        self.each_change_since(self.start, visit);
+    }
+
+    /// The same from a time on: first the value of every signal then,
+    /// and then each change after it.
+    pub fn each_change_since(&self, from: u64, visit: &mut dyn FnMut(u64, usize, Value)) {
+        let from = from.max(self.start);
         let mut shown: Vec<Option<Value>> = vec![None; self.tracks.len()];
         for (signal, track) in self.tracks.iter().enumerate() {
-            if let Some(value) = track.at(self.start) {
+            if let Some(value) = track.at(from) {
                 shown[signal] = Some(value.clone());
-                visit(self.start, signal, value);
+                visit(from, signal, value);
             }
         }
         // Where each track's next change is: in a chunk, or an edge of a
@@ -497,12 +504,7 @@ impl History {
                 .filter(|time| *time <= self.end)
         };
         let mut heap: BinaryHeap<Next> = (0..self.tracks.len())
-            .filter_map(|signal| {
-                Some(Next(std::cmp::Reverse((
-                    next_of(signal, self.start)?,
-                    signal,
-                ))))
-            })
+            .filter_map(|signal| Some(Next(std::cmp::Reverse((next_of(signal, from)?, signal)))))
             .collect();
         while let Some(Next(std::cmp::Reverse((time, signal)))) = heap.pop() {
             let value = self.tracks[signal].at(time).expect("a change has a value");

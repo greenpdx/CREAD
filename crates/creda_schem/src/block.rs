@@ -150,7 +150,7 @@ pub fn make(
         params: parent.params.clone(),
         ..Module::default()
     };
-    let width_of = |id: &str| parent.signal_width(id).cloned().unwrap_or(Expr::Int(1));
+    let width_of = |id: &str| parent.signal_width(id).unwrap_or(Expr::Int(1));
     let name_of = |id: &str| {
         let port = parent.ports.iter().find(|port| port.id == id);
         let net = parent.nets.iter().find(|net| net.id == id);

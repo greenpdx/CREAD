@@ -138,11 +138,24 @@ pub fn window(session: &Session, request: &Request) -> Window {
 /// or not, needs every bit known and at most 128 of them; otherwise the
 /// value is written in hex.
 pub fn shown(bits: &str, radix: Radix) -> String {
+    shown_named(bits, radix, &[])
+}
+
+/// The same, with the names of the states of a machine by their codes,
+/// for a row of its state.
+pub fn shown_named(bits: &str, radix: Radix, names: &[(u64, String)]) -> String {
     let known = bits.len() <= 128 && bits.chars().all(|bit| bit == '0' || bit == '1');
     let number = || u128::from_str_radix(bits, 2).unwrap_or(0);
     match radix {
         Radix::Bin => bits.to_owned(),
         Radix::Dec if known && !bits.is_empty() => number().to_string(),
+        Radix::State if known && bits.len() <= 64 => {
+            let code = u64::from_str_radix(bits, 2).unwrap_or(0);
+            match names.iter().find(|(each, _)| *each == code) {
+                Some((_, name)) => name.clone(),
+                None => written(bits),
+            }
+        }
         Radix::Op if known && bits.len() == 4 => {
             let code = u64::from_str_radix(bits, 2).unwrap_or(0);
             match creda_schem::library::alu_op_name(code) {
@@ -162,6 +175,11 @@ pub fn shown(bits: &str, radix: Radix) -> String {
     }
 }
 
+/// A probe for a row: its ID, the ID of what it is on, the name of that,
+/// how its value is written, and the names of the states of a machine
+/// by their codes, for a row of its state.
+pub type NamedProbe = (Id, Id, String, Radix, Vec<(u64, String)>);
+
 /// A row: a probe, and what was last heard of its signal.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Row {
@@ -171,6 +189,8 @@ pub struct Row {
     pub of: Id,
     pub name: String,
     pub radix: Radix,
+    /// For the state of a machine: the name of each state, by its code.
+    pub names: Vec<(u64, String)>,
     /// Whether a bus is shown with its bits under it.
     pub open: bool,
     trace: Option<Trace>,
@@ -297,10 +317,20 @@ impl Wave {
     /// the name of that, and how its value is written. A row that was
     /// there keeps whether it is open and what was last heard of it.
     pub fn set_probes(&mut self, probes: Vec<(Id, Id, String, Radix)>) {
+        let named = probes
+            .into_iter()
+            .map(|(probe, of, name, radix)| (probe, of, name, radix, Vec::new()))
+            .collect();
+        self.set_named_probes(named);
+    }
+
+    /// The same, each with the names of the states of a machine by their
+    /// codes, for a row of its state.
+    pub fn set_named_probes(&mut self, probes: Vec<NamedProbe>) {
         let before = std::mem::take(&mut self.rows);
         self.rows = probes
             .into_iter()
-            .map(|(probe, of, name, radix)| {
+            .map(|(probe, of, name, radix, names)| {
                 let was = before.iter().find(|row| row.probe == probe && row.of == of);
                 Row {
                     open: was.is_some_and(|row| row.open),
@@ -309,6 +339,7 @@ impl Wave {
                     of,
                     name,
                     radix,
+                    names,
                 }
             })
             .collect();
@@ -484,7 +515,7 @@ impl Wave {
             .iter()
             .map(|row| {
                 let bits = row.trace.as_ref()?.at_cursor.as_ref()?;
-                Some(shown(bits, row.radix))
+                Some(shown_named(bits, row.radix, &row.names))
             })
             .collect()
     }
@@ -704,7 +735,7 @@ impl Wave {
                         (false, bits) => {
                             items.push(rect(Style::WaveBus));
                             // The value, where there is room for it.
-                            let value = shown(bits, row.radix);
+                            let value = shown_named(bits, row.radix, &row.names);
                             if x1 - x0 >= value.len() as f64 * TEXT * 0.62 + 6.0 {
                                 let at = ((x0 + x1) / 2.0, middle);
                                 text(&mut items, at, &value, Align::Center, Style::WaveText);
@@ -818,6 +849,12 @@ mod tests {
         }
         let wide = "1".repeat(128);
         assert_eq!(shown(&wide, Radix::Signed), "-1");
+        // A machine's state by its name, or its code if no state has it.
+        let names = [(0, "idle".to_owned()), (2, "busy".to_owned())];
+        assert_eq!(shown_named("10", Radix::State, &names), "busy");
+        assert_eq!(shown_named("00", Radix::State, &names), "idle");
+        assert_eq!(shown_named("01", Radix::State, &names), "1");
+        assert_eq!(shown_named("x0", Radix::State, &names), "X");
         assert_eq!(shown(&wide, Radix::Dec), u128::MAX.to_string());
         assert_eq!(
             shown(&"1".repeat(129), Radix::Dec),

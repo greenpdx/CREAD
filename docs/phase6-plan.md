@@ -5,7 +5,7 @@ circles, transitions as arrows between them, each arrow with the condition that 
 it. It is placed in a schematic like any module, simulated with the rest, written as
 Verilog, and checked against Icarus as everything else is.
 
-Status: F1 to F4 done; F5 to F7 not started.
+Status: F1 to F5 done; F6 and F7 not started.
 
 ## What a state machine is here
 
@@ -187,3 +187,27 @@ takes it away with what went from it.
 | In a browser: where a state stays, a state never reached, a transition never taken, and nothing wrong once it is reached and left | `web/tests/fsm.mjs` |
 
 Deliberate breaks: 11, each caught.
+
+## F5: done, a machine simulated
+
+A machine's state is a signal, `n_state`, named `state` (or `state_` if a port is), as
+wide as its code: the session has it, a probe can be on it, and the waveform writes it by
+the names of the states, a radix offered for it alone ("its state in the waveform" in the
+machine's properties). While simulating, the state it is in is lit on its diagram, and the
+states and transitions the run has not been through are dashed; the machine's properties
+say how many of each it has been through, and which not.
+
+What the run has been through is worked out in the worker from the history, from where it
+was last worked out to (`History::each_change_since`), and afresh when the run is reset: a
+transition is taken at a rising edge of the clock, the first out of the state whose
+condition held just before it, unless the reset was active.
+
+| Check | Where |
+| --- | --- |
+| What the detector's run has been through, step by step and all at once, a reset mid-run taking no transition, and afresh after a reset to time zero | `creda_live/tests/fsm.rs` |
+| The state lit and what was not visited dashed; the state's radix offered for it alone; a state's name for its code | `creda_schem/tests/fsm_editor.rs`, `creda_live/src/wave.rs` |
+| In a browser: a detector inside a schematic, gone into, reset and given 1, 0, 1: its state lit (by the pixels), what the run has been through said, and the waveform naming each state in turn | `web/tests/fsm_sim.mjs`, on `?project=fsm` |
+
+Deliberate breaks: 10. Two were missed: a reset at an edge was taken for a transition, seen
+now with a reset mid-run; and a guard against a rise of the clock where the last look
+ended, which cannot happen, and is gone.

@@ -94,13 +94,14 @@ pub enum Tool {
 
 /// The ways a probe's value is written, by the name the page uses, and
 /// `none` for no probe.
-pub const RADIXES: [(&str, Option<Radix>); 6] = [
+pub const RADIXES: [(&str, Option<Radix>); 7] = [
     ("none", None),
     ("hex", Some(Radix::Hex)),
     ("binary", Some(Radix::Bin)),
     ("decimal", Some(Radix::Dec)),
     ("signed", Some(Radix::Signed)),
     ("operation", Some(Radix::Op)),
+    ("state", Some(Radix::State)),
 ];
 
 pub fn radix_name(radix: Radix) -> &'static str {
@@ -2387,7 +2388,7 @@ impl Editor {
             return false;
         };
         let module = self.document.module();
-        let Some(width) = module.signal_width(signal).cloned() else {
+        let Some(width) = module.signal_width(signal) else {
             self.message = Some(format!("there is no port or net `{signal}`"));
             return false;
         };
@@ -2560,7 +2561,7 @@ impl Editor {
         let widths: BTreeMap<Id, Expr> = signals
             .iter()
             .map(|(id, _)| {
-                let width = module.signal_width(id).cloned();
+                let width = module.signal_width(id);
                 (id.clone(), width.unwrap_or(Expr::Int(1)))
             })
             .collect();
@@ -2737,7 +2738,11 @@ impl Editor {
         let chooses = instances.iter().any(|instance| {
             instance.of == "alu" && instance.conn.get("OP").is_some_and(|on| on == signal)
         });
-        if chooses { "operation" } else { "hex" }
+        match (chooses, signal == crate::fsm::STATE) {
+            (true, _) => "operation",
+            (_, true) => "state",
+            _ => "hex",
+        }
     }
 
     /// Applies commands from outside as one step: the waveform moves,
@@ -2826,10 +2831,13 @@ impl Editor {
                 .signal_width(id)
                 .and_then(|width| width.eval(&module.default_params()).ok());
             let operation = width == Some(4) || probe.is_some_and(|probe| probe.radix == Radix::Op);
+            // A state's name, for the state of a machine alone.
+            let state = id == crate::fsm::STATE;
             Field {
                 choices: RADIXES
                     .iter()
                     .filter(|(_, radix)| *radix != Some(Radix::Op) || operation)
+                    .filter(|(_, radix)| (*radix == Some(Radix::State)) <= state)
                     .map(|(name, _)| (*name).to_owned())
                     .collect(),
                 ..text(
@@ -3170,6 +3178,10 @@ impl Editor {
                     false
                 }
             };
+        }
+        // The machine's state in the waveform: the probe of its state.
+        if id.is_empty() && key == "fsm:probe" {
+            return self.set(crate::fsm::STATE, "probe", value);
         }
         // A field of a state machine, a state or a transition.
         if let Some(made) = crate::fsm_edit::set(self.document.module(), id, key, value) {
