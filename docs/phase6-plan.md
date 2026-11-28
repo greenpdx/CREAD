@@ -5,7 +5,7 @@ circles, transitions as arrows between them, each arrow with the condition that 
 it. It is placed in a schematic like any module, simulated with the rest, written as
 Verilog, and checked against Icarus as everything else is.
 
-Status: F1 done; F2 to F7 not started.
+Status: F1 and F2 done; F3 to F7 not started.
 
 ## What a state machine is here
 
@@ -83,3 +83,26 @@ be simulated yet".
 | `creda fmt` makes a project with one format 6; `creda check` says it cannot be simulated yet | `creda_cli/tests/cli.rs` |
 
 Deliberate breaks: 14, each caught.
+
+## F2: done
+
+`crates/creda_schem/src/cond.rs` reads conditions and values: inputs, bits of them,
+numbers, `! ~ -`, `+ -`, `<< >>`, comparisons, `& ^ |`, `&& ||`, bound as in Verilog.
+Every part has its own width and nothing widens it: `a + b` is as wide as the wider and
+drops a carry; a comparison and `! && ||` are one bit; a number is as wide as it needs.
+A machine's problems now say what is wrong with each condition and value: not read, at
+which character; a condition not one bit; a value wider than its output; a name that is
+no input, or is the clock.
+
+| Check | Where |
+| --- | --- |
+| Precedence, numbers, bits, each error at its character, widths, the checks of a condition and a value, values worked out by hand | `creda_schem/tests/cond.rs` |
+| A machine's problems, for its conditions and values | `creda_schem/tests/cond.rs` |
+| Each operator alone, on inputs of 1 to 40 bits and with numbers: 756 expressions, 30,240 values, the same as Icarus | `creda_live/tests/conditions.rs`, in `cargo xtask blocks` |
+| 400 expressions made at random, 12,000 values, the same as Icarus | the same |
+
+The Verilog of an expression puts each part in braces, which Verilog sizes by the part
+alone, so Icarus works with the widths CReda gives.
+
+Deliberate breaks: 11. One was missed: a guard that kept `<` from being read as the start
+of `<<`, which the shifts, binding tighter, already take. It did nothing and is gone.

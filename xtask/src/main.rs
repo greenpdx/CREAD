@@ -132,17 +132,21 @@ fn ci() -> Result<()> {
 /// drawn, on random inputs, at every number of inputs it may have and
 /// at several widths.
 fn blocks() -> Result<()> {
-    run(cargo().args([
-        "test",
-        "--quiet",
-        "--package",
-        "creda_live",
-        "--test",
-        "blocks",
-        "--",
-        "--include-ignored",
-        "--nocapture",
-    ]))
+    // The blocks, and the conditions and values of state machines.
+    for test in ["blocks", "conditions"] {
+        run(cargo().args([
+            "test",
+            "--quiet",
+            "--package",
+            "creda_live",
+            "--test",
+            test,
+            "--",
+            "--include-ignored",
+            "--nocapture",
+        ]))?;
+    }
+    Ok(())
 }
 
 /// `creda import`, on a copy of the project that has a Verilog block:

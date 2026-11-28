@@ -249,6 +249,61 @@ pub(crate) fn problems(module: &Module, fsm: &Fsm, seen: &mut BTreeSet<String>) 
         outputs(between, &transition.outputs, &mut problems);
     }
 
+    // Conditions and values: each read, of inputs that are there and
+    // not the clock, a condition one bit and a value no wider than its
+    // output.
+    let params = module.default_params();
+    let width = |port: &crate::model::Port| {
+        port.width
+            .eval(&params)
+            .ok()
+            .and_then(|width| u32::try_from(width).ok())
+    };
+    let inputs: BTreeMap<String, u32> = module
+        .ports
+        .iter()
+        .filter(|port| port.dir == Dir::In)
+        .filter_map(|port| Some((port.name.clone(), width(port)?)))
+        .collect();
+    let clock = port(&fsm.clock).map_or("", |port| port.name.as_str());
+    let values = |what: &str, set: &BTreeMap<Id, String>, problems: &mut Vec<String>| {
+        for (id, text) in set {
+            let Some(output) = port(id).filter(|port| port.dir == Dir::Out) else {
+                continue;
+            };
+            let Some(bits) = width(output) else {
+                continue;
+            };
+            if let Err(error) = crate::cond::value(text, bits, &inputs, clock) {
+                problems.push(format!(
+                    "{what} sets `{}` to `{text}`: {error}",
+                    output.name
+                ));
+            }
+        }
+    };
+    values("the machine by default", &fsm.defaults, &mut problems);
+    for state in &fsm.states {
+        values(
+            &format!("state `{}`", state.name),
+            &state.outputs,
+            &mut problems,
+        );
+    }
+    for transition in &fsm.transitions {
+        let between = match (name_of(&transition.from), name_of(&transition.to)) {
+            (Some(from), Some(to)) => format!("the transition from `{from}` to `{to}`"),
+            _ => format!("transition `{}`", transition.id),
+        };
+        let when = &transition.when;
+        if let Some(Err(error)) =
+            (!when.trim().is_empty()).then(|| crate::cond::condition(when, &inputs, clock))
+        {
+            problems.push(format!("{between}, when `{when}`: {error}"));
+        }
+        values(&between, &transition.outputs, &mut problems);
+    }
+
     // A state machine is not a drawing of blocks as well.
     if !module.instances.is_empty() || !module.nets.is_empty() || !module.geometry.wires.is_empty()
     {

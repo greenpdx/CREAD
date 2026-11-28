@@ -5,6 +5,7 @@
 //! text, so everything in it is tested natively.
 
 pub mod block;
+pub mod cond;
 pub mod draw;
 pub mod edit;
 pub mod editor;

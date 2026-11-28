@@ -11,44 +11,7 @@ use proptest::prelude::*;
 
 /// The detector of the bit sequence 1011 of `tests/designs/fsm`, as a
 /// file holds it: `found` is 1 on the last bit.
-const DETECTOR: &str = r#"Module(
-  name: "detector",
-  note: "1011, overlapping allowed.",
-  params: [],
-  ports: [
-    Port(id: "p_clk", name: "clk", dir: In, width: 1),
-    Port(id: "p_rst", name: "rst", dir: In, width: 1),
-    Port(id: "p_din", name: "din", dir: In, width: 1),
-    Port(id: "p_found", name: "found", dir: Out, width: 1),
-  ],
-  instances: [],
-  nets: [],
-  fsm: Fsm(
-    clock: "p_clk",
-    reset: Reset(port: "p_rst"),
-    start: "s_none",
-    defaults: {"p_found": "0"},
-    states: [
-      State(id: "s_none", name: "none", x: 4, y: 4, note: "seen nothing"),
-      State(id: "s_one", name: "one", x: 14, y: 4),
-      State(id: "s_onezero", name: "one_zero", x: 24, y: 4),
-      State(id: "s_onezeroone", name: "one_zero_one", x: 34, y: 4),
-    ],
-    transitions: [
-      Transition(id: "t_a", from: "s_none", to: "s_one", when: "din"),
-      Transition(id: "t_b", from: "s_one", to: "s_onezero", when: "!din"),
-      Transition(id: "t_c", from: "s_onezero", to: "s_onezeroone", when: "din"),
-      Transition(id: "t_d", from: "s_onezero", to: "s_none"),
-      Transition(id: "t_e", from: "s_onezeroone", to: "s_one", when: "din", outputs: {"p_found": "1"}),
-      Transition(id: "t_f", from: "s_onezeroone", to: "s_onezero"),
-    ],
-  ),
-  geometry: Geometry(
-    places: [],
-    wires: [],
-  ),
-)
-"#;
+const DETECTOR: &str = include_str!("fsm_detector.ron");
 
 fn detector() -> Module {
     read_module(DETECTOR).unwrap()
@@ -332,8 +295,9 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
 
     #[test]
+    // Its conditions and values are any text, for the file does not
+    // read them: what they say is for `cond` to check.
     fn a_state_machine_survives_its_file(module in machine()) {
-        prop_assert_eq!(module.problems(), Vec::<String>::new());
         let written = write_module(&module);
         let read = read_module(&written);
         prop_assert!(read.is_ok(), "{}\n{}", read.unwrap_err(), written);

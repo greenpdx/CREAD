@@ -325,7 +325,9 @@ try {
   await settled();
   await settled();
   // Its clock is the top's clock: low when a whole number of cycles
-  // have been run.
+  // have been run. The panel shows big's values once it has caught up:
+  // on a busy machine, a frame or two after the press.
+  await page.waitForFunction(() => document.querySelector('#sim [data-output="wide"] output')?.textContent !== "30", null, { timeout: 5000 }).catch(() => {});
   expect("and big has been adding: its clock wire is the top's clock", [await pixel(12, 12), (await output("wide")) !== "30"], [ZERO, true]);
 
   // ---- A probe inside an instance ----
