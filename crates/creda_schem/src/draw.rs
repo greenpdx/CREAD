@@ -72,6 +72,10 @@ pub enum Style {
     Live,
     /// The mark of a probe.
     Probe,
+    /// A state of a state machine: its circle, filled.
+    State,
+    /// A transition of a state machine: its line and its arrowhead.
+    Transition,
     /// The waveform: the time axis and its ticks, the name of a row,
     /// the outline of a bus that holds a value and the value in it,
     /// a stretch too busy to draw change by change, one that is all
@@ -124,7 +128,7 @@ pub fn written(bits: &str) -> String {
 }
 
 impl Style {
-    pub const ALL: [Style; 37] = [
+    pub const ALL: [Style; 39] = [
         Style::Grid,
         Style::Body,
         Style::Name,
@@ -162,6 +166,8 @@ impl Style {
         Style::WaveUnknown,
         Style::WaveCursor,
         Style::WaveMarker,
+        Style::State,
+        Style::Transition,
     ];
 
     pub fn name(self) -> &'static str {
@@ -195,6 +201,8 @@ impl Style {
             Style::Floating => "floating",
             Style::Live => "live",
             Style::Probe => "probe",
+            Style::State => "state",
+            Style::Transition => "transition",
             Style::WaveAxis => "wave-axis",
             Style::WaveName => "wave-name",
             Style::WaveBus => "wave-bus",
@@ -243,6 +251,13 @@ pub enum Item {
     },
     /// A dot.
     Marker {
+        at: (f64, f64),
+        radius: f64,
+        style: Style,
+    },
+    /// A ring, filled as its style says: a state of a state machine, or
+    /// the outline of one selected.
+    Circle {
         at: (f64, f64),
         radius: f64,
         style: Style,
@@ -316,7 +331,27 @@ enum Thing {
     Dangling {
         at: Point,
     },
+    /// A state of a state machine: a circle about `at`, its name in it
+    /// and what it sets under that.
+    State {
+        id: Id,
+        at: (f64, f64),
+        name: String,
+        sets: String,
+        start: bool,
+    },
+    /// A transition: a curve from state to state, as the points along
+    /// it, with what is written beside it.
+    Transition {
+        id: Id,
+        points: Vec<(f64, f64)>,
+        label: String,
+        label_at: (f64, f64),
+    },
 }
+
+/// The radius of a state, in grid units.
+pub const STATE_RADIUS: f64 = 2.0;
 
 fn float(point: Point) -> (f64, f64) {
     (f64::from(point.0), f64::from(point.1))
@@ -358,6 +393,8 @@ impl Thing {
             }
             Thing::Junction { at } | Thing::Dangling { at } => around(&[float(*at)]).grown(0.25),
             Thing::Probe { at } => around(&[*at]).grown(0.4),
+            Thing::State { at, .. } => around(&[*at]).grown(STATE_RADIUS),
+            Thing::Transition { points, .. } => around(points),
         }
     }
 }
@@ -389,12 +426,20 @@ pub enum Target {
     Instance(Id),
     Port(Id),
     Wire(Id),
+    /// A state of a state machine.
+    State(Id),
+    /// A transition of a state machine.
+    Transition(Id),
 }
 
 impl Target {
     pub fn id(&self) -> &str {
         match self {
-            Target::Instance(id) | Target::Port(id) | Target::Wire(id) => id,
+            Target::Instance(id)
+            | Target::Port(id)
+            | Target::Wire(id)
+            | Target::State(id)
+            | Target::Transition(id) => id,
         }
     }
 }
@@ -589,6 +634,10 @@ impl Scene {
             }
         }
 
+        if let Some(fsm) = &module.fsm {
+            things.extend(machine(module, fsm));
+        }
+
         let index = Index::new(things.iter().map(Thing::bounds).collect());
         let pins: Vec<ScenePin> = pin_points(module, symbols)
             .into_iter()
@@ -704,6 +753,36 @@ impl Scene {
         if let Some(Thing::Segment { wire, .. }) = wire.map(|number| &self.things[*number]) {
             return Some(Target::Wire(wire.clone()));
         }
+        // A transition near its curve, the nearest; then a state the
+        // point is in.
+        let along = |points: &[(f64, f64)]| {
+            points
+                .windows(2)
+                .map(|pair| to_segment(point, pair[0], pair[1]))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let transition = near
+            .iter()
+            .filter_map(|number| match &self.things[*number] {
+                Thing::Transition { id, points, .. } => Some((along(points), id)),
+                _ => None,
+            })
+            .filter(|(far, _)| *far <= radius)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, id)) = transition {
+            return Some(Target::Transition(id.clone()));
+        }
+        let state = near.iter().find_map(|number| match &self.things[*number] {
+            Thing::State { id, at, .. }
+                if (point.0 - at.0).hypot(point.1 - at.1) <= STATE_RADIUS =>
+            {
+                Some(Target::State(id.clone()))
+            }
+            _ => None,
+        });
+        if state.is_some() {
+            return state;
+        }
         near.iter()
             .filter(|number| far(number) == 0.0)
             .find_map(|number| match &self.things[*number] {
@@ -733,6 +812,22 @@ impl Scene {
                         to: moved(float(*to)),
                         style,
                     });
+                }
+                Thing::State { id, at, .. } if ids(id) => {
+                    items.push(Item::Circle {
+                        at: moved(*at),
+                        radius: (STATE_RADIUS + 0.2) * view.zoom,
+                        style,
+                    });
+                }
+                Thing::Transition { id, points, .. } if ids(id) => {
+                    for pair in points.windows(2) {
+                        items.push(Item::Line {
+                            from: moved(pair[0]),
+                            to: moved(pair[1]),
+                            style,
+                        });
+                    }
                 }
                 Thing::Instance { id, .. } | Thing::Port { id, .. } if ids(id) => {
                     let bounds = self.index.bounds(number).grown(0.25);
@@ -1089,6 +1184,73 @@ impl Scene {
                         style: Style::Probe,
                     });
                 }
+                Thing::State {
+                    at,
+                    name,
+                    sets,
+                    start,
+                    ..
+                } => {
+                    items.push(Item::Circle {
+                        at: view.to_screen(*at),
+                        radius: STATE_RADIUS * zoom,
+                        style: Style::State,
+                    });
+                    // The start has an arrow into it from the left.
+                    if *start {
+                        let tip = (at.0 - STATE_RADIUS, at.1);
+                        line(&mut items, (tip.0 - 1.5, tip.1), tip, Style::Transition);
+                        for head in arrowhead((tip.0 - 1.5, tip.1), tip) {
+                            line(&mut items, tip, head, Style::Transition);
+                        }
+                    }
+                    let below = if sets.is_empty() { 0.0 } else { 0.35 };
+                    // Smaller for a long name, to stay in the ring.
+                    let size = (3.4 / (0.55 * name.chars().count().max(1) as f64)).min(0.7);
+                    text(
+                        &mut items,
+                        (at.0, at.1 - below),
+                        name,
+                        size,
+                        Align::Center,
+                        Style::Name,
+                    );
+                    if !sets.is_empty() {
+                        text(
+                            &mut items,
+                            (at.0, at.1 + 0.6),
+                            sets,
+                            0.45,
+                            Align::Center,
+                            Style::Kind,
+                        );
+                    }
+                }
+                Thing::Transition {
+                    points,
+                    label,
+                    label_at,
+                    ..
+                } => {
+                    for pair in points.windows(2) {
+                        line(&mut items, pair[0], pair[1], Style::Transition);
+                    }
+                    if let [.., before, tip] = points.as_slice() {
+                        for head in arrowhead(*before, *tip) {
+                            line(&mut items, *tip, head, Style::Transition);
+                        }
+                    }
+                    if !label.is_empty() {
+                        text(
+                            &mut items,
+                            *label_at,
+                            label,
+                            0.5,
+                            Align::Center,
+                            Style::PinName,
+                        );
+                    }
+                }
             }
         }
         items
@@ -1157,7 +1319,171 @@ pub fn dump(items: &[Item]) -> String {
                 point(at),
                 number(*radius)
             ),
+            Item::Circle { at, radius, style } => writeln!(
+                text,
+                "circle {} {} r{}",
+                style.name(),
+                point(at),
+                number(*radius)
+            ),
         };
     }
     text
+}
+
+/// How far a point is from a segment.
+fn to_segment(point: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx * dx + dy * dy;
+    let t = match length > 0.0 {
+        true => (((point.0 - a.0) * dx + (point.1 - a.1) * dy) / length).clamp(0.0, 1.0),
+        false => 0.0,
+    };
+    (point.0 - (a.0 + t * dx)).hypot(point.1 - (a.1 + t * dy))
+}
+
+/// The two back ends of an arrowhead at `tip`, coming from `from`.
+fn arrowhead(from: (f64, f64), tip: (f64, f64)) -> [(f64, f64); 2] {
+    let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
+    let length = dx.hypot(dy).max(1e-9);
+    let (ux, uy) = (dx / length, dy / length);
+    let (back, side) = (0.6, 0.3);
+    [
+        (tip.0 - ux * back - uy * side, tip.1 - uy * back + ux * side),
+        (tip.0 - ux * back + uy * side, tip.1 - uy * back - ux * side),
+    ]
+}
+
+/// What a state machine draws: its states, and its transitions as
+/// curves. Between two states a transition is straight, unless there
+/// are others between them, when each bows out to a side of its own; one
+/// from a state to itself is a loop above it.
+fn machine(module: &Module, fsm: &crate::fsm::Fsm) -> Vec<Thing> {
+    let name_of = |id: &str| -> String {
+        module
+            .ports
+            .iter()
+            .find(|port| port.id == id)
+            .map_or(id.to_owned(), |port| port.name.clone())
+    };
+    let sets = |set: &BTreeMap<Id, String>| -> String {
+        let parts: Vec<String> = set
+            .iter()
+            .map(|(id, value)| format!("{}={value}", name_of(id)))
+            .collect();
+        parts.join(" ")
+    };
+    let mut things = Vec::new();
+    let center = |id: &str| {
+        fsm.state(id)
+            .map(|state| (f64::from(state.x), f64::from(state.y)))
+    };
+    for state in &fsm.states {
+        things.push(Thing::State {
+            id: state.id.clone(),
+            at: (f64::from(state.x), f64::from(state.y)),
+            name: state.name.clone(),
+            sets: sets(&state.outputs),
+            start: state.id == fsm.start,
+        });
+    }
+    // Which of those between the same two states, either way, each is.
+    let mut between: BTreeMap<(Id, Id), Vec<&crate::fsm::Transition>> = BTreeMap::new();
+    for transition in &fsm.transitions {
+        let key = match transition.from <= transition.to {
+            true => (transition.from.clone(), transition.to.clone()),
+            false => (transition.to.clone(), transition.from.clone()),
+        };
+        between.entry(key).or_default().push(transition);
+    }
+    for transition in &fsm.transitions {
+        let (Some(from), Some(to)) = (center(&transition.from), center(&transition.to)) else {
+            continue;
+        };
+        let out: Vec<&crate::fsm::Transition> = fsm.out_of(&transition.from).collect();
+        let order = out
+            .iter()
+            .position(|each| each.id == transition.id)
+            .unwrap_or(0);
+        let mut label = match out.len() > 1 {
+            true => format!("{}: ", order + 1),
+            false => String::new(),
+        };
+        label.push_str(match transition.when.trim() {
+            "" if out.len() > 1 => "always",
+            "" => "",
+            when => when,
+        });
+        let set = sets(&transition.outputs);
+        if !set.is_empty() {
+            label = format!("{label} / {set}").trim().to_owned();
+        }
+        let key = match transition.from <= transition.to {
+            true => (transition.from.clone(), transition.to.clone()),
+            false => (transition.to.clone(), transition.from.clone()),
+        };
+        let group = &between[&key];
+        let which = group
+            .iter()
+            .position(|each| each.id == transition.id)
+            .unwrap_or(0);
+        let (start, control, end) = if transition.from == transition.to {
+            // A loop above, each further out.
+            let reach = STATE_RADIUS * 2.6 + 1.6 * which as f64;
+            let side = STATE_RADIUS * 0.7;
+            (
+                (from.0 - side, from.1 - side),
+                (from.0, from.1 - reach - STATE_RADIUS),
+                (from.0 + side, from.1 - side),
+            )
+        } else {
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let length = dx.hypot(dy).max(1e-9);
+            // Bowed to the left of the way it goes, from the line from
+            // the first state of the two to the second: alone it is
+            // straight; with others, each further out on its side.
+            let alone = group.len() == 1;
+            let bow = if alone {
+                0.0
+            } else {
+                1.4 * (which / 2 + 1) as f64
+            };
+            let normal = (-dy / length, dx / length);
+            let middle = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+            let control = (
+                middle.0 + normal.0 * bow * 2.0,
+                middle.1 + normal.1 * bow * 2.0,
+            );
+            let edge = |at: (f64, f64), toward: (f64, f64)| {
+                let (x, y) = (toward.0 - at.0, toward.1 - at.1);
+                let length = x.hypot(y).max(1e-9);
+                (
+                    at.0 + x / length * STATE_RADIUS,
+                    at.1 + y / length * STATE_RADIUS,
+                )
+            };
+            (edge(from, control), control, edge(to, control))
+        };
+        let points: Vec<(f64, f64)> = (0..=16)
+            .map(|step| {
+                let t = f64::from(step) / 16.0;
+                let u = 1.0 - t;
+                (
+                    u * u * start.0 + 2.0 * u * t * control.0 + t * t * end.0,
+                    u * u * start.1 + 2.0 * u * t * control.1 + t * t * end.1,
+                )
+            })
+            .collect();
+        // A third of the way from where it leaves: so that the labels of
+        // two that cross in the middle are apart.
+        let near_start = points[5];
+        let label_at = (near_start.0, near_start.1 - 0.5);
+        things.push(Thing::Transition {
+            id: transition.id.clone(),
+            points,
+            label,
+            label_at,
+        });
+    }
+    things
 }

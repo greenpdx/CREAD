@@ -78,6 +78,7 @@ const SHORTCUTS: [string, string][] = [
   ["Enter", "end a wire in the open"],
   ["Escape, or the right button", "give up the wire, then the tool"],
   ["drag from the palette", "put a block or a port on the sheet; R turns it on the way, Escape gives it up"],
+  ["a state, from the palette", "into a module with nothing in it, makes it a state machine; W then draws a transition from state to state"],
   ["Shift with a press", "add to the selection"],
   ["F", "show everything"],
   ["Ctrl+C, Ctrl+V", "copy what is selected; paste it where the pointer is, in any module"],

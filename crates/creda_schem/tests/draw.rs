@@ -122,7 +122,8 @@ fn count(items: &[Item], wanted: Style) -> usize {
         Item::Line { style, .. }
         | Item::Rect { style, .. }
         | Item::Text { style, .. }
-        | Item::Marker { style, .. } => *style,
+        | Item::Marker { style, .. }
+        | Item::Circle { style, .. } => *style,
     };
     items.iter().filter(|item| style(item) == wanted).count()
 }
@@ -420,7 +421,7 @@ fn what_is_off_screen_is_left_out() {
         for item in &items {
             let at = match item {
                 Item::Rect { x, y, .. } => (*x, *y),
-                Item::Text { at, .. } | Item::Marker { at, .. } => *at,
+                Item::Text { at, .. } | Item::Marker { at, .. } | Item::Circle { at, .. } => *at,
                 Item::Line { .. } | Item::Grid { .. } => continue,
             };
             assert!(

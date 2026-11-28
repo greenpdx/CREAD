@@ -5,7 +5,7 @@ circles, transitions as arrows between them, each arrow with the condition that 
 it. It is placed in a schematic like any module, simulated with the rest, written as
 Verilog, and checked against Icarus as everything else is.
 
-Status: F1 to F3 done; F4 to F7 not started.
+Status: F1 to F3 done; F4 in two parts, the first done; F5 to F7 not started.
 
 ## What a state machine is here
 
@@ -129,3 +129,36 @@ time 0 in Icarus while `din` is 0, and is in CReda too.
 | `creda check` takes a machine; `creda lay-out` leaves one alone | `creda_cli/tests/cli.rs` |
 
 Deliberate breaks: 11, each caught.
+
+## F4a: done, the diagram
+
+F4 is in two parts: F4a draws and edits a machine; F4b finds what is wrong with one as it
+is drawn, and merges states that are the same.
+
+A state dragged from the palette into a module with nothing in it makes the module a
+machine, with a clock `clk` and a reset `rst` made for it; then the palette offers only
+ports and states. The wire tool draws a transition from state to state: a drag, or a press
+on each, or a drag out of a state and back for a loop. A state is a ring with its name and
+what it sets; the start has an arrow into it; two transitions between the same states bow
+apart; a loop is above its state; each is labelled with its place among those out of its
+state, its condition, and what it sets. States, transitions and ports are selected, moved,
+deleted (a state with its transitions, the start passing to the next), copied, pasted and
+undone. The properties are a state's name, outputs and note; a transition's condition, its
+place, and outputs; and with nothing selected, the machine's clock, reset, start, encoding,
+what it does in a code no state has, and its defaults.
+
+Each change to a machine is one `Become` of the module, which the document judges whole
+and undo takes back whole. `crates/creda_schem/src/fsm_edit.rs` holds the edits; the
+scene draws states as `Item::Circle` and transitions as lines along a curve.
+
+| Check | Where |
+| --- | --- |
+| Each gesture, field, refusal and undo | `creda_schem/tests/fsm_editor.rs` |
+| The detector of 1011 drawn by hand in a browser, saved, opened again unchanged | `web/tests/fsm.mjs` |
+| What it drew matches `tests/designs/detector` under Icarus: 5 signals, the state too, power-up X and 0 | `cargo xtask web` |
+
+Deliberate breaks: 10. One was missed, that Escape gave up the tool with the transition;
+the test now sees the tool kept.
+
+Not yet: renaming an input that a condition reads is refused until the condition is
+changed; the conditions are not rewritten with it.

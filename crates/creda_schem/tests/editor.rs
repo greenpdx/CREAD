@@ -82,7 +82,8 @@ fn count(items: &[Item], wanted: Style) -> usize {
         Item::Line { style, .. }
         | Item::Rect { style, .. }
         | Item::Text { style, .. }
-        | Item::Marker { style, .. } => *style,
+        | Item::Marker { style, .. }
+        | Item::Circle { style, .. } => *style,
     };
     items.iter().filter(|item| style(item) == wanted).count()
 }

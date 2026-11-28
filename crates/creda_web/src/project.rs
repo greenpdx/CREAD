@@ -787,6 +787,35 @@ impl Project {
             };
             json!({"tool": tool, "label": label, "summary": summary, "group": group, "preset": preset})
         };
+        // A state machine takes ports and states; a module with nothing
+        // in it yet may become one.
+        let module = self.editor().module();
+        let state = || {
+            entry(
+                "state",
+                "a state of a state machine: drawn in an empty module, it makes the module one",
+                "State machine",
+                false,
+            )
+        };
+        if module.fsm.is_some() {
+            let list = vec![
+                entry(
+                    "port:in",
+                    "an input: a port the module takes a value in by",
+                    "Ports",
+                    false,
+                ),
+                entry(
+                    "port:out",
+                    "an output: a port the module gives a value out by",
+                    "Ports",
+                    false,
+                ),
+                state(),
+            ];
+            return Value::from(list).to_string();
+        }
         let mut list = vec![
             entry(
                 "port:in",
@@ -802,6 +831,9 @@ impl Project {
             ),
             entry("port:inout", "a port that goes both ways", "Ports", false),
         ];
+        if creda_schem::fsm_edit::can_hold(module) {
+            list.push(state());
+        }
         for block in library::blocks() {
             list.push(entry(block.name, block.summary, block.group, false));
         }

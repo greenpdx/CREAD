@@ -61,6 +61,13 @@ pub fn paint(style: Style) -> Paint {
             ..line("#e6edf3", 1.0)
         },
         Style::Error => line("#f85149", 2.0),
+        // A state machine: states filled as bodies are, transitions in
+        // the grey of a name.
+        Style::State => Paint {
+            fill: Some("#18212b"),
+            ..line("#8b949e", 1.5)
+        },
+        Style::Transition => line("#8b949e", 1.5),
         Style::Hover => line("#f0b72f", 1.0),
         // While simulating: bright for 1, dim for 0, red for unknown,
         // blue for driven by nothing.
@@ -180,6 +187,21 @@ pub fn draw(
                     Align::End => "right",
                 });
                 context.fill_text(text, at.0, at.1)?;
+            }
+            // A ring, filled first if its style is, and dashed if that
+            // is how its style draws lines.
+            Item::Circle { at, radius, style } => {
+                let paint = paint(*style);
+                context.begin_path();
+                context.arc(at.0, at.1, *radius, 0.0, std::f64::consts::TAU)?;
+                if let Some(fill) = paint.fill {
+                    context.set_fill_style_str(fill);
+                    context.fill();
+                }
+                context.set_stroke_style_str(paint.color);
+                context.set_line_width(paint.width);
+                context.set_line_dash(if paint.dashed { &dashes } else { &solid })?;
+                context.stroke();
             }
             Item::Marker { at, radius, style } => {
                 context.set_fill_style_str(paint(*style).color);

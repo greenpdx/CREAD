@@ -46,12 +46,19 @@ pub struct Clip {
     nets: Vec<Net>,
     instances: Vec<(Instance, (i32, i32, u16))>,
     wires: Vec<Wire>,
+    /// Of a state machine: states, and the transitions between them.
+    states: Vec<crate::fsm::State>,
+    transitions: Vec<crate::fsm::Transition>,
 }
 
 impl Clip {
     /// How many instances, ports and wires it holds.
     pub fn len(&self) -> usize {
-        self.ports.len() + self.instances.len() + self.wires.len()
+        self.ports.len()
+            + self.instances.len()
+            + self.wires.len()
+            + self.states.len()
+            + self.transitions.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -181,6 +188,12 @@ enum State {
     Wiring {
         points: Vec<Point>,
         start: Anchor,
+        pressed: Option<(f64, f64)>,
+    },
+    /// A transition of a state machine is being drawn from a state. Where
+    /// the button went down, until it comes up.
+    Linking {
+        from: Id,
         pressed: Option<(f64, f64)>,
     },
 }
@@ -432,7 +445,7 @@ impl Editor {
 
     /// True while a wire is being drawn.
     pub fn wiring(&self) -> bool {
-        matches!(self.state, State::Wiring { .. })
+        matches!(self.state, State::Wiring { .. } | State::Linking { .. })
     }
 
     pub fn view(&self) -> &View {
@@ -667,6 +680,19 @@ impl Editor {
     /// What is selected, as a clip to paste; none, with why, if nothing
     /// that can be is.
     pub fn copy(&mut self) -> Option<Clip> {
+        if self.is_machine() {
+            let (states, transitions) =
+                crate::fsm_edit::copied(self.document.module(), &self.selection);
+            if states.is_empty() {
+                self.message = Some("select states to copy".to_owned());
+                return None;
+            }
+            return Some(Clip {
+                states,
+                transitions,
+                ..Clip::default()
+            });
+        }
         let module = self.document.module();
         let places = &module.geometry.places;
         let place = |id: &str| {
@@ -735,6 +761,7 @@ impl Editor {
             nets,
             instances,
             wires,
+            ..Clip::default()
         };
         if clip.is_empty() {
             self.message = Some("select something to copy".to_owned());
@@ -750,6 +777,13 @@ impl Editor {
     pub fn paste(&mut self, clip: &Clip, at_pointer: bool) -> bool {
         if clip.is_empty() {
             self.message = Some("nothing has been copied".to_owned());
+            return false;
+        }
+        if !clip.states.is_empty() {
+            return self.paste_states(clip, at_pointer);
+        }
+        if self.is_machine() {
+            self.message = Some("a state machine takes states, not blocks".to_owned());
             return false;
         }
         // New IDs and names, for everything at once.
@@ -933,6 +967,15 @@ impl Editor {
 
     /// Puts down an instance of a block where the pointer is.
     fn place(&mut self, block: &str, more: bool) {
+        if block == "state" {
+            self.place_state(more);
+            return;
+        }
+        if self.is_machine() {
+            self.message =
+                Some("a state machine holds states; blocks go in a drawing of blocks".to_owned());
+            return;
+        }
         if let Some(why) = self.parts.refused(block) {
             self.message = Some(why.to_owned());
             return;
@@ -968,6 +1011,120 @@ impl Editor {
         ];
         if self.apply(&group) {
             self.put_down(id, more);
+        }
+    }
+
+    /// Whether the module is a state machine.
+    pub fn is_machine(&self) -> bool {
+        self.document.module().fsm.is_some()
+    }
+
+    /// Makes the module `next`, as one step: how a state machine is
+    /// changed.
+    fn become_module(&mut self, next: Module) -> bool {
+        self.apply(&[Command::Become {
+            module: Box::new(next),
+        }])
+    }
+
+    /// New IDs of a kind, none the same as another, for an edit made of
+    /// several new things.
+    fn fresh_ids(&mut self) -> impl FnMut(char) -> Id + '_ {
+        let mut taken: Vec<Id> = Vec::new();
+        move |kind| {
+            let id = self.new_id(kind, &taken);
+            taken.push(id.clone());
+            id
+        }
+    }
+
+    /// Puts down a state where the pointer is. A module with nothing in
+    /// it becomes a state machine.
+    fn place_state(&mut self, more: bool) {
+        let module = self.document.module().clone();
+        let names: Vec<String> = module
+            .fsm
+            .iter()
+            .flat_map(|fsm| fsm.states.iter().map(|state| state.name.clone()))
+            .collect();
+        let name = Self::new_name("s", names.iter().map(String::as_str));
+        let at = self.grid(self.pointer);
+        let (id, made) = {
+            let mut fresh = self.fresh_ids();
+            let id = fresh('s');
+            let made = crate::fsm_edit::add_state(&module, id.clone(), name, at, &mut fresh);
+            (id, made)
+        };
+        match made {
+            Ok(next) => {
+                if self.become_module(next) {
+                    self.put_down(id, more);
+                }
+            }
+            Err(why) => self.message = Some(why),
+        }
+    }
+
+    /// A transition from one state to another, put in and selected.
+    fn link(&mut self, from: &str, to: &str) {
+        let module = self.document.module().clone();
+        let id = self.new_id('t', &[]);
+        match crate::fsm_edit::add_transition(&module, id.clone(), from, to) {
+            Ok(next) => {
+                if self.become_module(next) {
+                    self.put_down(id, false);
+                }
+            }
+            Err(why) => self.message = Some(why),
+        }
+    }
+
+    /// The state at a screen point, if one is there.
+    fn state_at(&self, at: (f64, f64)) -> Option<Id> {
+        match self
+            .scene
+            .pick(self.view.to_sheet(at), PICK / self.view.zoom)
+        {
+            Some(crate::draw::Target::State(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Pastes states and the transitions between them into a state
+    /// machine: at the pointer, or beside where they were.
+    fn paste_states(&mut self, clip: &Clip, at_pointer: bool) -> bool {
+        let corner = clip
+            .states
+            .iter()
+            .fold((i32::MAX, i32::MAX), |corner, state| {
+                (corner.0.min(state.x), corner.1.min(state.y))
+            });
+        let by = match at_pointer {
+            true => {
+                let pointer = self.grid(self.pointer);
+                (pointer.0 - corner.0, pointer.1 - corner.1)
+            }
+            false => (4, 4),
+        };
+        let module = self.document.module().clone();
+        let made = {
+            let mut fresh = self.fresh_ids();
+            crate::fsm_edit::pasted(&module, &clip.states, &clip.transitions, by, &mut fresh)
+        };
+        match made {
+            Ok((next, ids)) => {
+                if !self.become_module(next) {
+                    return false;
+                }
+                self.state = State::Idle;
+                self.set_tool(Tool::Select);
+                self.selection = ids.into_iter().collect();
+                true
+            }
+            Err(why) => {
+                self.message = Some(why);
+                false
+            }
         }
     }
 
@@ -1155,6 +1312,11 @@ impl Editor {
 
     /// Moves everything selected by a number of grid units.
     fn move_selection(&mut self, by: Point) {
+        if self.is_machine() {
+            let next = crate::fsm_edit::move_by(self.document.module(), &self.selection, by);
+            self.become_module(next);
+            return;
+        }
         self.relocate_selection(&|place| (place.x + by.0, place.y + by.1, place.rot), by);
     }
 
@@ -1280,6 +1442,19 @@ impl Editor {
     /// Removes everything selected. An instance goes with its
     /// connections; the wires that reached it stay, with loose ends.
     fn delete_selection(&mut self) {
+        if self.is_machine() {
+            // States and transitions, and ports with their places.
+            let mut next = crate::fsm_edit::remove(self.document.module(), &self.selection);
+            next.ports.retain(|port| !self.selection.contains(&port.id));
+            let selection = &self.selection;
+            next.geometry
+                .places
+                .retain(|place| !selection.contains(&place.of));
+            next.probes
+                .retain(|probe| !(probe.is_own() && selection.contains(&probe.of)));
+            self.become_module(next);
+            return;
+        }
         let module = self.document.module();
         let mut group = Vec::new();
         for wire in module
@@ -1577,6 +1752,24 @@ impl Editor {
             // With shift the tool is kept, to put down another.
             Tool::Place(block) => self.place(&block, shift),
             Tool::Port(dir) => self.place_port(dir, shift),
+            // In a state machine the wire tool draws transitions: from
+            // the state pressed on to the one the button comes up on, or
+            // the next one pressed.
+            Tool::Wire if self.is_machine() => {
+                let at = self.state_at((x, y));
+                match (std::mem::replace(&mut self.state, State::Idle), at) {
+                    (State::Linking { from, .. }, Some(to)) => self.link(&from, &to),
+                    (_, Some(from)) => {
+                        self.state = State::Linking {
+                            from,
+                            pressed: Some((x, y)),
+                        }
+                    }
+                    (_, None) => {
+                        self.message = Some("a transition goes from a state to a state".to_owned());
+                    }
+                }
+            }
             Tool::Wire => {
                 if matches!(self.state, State::Wiring { .. }) {
                     self.wire_to((x, y), false);
@@ -1660,7 +1853,7 @@ impl Editor {
         // With the select tool it asks for a menu, for what is under
         // the pointer: that alone is selected, unless it is already.
         if let Some(at) = self.right.take() {
-            if matches!(self.state, State::Wiring { .. }) {
+            if matches!(self.state, State::Wiring { .. } | State::Linking { .. }) {
                 self.state = State::Idle;
             } else if self.tool != Tool::Select {
                 self.set_tool(Tool::Select);
@@ -1715,6 +1908,22 @@ impl Editor {
             }
             // A press let go where it was. On an input of a module that
             // is being simulated, that is a press of the input.
+            // Let go on another state, or dragged back to its own, the
+            // transition is made; let go where it began, it waits for a
+            // press on the state it goes to.
+            State::Linking { from, pressed } => {
+                let dragged = pressed.is_some_and(|at| (x - at.0).hypot(y - at.1) > DRAG);
+                match self.state_at((x, y)) {
+                    Some(to) if dragged || to != from => self.link(&from, &to),
+                    _ if dragged => {}
+                    _ => {
+                        self.state = State::Linking {
+                            from,
+                            pressed: None,
+                        }
+                    }
+                }
+            }
             State::Pressed { .. } => {
                 let module = self.document.module();
                 let mut selected = self.selection.iter();
@@ -1734,7 +1943,7 @@ impl Editor {
 
     /// A key. Returns whether it meant anything here.
     pub fn key(&mut self, key: &str, ctrl: bool, shift: bool) -> bool {
-        let wiring = matches!(self.state, State::Wiring { .. });
+        let wiring = matches!(self.state, State::Wiring { .. } | State::Linking { .. });
         self.message = None;
         match (key, ctrl) {
             ("z", true) | ("Z", true) if !shift => {
@@ -1754,7 +1963,7 @@ impl Editor {
                 }
                 self.message = None;
             }
-            ("Enter", _) if wiring => {
+            ("Enter", _) if matches!(self.state, State::Wiring { .. }) => {
                 // Ends the wire at its last corner, in the open.
                 let State::Wiring { points, start, .. } =
                     std::mem::replace(&mut self.state, State::Idle)
@@ -1805,7 +2014,7 @@ impl Editor {
             selection: self.selection.iter().cloned().collect(),
             hover,
             message: self.message.clone(),
-            wiring: matches!(self.state, State::Wiring { .. }),
+            wiring: matches!(self.state, State::Wiring { .. } | State::Linking { .. }),
             can_undo: self.document.can_undo(),
             can_redo: self.document.can_redo(),
         }
@@ -1870,6 +2079,15 @@ impl Editor {
             }
         }
         match &self.tool {
+            // A state: a ring where it would go.
+            Tool::Place(block) if !self.away && block == "state" => {
+                let at = self.grid(self.pointer);
+                items.push(Item::Circle {
+                    at: screen(at),
+                    radius: crate::draw::STATE_RADIUS * self.view.zoom,
+                    style: Style::Preview,
+                });
+            }
             Tool::Place(block) if !self.away => {
                 let (of, params) = Self::placed_as(block);
                 let ghost = Instance {
@@ -1907,6 +2125,27 @@ impl Editor {
                             style: Style::Preview,
                         });
                     }
+                }
+            }
+            // A transition being drawn: a line from its state to the
+            // pointer, and the state a press would end it on.
+            Tool::Wire if self.is_machine() => {
+                let fsm = self.document.module().fsm.as_ref().expect("a machine");
+                if let State::Linking { from, .. } = &self.state
+                    && let Some(state) = fsm.state(from)
+                {
+                    items.push(Item::Line {
+                        from: screen((state.x, state.y)),
+                        to: self.pointer,
+                        style: Style::Preview,
+                    });
+                }
+                if let Some(state) = self.state_at(self.pointer).and_then(|id| fsm.state(&id)) {
+                    items.push(Item::Circle {
+                        at: screen((state.x, state.y)),
+                        radius: (crate::draw::STATE_RADIUS + 0.2) * self.view.zoom,
+                        style: Style::Hover,
+                    });
                 }
             }
             Tool::Wire => {
@@ -2543,6 +2782,35 @@ impl Editor {
         };
 
         let mut selected = self.selection.iter();
+        // Of a state machine: a state, a transition.
+        if let (Some(id), None, Some(fsm)) = (
+            selected.clone().next(),
+            selected.clone().nth(1),
+            &module.fsm,
+        ) {
+            if let Some(state) = fsm.state(id) {
+                return Properties {
+                    title: format!("state {}", state.name),
+                    id: id.clone(),
+                    fields: crate::fsm_edit::state_fields(module, state),
+                };
+            }
+            if let Some(transition) = fsm.transitions.iter().find(|each| each.id == *id) {
+                let name = |id: &str| {
+                    fsm.state(id)
+                        .map_or(id.to_owned(), |state| state.name.clone())
+                };
+                return Properties {
+                    title: format!(
+                        "transition {} to {}",
+                        name(&transition.from),
+                        name(&transition.to)
+                    ),
+                    id: id.clone(),
+                    fields: crate::fsm_edit::transition_fields(module, transition),
+                };
+            }
+        }
         let (Some(id), None) = (selected.next(), selected.next()) else {
             // Several wires of one net are that net.
             if let Some(id) = self.selected_signal() {
@@ -2575,6 +2843,9 @@ impl Editor {
                 hint: "name".to_owned(),
                 ..text("new-param", "new parameter", "")
             });
+            // A state machine's own: its clock, reset, start, encoding
+            // and defaults.
+            fields.extend(crate::fsm_edit::machine_fields(module));
             return Properties {
                 title: format!("module {}", module.name),
                 id: Id::new(),
@@ -2736,6 +3007,16 @@ impl Editor {
     /// refused, says why in the message and returns false.
     pub fn set(&mut self, id: &str, key: &str, value: &str) -> bool {
         self.message = None;
+        // A field of a state machine, a state or a transition.
+        if let Some(made) = crate::fsm_edit::set(self.document.module(), id, key, value) {
+            return match made {
+                Ok(next) => self.become_module(next),
+                Err(why) => {
+                    self.message = Some(why);
+                    false
+                }
+            };
+        }
         let value = value.trim();
         let expr = |text: &str| Expr::parse(text).map_err(|error| error.to_string());
         let identifier = |name: &str| {

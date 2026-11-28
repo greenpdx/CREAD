@@ -530,6 +530,14 @@ fn web() -> Result<()> {
     for name in ["counter", "mini_alu"] {
         project_in(&drawn.join(name), name)?;
     }
+    // A state machine drawn by hand: it must behave as the Verilog of
+    // `detector` does, its state too.
+    println!("web: draw the detector of 1011 as a state machine in a browser");
+    run(Command::new("node")
+        .arg("tests/fsm.mjs")
+        .arg(&drawn)
+        .current_dir(&app))?;
+    project_in(&drawn.join("detector"), "detector")?;
     // A hierarchy drawn two ways: from the bottom up, and flat and then
     // made into blocks. Each must behave as the Verilog of `levels`
     // does; and the first, whose names are the Verilog's at every
