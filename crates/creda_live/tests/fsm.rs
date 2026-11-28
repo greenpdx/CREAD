@@ -663,3 +663,223 @@ fn a_run_covers_the_states_and_transitions_it_goes_through() {
     cover.update(&session, &module);
     assert!(cover.transitions.is_empty());
 }
+
+/// The sums of products of the maps of machines made at random, written
+/// as Verilog, against a `case` written for each machine by its own
+/// path, under Icarus: for every state and every value of the inputs,
+/// the next state's code and the outputs.
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn the_equations_of_the_maps_are_as_verilog_has_the_machine() {
+    use creda_schem::fsm_analysis::analyse;
+    use creda_schem::fsm_tables::{tables, written};
+    let mut rng = Rng(53);
+    let (mut source, mut bench) = (String::new(), String::from("module tb;\n  initial begin\n"));
+    let mut ours = Vec::new();
+    let mut machines = 0;
+    for number in 0..300 {
+        let module = machine(&mut rng, number);
+        let fsm = module.fsm.as_ref().unwrap();
+        let found = tables(&module, fsm, &analyse(&module, fsm).unwrap());
+        if found.maps.is_empty() {
+            continue;
+        }
+        machines += 1;
+        let (width, codes) = creda_schem::lower_fsm::codes(fsm);
+        let w = width - 1;
+        // The equations: the state's bits as q[...].
+        let names: Vec<String> = found
+            .variables
+            .iter()
+            .map(|name| match name.strip_prefix('q') {
+                Some(bit) if bit.parse::<u32>().is_ok() => format!("q[{bit}]"),
+                _ => name.clone(),
+            })
+            .collect();
+        writeln!(
+            source,
+            "module e{number}(input [{w}:0] q, input a, input b, input [2:0] c, output [{w}:0] next, output y, output [3:0] z);"
+        )
+        .unwrap();
+        for map in &found.maps {
+            let target = match map.name.as_str() {
+                "y" => "y".to_owned(),
+                other => other.to_owned(),
+            };
+            writeln!(
+                source,
+                "  assign {target} = {};",
+                written(&map.terms, &names).replace('!', "~")
+            )
+            .unwrap();
+        }
+        source.push_str("endmodule\n");
+        // The case, of the number of the state.
+        let index = |id: &str| fsm.states.iter().position(|state| state.id == id).unwrap();
+        let cond = |text: &str| match text.trim() {
+            "" => "1'b1".to_owned(),
+            text => parse(text).unwrap().verilog(),
+        };
+        let value = |text: &str| parse(text).unwrap().verilog();
+        writeln!(
+            source,
+            "module m{number}(input [7:0] st, input a, input b, input [2:0] c, output reg [{w}:0] next, output reg y, output reg [3:0] z);\n  always @* begin"
+        )
+        .unwrap();
+        for (name, _) in OUTPUTS {
+            let default = fsm
+                .defaults
+                .get(&format!("p_{name}"))
+                .map_or("0".to_owned(), |text| value(text));
+            writeln!(source, "    {name} = {default};").unwrap();
+        }
+        source.push_str("    next = 0;\n    case (st)\n");
+        for (n, state) in fsm.states.iter().enumerate() {
+            let mut body = format!(" next = {width}'d{};", codes[n]);
+            for (id, text) in &state.outputs {
+                write!(body, " {} = {};", &id[2..], value(text)).unwrap();
+            }
+            let arms: Vec<String> = fsm
+                .out_of(&state.id)
+                .map(|t| {
+                    let sets: String = t
+                        .outputs
+                        .iter()
+                        .map(|(id, text)| format!(" {} = {};", &id[2..], value(text)))
+                        .collect();
+                    format!(
+                        "if ({}) begin next = {width}'d{};{sets} end",
+                        cond(&t.when),
+                        codes[index(&t.to)]
+                    )
+                })
+                .collect();
+            if !arms.is_empty() {
+                write!(body, " {}", arms.join(" else ")).unwrap();
+            }
+            writeln!(source, "      {n}: begin{body} end").unwrap();
+        }
+        source.push_str("    endcase\n  end\nendmodule\n");
+        // Every state, every value of the inputs.
+        writeln!(
+            bench,
+            "  end\n  reg [7:0] st{number}; reg [{w}:0] q{number}; reg a{number}, b{number}; reg [2:0] c{number};\n  wire [{w}:0] en{number}, mn{number}; wire ey{number}, my{number}; wire [3:0] ez{number}, mz{number};\n  e{number} ue{number}(q{number}, a{number}, b{number}, c{number}, en{number}, ey{number}, ez{number});\n  m{number} um{number}(st{number}, a{number}, b{number}, c{number}, mn{number}, my{number}, mz{number});\n  initial begin"
+        )
+        .unwrap();
+        for (n, code) in codes.iter().enumerate() {
+            for inputs in 0..32u32 {
+                let (a, b, c) = (inputs >> 4 & 1, inputs >> 3 & 1, inputs & 7);
+                writeln!(
+                    bench,
+                    "    #1 st{number} = {n}; q{number} = {code}; a{number} = {a}; b{number} = {b}; c{number} = {c};\n    #1 $display(\"%b %b %b %b %b %b\", en{number}, mn{number}, ey{number}, my{number}, ez{number}, mz{number});"
+                )
+                .unwrap();
+                ours.push(());
+            }
+        }
+    }
+    bench.push_str("  end\nendmodule\n");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fsm_maps");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("tb.v");
+    std::fs::write(&file, format!("{source}{bench}")).unwrap();
+    let compiled = dir.join("tb.vvp");
+    let built = Command::new("iverilog")
+        .args(["-g2012", "-o"])
+        .arg(&compiled)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = Command::new("vvp")
+        .arg("-n")
+        .arg(&compiled)
+        .output()
+        .unwrap();
+    let lines: Vec<String> = String::from_utf8_lossy(&run.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines.len(), ours.len());
+    for line in &lines {
+        let parts: Vec<&str> = line.split(' ').collect();
+        assert!(
+            parts[0] == parts[1] && parts[2] == parts[3] && parts[4] == parts[5],
+            "equations against the case: {line}"
+        );
+    }
+    assert!(machines > 150, "{machines}");
+    println!(
+        "state machines: the equations of the maps of {machines} made at random, {} states and values of the inputs, the same as Verilog under Icarus",
+        lines.len()
+    );
+}
+
+/// The state table, against a run: at every step of runs of machines
+/// made at random, the outputs are what the table has for the state and
+/// the inputs, and at each rising edge of the clock the state goes where
+/// the table says.
+#[test]
+fn the_state_table_is_what_a_run_does() {
+    use creda_schem::fsm_analysis::analyse;
+    let mut rng = Rng(67);
+    let (mut outputs_checked, mut edges_checked) = (0, 0);
+    for number in 0..150 {
+        let module = machine(&mut rng, number);
+        let fsm = module.fsm.as_ref().unwrap();
+        let Some(reset) = fsm.reset.clone() else {
+            continue;
+        };
+        let found = analyse(&module, fsm).unwrap();
+        let codes = creda_schem::lower_fsm::codes(fsm).1;
+        let mut session = Session::new(&project(module.clone()), PowerUp::X).unwrap();
+        let idle = u64::from(reset.low);
+        let mut now: BTreeMap<String, u64> = BTreeMap::new();
+        for pin in ["clk", "rst", "a", "b", "c"] {
+            let value = if pin == "rst" { idle } else { 0 };
+            session.set_text(pin, &value.to_string()).unwrap();
+            now.insert(pin.to_owned(), value);
+        }
+        // Where the state and the inputs are in the table.
+        let place = |session: &Session, now: &BTreeMap<String, u64>| {
+            let code = session.value_of("state").unwrap().to_u64()?;
+            let state = codes.iter().position(|each| *each == code)?;
+            let way = found
+                .values
+                .iter()
+                .position(|way| way.iter().all(|(name, value)| now[name] == *value))?;
+            Some((state, way))
+        };
+        for (pin, value) in steps(&mut rng, &module, 300) {
+            let before = place(&session, &now);
+            let rising = pin == "clk" && value == 1 && now["clk"] == 0;
+            let resetting = now["rst"] != idle;
+            session.set_text(&pin, &value.to_string()).unwrap();
+            now.insert(pin, value);
+            if let (true, false, Some((state, way))) = (rising, resetting, before) {
+                let code = session.value_of("state").unwrap().to_u64();
+                assert_eq!(code, Some(codes[found.goes[state][way]]), "{}", module.name);
+                edges_checked += 1;
+            }
+            if let Some((state, way)) = place(&session, &now) {
+                let shown: Vec<u64> = ["y", "z"]
+                    .iter()
+                    .map(|name| session.value_of(name).unwrap().to_u64().unwrap())
+                    .collect();
+                assert_eq!(shown, found.shows[state][way], "{}", module.name);
+                outputs_checked += 1;
+            }
+        }
+    }
+    assert!(
+        outputs_checked > 10_000 && edges_checked > 2_000,
+        "{outputs_checked} {edges_checked}"
+    );
+    println!(
+        "state machines: the state table, against runs: {outputs_checked} outputs and {edges_checked} edges, the same"
+    );
+}

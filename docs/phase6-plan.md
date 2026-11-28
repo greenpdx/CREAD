@@ -5,7 +5,7 @@ circles, transitions as arrows between them, each arrow with the condition that 
 it. It is placed in a schematic like any module, simulated with the rest, written as
 Verilog, and checked against Icarus as everything else is.
 
-Status: F1 to F5 done; F6 and F7 not started.
+Status: F1 to F6 done; F7 not started.
 
 ## What a state machine is here
 
@@ -211,3 +211,34 @@ condition held just before it, unless the reset was active.
 Deliberate breaks: 10. Two were missed: a reset at an edge was taken for a transition, seen
 now with a reset mid-run; and a guard against a rise of the clock where the last look
 ended, which cannot happen, and is gone.
+
+## F6: done, a machine in tables and maps
+
+"Tables and maps", in a machine's properties, opens a panel over its diagram:
+
+- the state table, each state on each way of the inputs to the next state and outputs,
+  when there are 32 ways or fewer; and the same by the states' codes;
+- a Karnaugh map of each bit of the next state and of each output, up to six variables,
+  the bits of the state the highest first and then of the inputs, in Gray order, a code no
+  state has "don't care" (`x`); under each, its sum of products, "at least cost" when the
+  search shows it: fewest products, then fewest literals. Beyond six variables the
+  equations alone, to ten;
+- the encodings side by side: binary, Gray and one-hot, each with its flip-flops and the
+  products and literals of its maps' sums of products. (The cells CReda makes are the
+  same in number for each: it finds a state by comparing its whole code, whatever the
+  encoding. What an encoding costs is in its equations.)
+- the codes no state has, and where each leads: it stays, or goes to the start.
+
+`crates/creda_schem/src/fsm_tables.rs` builds them from what trying the machine found;
+prime implicants by merging terms a bit apart, essential primes first, then a search of
+covers with a budget, beyond which a short cover is found greedily and said not to be
+least.
+
+| Check | Where |
+| --- | --- |
+| The detector's tables and equations, worked out by hand; codes no state has as "don't care", and where they lead; a cyclic function's least cover; each map against its table, on machines changed at random | `creda_schem/tests/fsm_tables.rs` |
+| The equations of the maps of 286 machines made at random, as Verilog, against a `case` written for each by its own path, under Icarus: 35,232 states and ways of the inputs, the same | `creda_live/tests/fsm.rs`, in `cargo xtask blocks` |
+| The state table against runs: 35,816 outputs and 5,613 edges of the clock as it says | `creda_live/tests/fsm.rs` |
+| In a browser: the detector's tables, maps, equations and encodings; one-hot, its codes no state has, and safe | `web/tests/fsm_tables.mjs` |
+
+Deliberate breaks: 10, each caught.

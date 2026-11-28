@@ -12,6 +12,7 @@ interface Status {
   hover: string | null;
   message: string | null;
   wiring: boolean;
+  machine: boolean;
   canUndo: boolean;
   canRedo: boolean;
   instances: number;
@@ -209,6 +210,12 @@ function paint() {
     modules.value = JSON.parse(project.modules()) as ModuleEntry[];
     palette.value = JSON.parse(project.palette()) as PaletteEntry[];
     properties.value = JSON.parse(project.properties()) as Properties;
+    // Open, the tables follow the machine as it is changed; on another
+    // module, they close.
+    if (tablesOpen.value) {
+      tables.value = now.machine ? (JSON.parse(project.machine_tables()) as MachineTables | null) : null;
+      tablesOpen.value = now.machine;
+    }
     problems.value = JSON.parse(project.problems()) as Problem[];
     // The rows of the waveform are the probes of the top module.
     if (wave) {
@@ -422,6 +429,66 @@ function up(event: PointerEvent) {
 type MenuItem = { label: string; key: string; ctrl: boolean; shift: boolean; shown: string; on: boolean } | null;
 type Menu = { x: number; y: number; items: MenuItem[] };
 const menu = ref<Menu | null>(null);
+
+// ---- a state machine set out in tables ----
+
+interface MachineTables {
+  every_way: boolean;
+  width: number;
+  variables: string[];
+  ways: string[];
+  outputs: [string, number][];
+  rows: { name: string; code: number; cells: { next: string; code: number; shows: number[] }[] }[];
+  maps: { name: string; ones: number[]; dont_care: number[]; equation: string; least: boolean }[];
+  unused: [number, string][];
+  more_unused: number;
+  encodings: [string, number, [number, number] | null][];
+}
+/// Whether the tables are open, and what they are now.
+const tablesOpen = ref(false);
+const tables = ref<MachineTables | null>(null);
+/// The most ways of the inputs set out in the state table.
+const MOST_WAYS = 32;
+
+function toggleTables() {
+  tablesOpen.value = !tablesOpen.value;
+  tables.value = tablesOpen.value && project ? (JSON.parse(project.machine_tables()) as MachineTables | null) : null;
+}
+
+/// A code in binary, as wide as the state is.
+function binary(code: number, width: number): string {
+  return code.toString(2).padStart(width, "0");
+}
+
+/// What a row of the state table shows in a cell: the outputs, by name.
+function shows(values: number[]): string {
+  return (tables.value?.outputs ?? []).map(([name], place) => `${name}=${values[place]}`).join(" ");
+}
+
+/// The Gray code sequence of so many bits: 0, 1, 3, 2, ...
+function grayOrder(bits: number): number[] {
+  return Array.from({ length: 1 << bits }, (_, number) => number ^ (number >> 1));
+}
+
+/// A map set out: the variables down its side and across its top, each
+/// in Gray order, and each cell 1, 0, or x for "don't care".
+function kmap(map: MachineTables["maps"][number]) {
+  const count = tables.value?.variables.length ?? 0;
+  const across = Math.ceil(count / 2);
+  const down = count - across;
+  const ones = new Set(map.ones);
+  const dontCare = new Set(map.dont_care);
+  const value = (minterm: number) => (ones.has(minterm) ? "1" : dontCare.has(minterm) ? "x" : "0");
+  return {
+    side: (tables.value?.variables ?? []).slice(0, down).join(" "),
+    top: (tables.value?.variables ?? []).slice(down).join(" "),
+    columns: grayOrder(across).map((column) => binary(column, across)),
+    rows: grayOrder(down).map((row) => ({
+      label: down > 0 ? binary(row, down) : "",
+      cells: grayOrder(across).map((column) => value((row << across) | column)),
+    })),
+  };
+}
 const menuBox = ref<HTMLElement | null>(null);
 
 function openMenu(asked: Menu, event: PointerEvent) {
@@ -1308,6 +1375,72 @@ onBeforeUnmount(() => {
         @dblclick="twice"
         @contextmenu.prevent
       />
+      <section v-if="tablesOpen && tables" id="tables">
+        <button type="button" class="close" title="Close the tables" @click="toggleTables">×</button>
+        <h3>State table</h3>
+        <p v-if="tables.ways.length > MOST_WAYS" class="note">{{ tables.ways.length }} ways of the inputs: too many to set out.</p>
+        <table v-else id="state-table">
+          <tr>
+            <th>state</th>
+            <th v-for="way in tables.ways" :key="way">{{ way || "always" }}</th>
+          </tr>
+          <tr v-for="row in tables.rows" :key="row.name" :data-state="row.name">
+            <th>{{ row.name }}</th>
+            <td v-for="(cell, place) in row.cells" :key="place">{{ cell.next }}<template v-if="tables.outputs.length > 0"> / {{ shows(cell.shows) }}</template></td>
+          </tr>
+        </table>
+        <h3>The same, by code</h3>
+        <table v-if="tables.ways.length <= MOST_WAYS" id="code-table">
+          <tr>
+            <th>{{ tables.variables.slice(0, tables.width).join(" ") }}</th>
+            <th v-for="way in tables.ways" :key="way">{{ way || "always" }}</th>
+          </tr>
+          <tr v-for="row in tables.rows" :key="row.name">
+            <th>{{ binary(row.code, tables.width) }}</th>
+            <td v-for="(cell, place) in row.cells" :key="place">{{ binary(cell.code, tables.width) }}<template v-if="tables.outputs.length > 0"> / {{ cell.shows.join(" ") }}</template></td>
+          </tr>
+        </table>
+        <h3>Maps</h3>
+        <p v-if="tables.maps.length === 0" class="note">{{ tables.every_way ? `${tables.variables.length} variables: too many to map` : "the inputs are too wide to try every way" }}</p>
+        <div class="maps">
+          <figure v-for="map in tables.maps" :key="map.name" :data-map="map.name">
+            <figcaption>{{ map.name }}</figcaption>
+            <table v-if="tables.variables.length <= 6" class="kmap">
+              <tr>
+                <th>{{ kmap(map).side }} \ {{ kmap(map).top }}</th>
+                <th v-for="column in kmap(map).columns" :key="column">{{ column }}</th>
+              </tr>
+              <tr v-for="row in kmap(map).rows" :key="row.label">
+                <th>{{ row.label }}</th>
+                <td v-for="(cell, place) in row.cells" :key="place" :class="cell === '1' ? 'one' : cell === 'x' ? 'any' : ''">{{ cell }}</td>
+              </tr>
+            </table>
+            <code class="equation">{{ map.name }} = {{ map.equation }}</code>
+            <span class="note">{{ map.least ? "at least cost" : "a short cover, not shown to be least" }}</span>
+          </figure>
+        </div>
+        <h3>Encodings</h3>
+        <table id="encodings">
+          <tr>
+            <th>encoding</th>
+            <th>flip-flops</th>
+            <th>products</th>
+            <th>literals</th>
+          </tr>
+          <tr v-for="[name, flops, cost] in tables.encodings" :key="name" :data-encoding="name">
+            <th>{{ name }}</th>
+            <td>{{ flops }}</td>
+            <td>{{ cost ? cost[0] : "–" }}</td>
+            <td>{{ cost ? cost[1] : "–" }}</td>
+          </tr>
+        </table>
+        <h3>Codes no state has</h3>
+        <p v-if="tables.unused.length === 0" class="note">none: every code is a state's</p>
+        <ul v-else id="unused">
+          <li v-for="[code, leads] in tables.unused" :key="code">{{ binary(code, tables.width) }}: {{ leads }}</li>
+          <li v-if="tables.more_unused > 0">and {{ tables.more_unused }} more</li>
+        </ul>
+      </section>
       <div v-if="menu" id="menu" ref="menuBox" role="menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }" @contextmenu.prevent @wheel.prevent="closeMenu">
         <template v-for="(item, index) in menu.items" :key="index">
           <hr v-if="item === null" />
@@ -1356,6 +1489,7 @@ onBeforeUnmount(() => {
     <aside id="right">
       <section id="properties">
         <h2>{{ properties?.title }}</h2>
+        <button v-if="status?.machine" id="machine-tables" type="button" :class="{ on: tablesOpen }" title="The state table, the Karnaugh maps and their equations, the encodings side by side, and the codes no state has" @click="toggleTables">Tables and maps</button>
         <label v-for="field in properties?.fields" :key="`${properties?.id} ${field.key} ${field.label}`" :data-field="field.key || field.label">
           <span>{{ field.label }}</span>
           <output v-if="field.fixed">{{ field.value }}</output>
@@ -1527,6 +1661,56 @@ aside {
 }
 #sheet {
   position: relative;
+}
+#tables {
+  position: absolute;
+  inset: 8px;
+  z-index: 5;
+  overflow: auto;
+  padding: 0.5rem 1rem 1rem;
+  border: 1px solid #26303a;
+  border-radius: 6px;
+  background: #101418;
+  font-size: 0.85rem;
+}
+#tables h3 {
+  margin: 1rem 0 0.4rem;
+  font-size: 0.9rem;
+}
+#tables table {
+  border-collapse: collapse;
+}
+#tables th,
+#tables td {
+  padding: 0.15rem 0.5rem;
+  border: 1px solid #26303a;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+#tables .close {
+  float: right;
+}
+#tables .maps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+#tables figure {
+  margin: 0;
+}
+#tables .kmap td {
+  text-align: center;
+  min-width: 1.5rem;
+}
+#tables .kmap td.one {
+  background: #1f3a25;
+}
+#tables .kmap td.any {
+  color: #8b949e;
+}
+#tables .equation {
+  display: block;
+  margin-top: 0.3rem;
 }
 #menu {
   position: absolute;

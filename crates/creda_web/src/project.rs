@@ -1008,6 +1008,57 @@ impl Project {
 
     /// What is unfinished or wrong, as JSON: a sentence each, and where
     /// on the sheet it is, if it is anywhere.
+    /// The state machine on screen set out in tables, as JSON: the
+    /// state table, the maps with their sums of products, the codes no
+    /// state has, and the encodings side by side; `null` if it is not a
+    /// machine, or cannot be tried.
+    pub fn machine_tables(&self) -> String {
+        let editor = self.editor();
+        let module = editor.module();
+        let (Some(fsm), Some(analysis)) = (&module.fsm, editor.analysis()) else {
+            return "null".to_owned();
+        };
+        let tables = creda_schem::fsm_tables::tables(module, fsm, &analysis);
+        let rows: Vec<Value> = tables
+            .rows
+            .iter()
+            .map(|row| {
+                let cells: Vec<Value> = row
+                    .cells
+                    .iter()
+                    .map(|(next, code, shows)| json!({"next": next, "code": code, "shows": shows}))
+                    .collect();
+                json!({"name": row.name, "code": row.code, "cells": cells})
+            })
+            .collect();
+        let maps: Vec<Value> = tables
+            .maps
+            .iter()
+            .map(|map| {
+                json!({
+                    "name": map.name,
+                    "ones": map.ones,
+                    "dont_care": map.dont_care,
+                    "equation": creda_schem::fsm_tables::written(&map.terms, &tables.variables),
+                    "least": map.least,
+                })
+            })
+            .collect();
+        json!({
+            "every_way": analysis.every_way,
+            "width": tables.width,
+            "variables": tables.variables,
+            "ways": tables.ways,
+            "outputs": tables.outputs,
+            "rows": rows,
+            "maps": maps,
+            "unused": tables.unused,
+            "more_unused": tables.more_unused,
+            "encodings": tables.encodings,
+        })
+        .to_string()
+    }
+
     pub fn problems(&self) -> String {
         let list: Vec<Value> = self
             .problem_list()
@@ -1374,6 +1425,8 @@ impl Project {
             "hover": status.hover,
             "message": status.message.or_else(|| self.work.message().map(str::to_owned)),
             "wiring": status.wiring,
+            // Whether the module on screen is a state machine.
+            "machine": module.fsm.is_some(),
             "canUndo": self.work.can_undo(),
             "canRedo": self.work.can_redo(),
             "instances": module.instances.len(),
@@ -1464,7 +1517,7 @@ mod tests {
         let mut project = sample();
         assert_eq!(
             json(&project.status()),
-            json!({"module": "counter", "tool": "select", "selection": [], "hover": null, "message": null, "wiring": false, "canUndo": false, "canRedo": false, "instances": 4, "wires": 9, "nets": 2, "revision": 0, "path": [], "trail": [{"name": "counter", "of": "counter"}], "ways": []})
+            json!({"module": "counter", "tool": "select", "selection": [], "hover": null, "message": null, "wiring": false, "machine": false, "canUndo": false, "canRedo": false, "instances": 4, "wires": 9, "nets": 2, "revision": 0, "path": [], "trail": [{"name": "counter", "of": "counter"}], "ways": []})
         );
         // Select the clock port and try to delete it.
         let zoom = project.zoom();

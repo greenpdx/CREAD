@@ -49,6 +49,15 @@ pub struct Analysis {
     /// going to states that are the same. Each group in the order of the
     /// states. Found only when the inputs were tried every way.
     pub same: Vec<Vec<Id>>,
+    /// The inputs read, by name and width, in order of name; each way
+    /// they were tried; the outputs by name and width; and in each state
+    /// on each way, the number of the state it goes to and the value of
+    /// each output.
+    pub read: Vec<(String, u32)>,
+    pub values: Vec<BTreeMap<String, u64>>,
+    pub outputs: Vec<(String, u32)>,
+    pub goes: Vec<Vec<usize>>,
+    pub shows: Vec<Vec<Vec<u64>>>,
 }
 
 /// SplitMix64, for the ways tried at random: the same every time.
@@ -227,9 +236,19 @@ pub fn analyse(module: &Module, fsm: &Fsm) -> Option<Analysis> {
     };
     let start = index.get(fsm.start.as_str()).copied()?;
     let from_start = reach(start);
+    let names: BTreeMap<&str, &str> = module
+        .ports
+        .iter()
+        .map(|port| (port.id.as_str(), port.name.as_str()))
+        .collect();
     let mut analysis = Analysis {
         every_way,
         ways: ways.len(),
+        read: read_inputs.clone(),
+        outputs: outputs
+            .iter()
+            .map(|(id, bits)| (names[id.as_str()].to_owned(), *bits))
+            .collect(),
         ..Analysis::default()
     };
     for (s, state) in fsm.states.iter().enumerate() {
@@ -313,5 +332,8 @@ pub fn analyse(module: &Module, fsm: &Fsm) -> Option<Analysis> {
             !like_start.iter().any(|s| seen[*s])
         });
     }
+    analysis.values = ways;
+    analysis.goes = goes;
+    analysis.shows = shows;
     Some(analysis)
 }

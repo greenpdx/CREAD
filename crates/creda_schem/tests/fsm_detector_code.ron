@@ -1,0 +1,38 @@
+Module(
+  name: "detector",
+  note: "Finds 1011, overlapping allowed: found is 1 on its last bit, and code says how much of it has been seen. rst on the clock starts it again.",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_din", name: "din", dir: In, width: 1),
+    Port(id: "p_code", name: "code", dir: Out, width: 2),
+    Port(id: "p_found", name: "found", dir: Out, width: 1),
+  ],
+  instances: [],
+  nets: [],
+  fsm: Fsm(
+    clock: "p_clk",
+    reset: Reset(port: "p_rst"),
+    start: "s_none",
+    defaults: {"p_code": "0", "p_found": "0"},
+    states: [
+      State(id: "s_none", name: "none", x: 4, y: 4, outputs: {"p_code": "0"}, note: "seen nothing"),
+      State(id: "s_one", name: "one", x: 20, y: 4, outputs: {"p_code": "1"}),
+      State(id: "s_onezero", name: "one_zero", x: 20, y: 18, outputs: {"p_code": "2"}),
+      State(id: "s_onezeroone", name: "one_zero_one", x: 4, y: 18, outputs: {"p_code": "3"}),
+    ],
+    transitions: [
+      Transition(id: "t_a", from: "s_none", to: "s_one", when: "din"),
+      Transition(id: "t_b", from: "s_one", to: "s_onezero", when: "!din"),
+      Transition(id: "t_c", from: "s_onezero", to: "s_onezeroone", when: "din"),
+      Transition(id: "t_d", from: "s_onezero", to: "s_none"),
+      Transition(id: "t_e", from: "s_onezeroone", to: "s_one", when: "din", outputs: {"p_found": "1"}),
+      Transition(id: "t_f", from: "s_onezeroone", to: "s_onezero"),
+    ],
+  ),
+  geometry: Geometry(
+    places: [],
+    wires: [],
+  ),
+)

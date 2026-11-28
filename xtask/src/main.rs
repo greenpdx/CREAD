@@ -538,6 +538,10 @@ fn web() -> Result<()> {
         .arg(&drawn)
         .current_dir(&app))?;
     project_in(&drawn.join("detector"), "detector")?;
+    println!("web: a state machine set out in tables and maps, in a browser");
+    run(Command::new("node")
+        .arg("tests/fsm_tables.mjs")
+        .current_dir(&app))?;
     println!("web: a state machine simulated inside a schematic, in a browser");
     run(Command::new("node")
         .arg("tests/fsm_sim.mjs")

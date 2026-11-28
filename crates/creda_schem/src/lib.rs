@@ -14,6 +14,7 @@ pub mod file;
 pub mod fsm;
 pub mod fsm_analysis;
 pub mod fsm_edit;
+pub mod fsm_tables;
 pub mod generate;
 pub mod geometry;
 pub mod index;
