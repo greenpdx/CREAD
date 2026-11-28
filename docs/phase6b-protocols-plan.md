@@ -12,7 +12,7 @@ and is checked against it under Icarus on every port. And each is checked talkin
 itself: a UART's sender to its receiver, an SPI master to a slave, an I2C master to a
 slave, CAN controllers to each other on one bus.
 
-Status: P1 done; P2 to P4 not started.
+Status: P1 and P2 done; P3 and P4 not started.
 
 ## A line that is shared
 
@@ -67,3 +67,37 @@ The checks against Icarus run a top of library modules and the same as Verilog, 
 cycle, from one stimulus (`run` in `protocols.rs`), for the protocols to come.
 
 Deliberate breaks: 10, each caught.
+
+## P2: done, SPI
+
+`spi_master` and `spi_slave`, each a state machine (`spi_master_control`,
+`spi_slave_control`) and the same data around it (`word_path` of the generator): a byte
+that loads from `data_in` and shifts a bit in at the end `LSB` says as a bit is sampled,
+and a register of the bit out, loaded with the first bit and taking the next at each edge
+that does not sample. So `CPHA` only says which edge does which: with `CPHA` 0 the
+leading edge samples, with 1 the trailing. The phase 6 `spi_master`, mode 0 alone, and its
+`spi_control` are gone.
+
+The master counts sixteen halves of `sclk`, each `DIVIDER` cycles, and `sclk` is `cpol ^
+halves[0]` while it runs. `last`, given with `start`, ends the transfer after that byte:
+`cs_n` stays low a half and rises for a half more; without it `cs_n` stays low and the
+master waits for the next `start`. `done` is the cycle after a byte, with `data_out` the
+byte received.
+
+The slave is on a clock of its own: `sclk`, `cs_n` and `mosi` each through two
+registers, an edge of `sclk` seen by the register before. The master's half of `sclk` is
+to be four of the slave's cycles or more. It takes the byte to send as `cs_n` falls and at
+the first edge after a byte; `cs_n` rising forgets a byte broken off.
+
+| Check | Where |
+| --- | --- |
+| Against their Verilog through the library's top: a master into a slave in mode 3, starts and bursts at random | `cargo xtask library`: 331 signals |
+| The master into the slave in each of the four modes, either bit first, bursts of one to four bytes at random, and every byte each way in mode 0: 384 bytes each way, each read off `sclk`, `mosi` and `miso` alone as well as by the two, `cs_n` low once a burst and `sclk` at `CPOL` between, every cycle the same as the Verilog under Icarus | `creda_live/tests/protocols.rs`, in `cargo xtask blocks` |
+| The slave on a clock of half the master's, its edges between the master's, in the four modes | the same |
+| The slave alone, its lines driven by the test: a byte broken off after three bits forgotten, the bytes after taken whole | the same |
+
+Deliberate breaks: 14. Twelve were caught at once. A count of bits not cleared by `cs_n`
+was missed, as no master broke a byte off; the test of the slave alone was added for it.
+The slave's register of the last `sclk` reset to 0, not `CPOL`, makes no difference at the
+ports (the edge it makes is while the slave is idle), and is caught by `cargo xtask
+library`, which compares the slave's signals within.

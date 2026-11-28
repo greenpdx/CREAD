@@ -364,30 +364,93 @@ module uart_tx #(parameter DIVIDER = 4, parameter PARITY = 0, parameter STOP = 1
   end
 endmodule
 
-// An SPI master, mode 0, a byte at a time: loaded on start, the top bit
-// out on mosi, miso shifted in at the bottom on each falling edge of sclk.
-module spi_master (input clk, input rst, input start, input [7:0] data_in, input miso,
-    output sclk, output mosi, output cs_n, output busy, output done, output reg [7:0] data_out);
-  localparam IDLE = 0, LOW = 1, HIGH = 2, FINISH = 3;
-  reg [1:0] state;
-  reg [2:0] count;
-  always @(posedge clk)
-    if (rst) begin state <= IDLE; count <= 0; data_out <= 0; end
+// An SPI master in any mode: sclk idles at CPOL; CPHA 0 samples on the
+// leading edge and changes on the trailing, CPHA 1 the other way. Each
+// half of sclk is DIVIDER cycles. LSB 1 sends the least significant bit
+// first. start, when not busy, sends data_in and takes a byte in, done
+// the cycle after; last, with start, says the byte is the last, and cs_n
+// rises after it; else it stays low for the next start.
+module spi_master #(parameter DIVIDER = 2, parameter CPOL = 0, parameter CPHA = 0, parameter LSB = 0) (
+    input clk, input rst, input start, input last, input [7:0] data_in, input miso,
+    output sclk, output reg mosi, output cs_n, output busy, output reg done, output [7:0] data_out);
+  localparam IDLE = 0, RUN = 1, WAIT = 2, TAIL = 3, GAP = 4;
+  reg [2:0] state;
+  reg [15:0] div;
+  reg [3:0] halves;
+  reg [7:0] word;
+  reg last_byte;
+  wire load = (state == IDLE || state == WAIT) && start;
+  wire tick = div == DIVIDER - 1;
+  wire step = state == RUN && tick;
+  wire sample = step && halves[0] == CPHA;
+  wire setout = step && halves[0] != CPHA;
+  wire byte_end = step && halves == 15;
+  always @(posedge clk) if (rst || load || tick) div <= 0; else div <= div + 1;
+  always @(posedge clk) begin
+    if (rst) state <= IDLE;
     else case (state)
-      IDLE: if (start) begin data_out <= data_in; count <= 0; state <= LOW; end
-      LOW: state <= HIGH;
-      HIGH: begin
-        data_out <= {data_out[6:0], miso};
-        count <= count + 1;
-        state <= count == 7 ? FINISH : LOW;
-      end
-      FINISH: state <= IDLE;
+      IDLE: if (start) state <= RUN;
+      RUN: if (byte_end) state <= last_byte ? TAIL : WAIT;
+      WAIT: if (start) state <= RUN;
+      TAIL: if (tick) state <= GAP;
+      GAP: if (tick) state <= IDLE;
+      default: state <= IDLE;
     endcase
-  assign sclk = state == HIGH;
-  assign mosi = data_out[7];
-  assign cs_n = state == IDLE || state == FINISH;
-  assign busy = state == LOW || state == HIGH;
-  assign done = state == FINISH;
+    if (rst || load) halves <= 0; else if (step) halves <= halves + 1;
+    if (rst) word <= 0;
+    else if (load) word <= data_in;
+    else if (sample) word <= LSB ? {miso, word[7:1]} : {word[6:0], miso};
+    if (rst) mosi <= 0;
+    else if (load) mosi <= LSB ? data_in[0] : data_in[7];
+    else if (setout) mosi <= LSB ? word[0] : word[7];
+    if (rst) last_byte <= 0; else if (load) last_byte <= last;
+    if (rst) done <= 0; else done <= byte_end;
+  end
+  assign sclk = state == RUN ? CPOL ^ halves[0] : CPOL;
+  assign cs_n = state == IDLE || state == GAP;
+  assign busy = state == RUN || state == TAIL || state == GAP;
+  assign data_out = word;
+endmodule
+
+// An SPI slave in the same modes, on a clock of its own: sclk, cs_n and
+// mosi each through two registers, and an edge of sclk seen by the one
+// before. The byte to send, data_in, is taken as cs_n falls and as each
+// byte ends; the byte received is in data_out, done the cycle after.
+module spi_slave #(parameter CPOL = 0, parameter CPHA = 0, parameter LSB = 0) (
+    input clk, input rst, input sclk, input cs_n, input mosi, input [7:0] data_in,
+    output reg miso, output reg done, output reg [7:0] data_out);
+  localparam IDLE = 0, BITS = 1, NEXT = 2;
+  reg s1, s2, prev, c1, c2, m1, m2;
+  always @(posedge clk)
+    if (rst) begin s1 <= CPOL; s2 <= CPOL; prev <= CPOL; c1 <= 1; c2 <= 1; m1 <= 0; m2 <= 0; end
+    else begin s1 <= sclk; s2 <= s1; prev <= s2; c1 <= cs_n; c2 <= c1; m1 <= mosi; m2 <= m1; end
+  wire change = s2 != prev;
+  wire sample_edge = change && ((s2 ^ CPOL) != CPHA);
+  wire setout_edge = change && ((s2 ^ CPOL) == CPHA);
+  reg [1:0] state;
+  reg [2:0] bits;
+  reg [7:0] word;
+  wire [7:0] shifted = LSB ? {m2, word[7:1]} : {word[6:0], m2};
+  wire load = !c2 && (state == IDLE || (state == NEXT && setout_edge));
+  wire sample = state == BITS && sample_edge;
+  wire setout = state == BITS && setout_edge;
+  wire byte_end = state == BITS && !c2 && sample_edge && bits == 7;
+  always @(posedge clk) begin
+    if (rst) state <= IDLE;
+    else case (state)
+      IDLE: if (!c2) state <= BITS;
+      BITS: if (c2) state <= IDLE; else if (sample_edge && bits == 7) state <= NEXT;
+      NEXT: if (c2) state <= IDLE; else if (setout_edge) state <= BITS;
+      default: state <= IDLE;
+    endcase
+    if (rst || c2) bits <= 0; else if (sample) bits <= bits + 1;
+    if (rst) word <= 0; else if (load) word <= data_in; else if (sample) word <= shifted;
+    if (rst) miso <= 0;
+    else if (load) miso <= LSB ? data_in[0] : data_in[7];
+    else if (setout) miso <= LSB ? word[0] : word[7];
+    if (rst) data_out <= 0; else if (byte_end) data_out <= shifted;
+    if (rst) done <= 0; else done <= byte_end;
+  end
 endmodule
 
 // An I2C master writing one byte: the start, eight bits from the top,
@@ -437,7 +500,7 @@ module everything (
     output [6:0] segments, output [3:0] bcd_q, output bcd_carry,
     output [7:0] rdata1, output [7:0] rdata2,
     input walk, input can_valid, input can_bit, input [1:0] op, input in_valid, input out_ready,
-    input rx_dv, input [7:0] rxd, input uart_start, input [7:0] uart_byte, input uart_glitch, input uart_read, input spi_start, input [7:0] spi_data, input miso,
+    input rx_dv, input [7:0] rxd, input uart_start, input [7:0] uart_byte, input uart_glitch, input uart_read, input spi_start, input spi_last, input [7:0] spi_data, input [7:0] spi_reply,
     input i2c_start, input [7:0] i2c_data, input sda_in,
     output tl_red, output tl_yellow, output tl_green, output tl_cross, output found, output stuff,
     output pc_write, output ir_write, output mem_read, output mem_write, output reg_write, output mem_to_reg,
@@ -446,6 +509,7 @@ module everything (
     output uart_line, output uart_busy, output uart_done, output [7:0] uart_data, output uart_avail,
     output uart_ready, output uart_frame_err, output uart_parity_err, output uart_overrun,
     output sclk, output mosi, output cs_n, output spi_busy, output spi_done, output [7:0] spi_data_out,
+    output miso, output spi_slave_done, output [7:0] spi_slave_data,
     output scl, output sda, output i2c_done, output i2c_nack
 );
   counter #(.WIDTH(4)) u_counter (.clk(clk), .en(en), .rst(rst), .q(count_q), .wrap(count_wrap), .cout(count_cout));
@@ -480,8 +544,12 @@ module everything (
   uart_rx #(.DIVIDER(2), .PARITY(1), .STOP(2)) u_uart_rx (.clk(clk), .rst(rst), .rx(uart_wire), .read(uart_read),
       .data(uart_data), .avail(uart_avail), .ready(uart_ready), .frame_err(uart_frame_err),
       .parity_err(uart_parity_err), .overrun(uart_overrun));
-  spi_master u_spi (.clk(clk), .rst(rst), .start(spi_start), .data_in(spi_data), .miso(miso), .sclk(sclk), .mosi(mosi),
-      .cs_n(cs_n), .busy(spi_busy), .done(spi_done), .data_out(spi_data_out));
+  // A master into a slave, in mode 3.
+  spi_master #(.DIVIDER(4), .CPOL(1), .CPHA(1)) u_spi (.clk(clk), .rst(rst), .start(spi_start), .last(spi_last),
+      .data_in(spi_data), .miso(miso), .sclk(sclk), .mosi(mosi), .cs_n(cs_n), .busy(spi_busy), .done(spi_done),
+      .data_out(spi_data_out));
+  spi_slave #(.CPOL(1), .CPHA(1)) u_spi_slave (.clk(clk), .rst(rst), .sclk(sclk), .cs_n(cs_n), .mosi(mosi),
+      .data_in(spi_reply), .miso(miso), .done(spi_slave_done), .data_out(spi_slave_data));
   i2c_write u_i2c (.clk(clk), .rst(rst), .start(i2c_start), .data_in(i2c_data), .sda_in(sda_in), .scl(scl), .sda(sda),
       .done(i2c_done), .nack(i2c_nack));
 endmodule

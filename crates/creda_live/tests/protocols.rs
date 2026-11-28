@@ -471,3 +471,354 @@ fn uart_finds_its_errors_and_a_clock_off() {
         "uart: a clock 3% off, a parity error, a framing error and an overrun, the same as Verilog under Icarus"
     );
 }
+
+// ---- P2: SPI ----
+
+/// A mode of SPI and the order of the bits: `[CPOL, CPHA, LSB]`.
+type Mode = [u64; 3];
+
+/// A master into a slave in `mode`, the master's half of sclk `divider`
+/// cycles; the slave on `clk`, or on `slow`, a clock of its own that the
+/// stimulus turns.
+fn spi_pair(name: &'static str, mode: Mode, divider: u64, slow: bool) -> Top {
+    let [cpol, cpha, lsb] = mode;
+    let slave_clock = if slow { "slow" } else { "clk" };
+    Top {
+        name,
+        inputs: vec![
+            ("clk", 1),
+            ("slow", 1),
+            ("rst", 1),
+            ("start", 1),
+            ("last", 1),
+            ("send", 8),
+            ("reply", 8),
+        ],
+        outputs: vec![
+            ("sclk", 1),
+            ("mosi", 1),
+            ("miso", 1),
+            ("cs_n", 1),
+            ("busy", 1),
+            ("done", 1),
+            ("got", 8),
+            ("slave_done", 1),
+            ("slave_got", 8),
+        ],
+        nets: vec![],
+        instances: vec![
+            (
+                "master",
+                "spi_master",
+                vec![
+                    ("DIVIDER", divider),
+                    ("CPOL", cpol),
+                    ("CPHA", cpha),
+                    ("LSB", lsb),
+                ],
+                vec![
+                    ("clk", "clk"),
+                    ("rst", "rst"),
+                    ("start", "start"),
+                    ("last", "last"),
+                    ("data_in", "send"),
+                    ("miso", "miso"),
+                    ("sclk", "sclk"),
+                    ("mosi", "mosi"),
+                    ("cs_n", "cs_n"),
+                    ("busy", "busy"),
+                    ("done", "done"),
+                    ("data_out", "got"),
+                ],
+            ),
+            (
+                "slave",
+                "spi_slave",
+                vec![("CPOL", cpol), ("CPHA", cpha), ("LSB", lsb)],
+                vec![
+                    ("clk", slave_clock),
+                    ("rst", "rst"),
+                    ("sclk", "sclk"),
+                    ("cs_n", "cs_n"),
+                    ("mosi", "mosi"),
+                    ("data_in", "reply"),
+                    ("miso", "miso"),
+                    ("done", "slave_done"),
+                    ("data_out", "slave_got"),
+                ],
+            ),
+        ],
+        verilog: format!(
+            "  spi_master #(.DIVIDER({divider}), .CPOL({cpol}), .CPHA({cpha}), .LSB({lsb})) master(clk, rst, start, last, send, miso, sclk, mosi, cs_n, busy, done, got);\n  spi_slave #(.CPOL({cpol}), .CPHA({cpha}), .LSB({lsb})) slave({slave_clock}, rst, sclk, cs_n, mosi, reply, miso, slave_done, slave_got);"
+        ),
+    }
+}
+
+/// Bursts of bytes, each `(sent by the master, replied by the slave)`:
+/// each byte started when the one before has had time to end, the last
+/// of a burst with `last`; the slave's reply for a byte set in the middle
+/// of the byte before, after it took that one and before it takes this.
+fn spi_stimulus(
+    bursts: &[Vec<(u8, u8)>],
+    divider: u64,
+    slow: bool,
+) -> Vec<Vec<(&'static str, u64)>> {
+    let half = divider as usize;
+    let mut steps: Vec<Vec<(&'static str, u64)>> = vec![vec![("rst", 1)]; 6];
+    steps.push(vec![("rst", 0)]);
+    for burst in bursts {
+        steps.push(vec![("reply", u64::from(burst[0].1))]);
+        for (number, (send, _)) in burst.iter().enumerate() {
+            let last = u64::from(number + 1 == burst.len());
+            steps.push(vec![
+                ("start", 1),
+                ("last", last),
+                ("send", u64::from(*send)),
+            ]);
+            steps.push(vec![("start", 0)]);
+            for cycle in 0..18 * half + 6 {
+                let mut step = Vec::new();
+                if cycle == 8 * half
+                    && let Some((_, reply)) = burst.get(number + 1)
+                {
+                    step.push(("reply", u64::from(*reply)));
+                }
+                steps.push(step);
+            }
+        }
+        steps.extend(std::iter::repeat_with(Vec::new).take(4 * half));
+    }
+    if slow {
+        // The slave's clock at half the master's, its edges between theirs.
+        for (number, step) in steps.iter_mut().enumerate() {
+            step.push(("slow", (number % 2) as u64));
+        }
+    }
+    steps
+}
+
+/// The bytes on the wires, read from sclk, mosi and miso alone: a bit of
+/// each at every edge that samples in `mode` while cs_n is low, eight to
+/// a byte, in the order of the mode.
+fn on_the_wires(
+    values: &[BTreeMap<&'static str, u64>],
+    [cpol, cpha, lsb]: Mode,
+) -> Vec<(u64, u64)> {
+    let mut bytes = Vec::new();
+    let (mut mosi, mut miso, mut bits) = (0, 0, 0);
+    for pair in values.windows(2) {
+        let (before, now) = (&pair[0], &pair[1]);
+        if now["cs_n"] == 1 {
+            assert_eq!(now["sclk"], cpol, "sclk idles at CPOL");
+            bits = 0;
+            continue;
+        }
+        let leading = before["sclk"] == cpol && now["sclk"] != cpol;
+        let trailing = before["sclk"] != cpol && now["sclk"] == cpol;
+        if (cpha == 0 && leading) || (cpha == 1 && trailing) {
+            let put = |byte: u64, bit: u64| {
+                if lsb == 1 {
+                    byte | bit << bits
+                } else {
+                    byte << 1 | bit
+                }
+            };
+            mosi = put(if bits == 0 { 0 } else { mosi }, before["mosi"]);
+            miso = put(if bits == 0 { 0 } else { miso }, before["miso"]);
+            bits += 1;
+            if bits == 8 {
+                bytes.push((mosi, miso));
+                bits = 0;
+            }
+        }
+    }
+    bytes
+}
+
+/// Runs bursts through a pair and checks each byte both ways: on the
+/// wires, as the master got it, as the slave got it, and cs_n low for
+/// each burst whole.
+fn spi_check(
+    name: &'static str,
+    mode: Mode,
+    divider: u64,
+    slow: bool,
+    bursts: &[Vec<(u8, u8)>],
+) -> usize {
+    let values = run(
+        &spi_pair(name, mode, divider, slow),
+        &spi_stimulus(bursts, divider, slow),
+    );
+    let sent: Vec<(u64, u64)> = bursts
+        .iter()
+        .flatten()
+        .map(|(send, reply)| (u64::from(*send), u64::from(*reply)))
+        .collect();
+    assert_eq!(on_the_wires(&values, mode), sent, "{name}: on the wires");
+    // Where done rises: the slave's lasts a cycle of its own clock, which
+    // may be more than one of the master's.
+    let at = |done: &str, data: &str| -> Vec<u64> {
+        values
+            .windows(2)
+            .filter(|pair| pair[0][done] == 0 && pair[1][done] == 1)
+            .map(|pair| pair[1][data])
+            .collect()
+    };
+    let replies: Vec<u64> = sent.iter().map(|(_, reply)| *reply).collect();
+    let sends: Vec<u64> = sent.iter().map(|(send, _)| *send).collect();
+    assert_eq!(
+        at("done", "got"),
+        replies,
+        "{name}: the master got the replies"
+    );
+    assert_eq!(
+        at("slave_done", "slave_got"),
+        sends,
+        "{name}: the slave got the bytes"
+    );
+    let selects = values
+        .windows(2)
+        .filter(|pair| pair[0]["cs_n"] == 1 && pair[1]["cs_n"] == 0)
+        .count();
+    assert_eq!(
+        selects,
+        bursts.len(),
+        "{name}: cs_n low once for each burst"
+    );
+    sent.len()
+}
+
+/// Bursts of one to four bytes at random, each way.
+fn spi_bursts(rng: &mut Rng, count: usize) -> Vec<Vec<(u8, u8)>> {
+    (0..count)
+        .map(|_| {
+            (0..=rng.next() % 4)
+                .map(|_| (rng.next() as u8, rng.next() as u8))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn spi_master_and_slave_in_every_mode() {
+    let mut rng = Rng(5);
+    let mut bytes = 0;
+    for cpol in [0, 1] {
+        for cpha in [0, 1] {
+            for lsb in [0, 1] {
+                let mode = [cpol, cpha, lsb];
+                let name: &'static str =
+                    Box::leak(format!("spi_{cpol}{cpha}{lsb}").into_boxed_str());
+                bytes += spi_check(name, mode, 4, false, &spi_bursts(&mut rng, 6));
+            }
+        }
+    }
+    // Every byte each way, in mode 0, in bursts of four.
+    let every: Vec<Vec<(u8, u8)>> = (0..=255u8)
+        .collect::<Vec<_>>()
+        .chunks(4)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(|byte| (*byte, byte.wrapping_mul(37) ^ 0x5a))
+                .collect()
+        })
+        .collect();
+    bytes += spi_check("spi_every", [0, 0, 0], 4, false, &every);
+    println!(
+        "spi: {bytes} bytes each way in the four modes, either bit first, read off the wires, the same as Verilog under Icarus"
+    );
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn spi_slave_on_a_clock_of_its_own() {
+    let mut rng = Rng(6);
+    let mut bytes = 0;
+    for (cpol, cpha) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let name: &'static str = Box::leak(format!("spi_slow_{cpol}{cpha}").into_boxed_str());
+        bytes += spi_check(name, [cpol, cpha, 0], 8, true, &spi_bursts(&mut rng, 4));
+    }
+    println!(
+        "spi: {bytes} bytes each way with the slave on a clock of half the master's, between its edges, the same as Verilog under Icarus"
+    );
+}
+
+/// A slave alone, its lines driven by the test as a master might drive
+/// them by hand: a byte broken off after three bits, cs_n high, then
+/// whole bytes; the broken one forgotten and the rest taken whole.
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn spi_slave_forgets_a_byte_broken_off() {
+    let top = Top {
+        name: "spi_alone",
+        inputs: vec![
+            ("clk", 1),
+            ("rst", 1),
+            ("sclk", 1),
+            ("cs_n", 1),
+            ("mosi", 1),
+            ("reply", 8),
+        ],
+        outputs: vec![("miso", 1), ("done", 1), ("got", 8)],
+        nets: vec![],
+        instances: vec![(
+            "slave",
+            "spi_slave",
+            vec![],
+            vec![
+                ("clk", "clk"),
+                ("rst", "rst"),
+                ("sclk", "sclk"),
+                ("cs_n", "cs_n"),
+                ("mosi", "mosi"),
+                ("data_in", "reply"),
+                ("miso", "miso"),
+                ("done", "done"),
+                ("data_out", "got"),
+            ],
+        )],
+        verilog: "  spi_slave slave(clk, rst, sclk, cs_n, mosi, reply, miso, done, got);"
+            .to_owned(),
+    };
+    // Mode 0, a half of sclk eight cycles: mosi set, then sclk up, down.
+    let mut steps: Vec<Vec<(&'static str, u64)>> = vec![vec![("rst", 1), ("cs_n", 1)]; 4];
+    steps.push(vec![("rst", 0)]);
+    let wait = |steps: &mut Vec<Vec<(&'static str, u64)>>, cycles: usize| {
+        steps.extend(std::iter::repeat_with(Vec::new).take(cycles));
+    };
+    let send = |steps: &mut Vec<Vec<(&'static str, u64)>>, byte: u8, bits: usize| {
+        for bit in (8 - bits..8).rev() {
+            steps.push(vec![("mosi", u64::from(byte >> bit & 1))]);
+            wait(steps, 7);
+            steps.push(vec![("sclk", 1)]);
+            wait(steps, 7);
+            steps.push(vec![("sclk", 0)]);
+        }
+    };
+    steps.push(vec![("cs_n", 0)]);
+    wait(&mut steps, 8);
+    send(&mut steps, 0xff, 3);
+    wait(&mut steps, 8);
+    steps.push(vec![("cs_n", 1)]);
+    wait(&mut steps, 16);
+    steps.push(vec![("cs_n", 0)]);
+    wait(&mut steps, 8);
+    for byte in [0xa5, 0x3c] {
+        send(&mut steps, byte, 8);
+    }
+    wait(&mut steps, 8);
+    steps.push(vec![("cs_n", 1)]);
+    wait(&mut steps, 16);
+    let values = run(&top, &steps);
+    let got: Vec<u64> = values
+        .iter()
+        .filter(|each| each["done"] == 1)
+        .map(|each| each["got"])
+        .collect();
+    assert_eq!(got, [0xa5, 0x3c], "the three bits broken off are forgotten");
+    println!(
+        "spi: a byte broken off by cs_n forgotten, the bytes after it taken whole, the same as Verilog under Icarus"
+    );
+}
