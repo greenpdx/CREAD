@@ -822,3 +822,389 @@ fn spi_slave_forgets_a_byte_broken_off() {
         "spi: a byte broken off by cs_n forgotten, the bytes after it taken whole, the same as Verilog under Icarus"
     );
 }
+
+// ---- P3: I2C ----
+
+/// A master and two slaves on one bus, each line the NOR of what pulls it
+/// low: slave `a` at 66, slave `b` at 33, each with its own stretch; `b`
+/// on `slow`, a clock of its own, if `slow`.
+fn i2c_bus(name: &'static str, divider: u64, stretch: [u64; 2], slow: bool) -> Top {
+    let b_clock = if slow { "slow" } else { "clk" };
+    let slave = |address: u64,
+                 stretch: u64,
+                 clock: &'static str,
+                 scl: &'static str,
+                 sda: &'static str|
+     -> Placed {
+        (
+            if address == 66 { "a" } else { "b" },
+            "i2c_slave",
+            vec![("ADDRESS", address), ("STRETCH", stretch)],
+            vec![
+                ("clk", clock),
+                ("rst", "rst"),
+                ("scl_in", "scl"),
+                ("sda_in", "sda"),
+                ("scl_low", scl),
+                ("sda_low", sda),
+            ],
+        )
+    };
+    Top {
+        name,
+        inputs: vec![
+            ("clk", 1),
+            ("slow", 1),
+            ("rst", 1),
+            ("go", 1),
+            ("cmd_start", 1),
+            ("cmd_write", 1),
+            ("cmd_read", 1),
+            ("cmd_stop", 1),
+            ("nack_in", 1),
+            ("data_in", 8),
+        ],
+        outputs: vec![
+            ("scl", 1),
+            ("sda", 1),
+            ("busy", 1),
+            ("done", 1),
+            ("nack", 1),
+            ("got", 8),
+        ],
+        nets: vec![
+            ("m_scl_low", 1),
+            ("m_sda_low", 1),
+            ("a_scl_low", 1),
+            ("a_sda_low", 1),
+            ("b_scl_low", 1),
+            ("b_sda_low", 1),
+        ],
+        instances: vec![
+            (
+                "master",
+                "i2c_master",
+                vec![("DIVIDER", divider)],
+                vec![
+                    ("clk", "clk"),
+                    ("rst", "rst"),
+                    ("go", "go"),
+                    ("cmd_start", "cmd_start"),
+                    ("cmd_write", "cmd_write"),
+                    ("cmd_read", "cmd_read"),
+                    ("cmd_stop", "cmd_stop"),
+                    ("nack_in", "nack_in"),
+                    ("data_in", "data_in"),
+                    ("scl_in", "scl"),
+                    ("sda_in", "sda"),
+                    ("scl_low", "m_scl_low"),
+                    ("sda_low", "m_sda_low"),
+                    ("busy", "busy"),
+                    ("done", "done"),
+                    ("nack", "nack"),
+                    ("data_out", "got"),
+                ],
+            ),
+            slave(66, stretch[0], "clk", "a_scl_low", "a_sda_low"),
+            slave(33, stretch[1], b_clock, "b_scl_low", "b_sda_low"),
+            (
+                "scl_line",
+                "nor",
+                vec![("INPUTS", 3)],
+                vec![
+                    ("A", "m_scl_low"),
+                    ("B", "a_scl_low"),
+                    ("C", "b_scl_low"),
+                    ("Y", "scl"),
+                ],
+            ),
+            (
+                "sda_line",
+                "nor",
+                vec![("INPUTS", 3)],
+                vec![
+                    ("A", "m_sda_low"),
+                    ("B", "a_sda_low"),
+                    ("C", "b_sda_low"),
+                    ("Y", "sda"),
+                ],
+            ),
+        ],
+        verilog: format!(
+            "  wire m_scl_low, m_sda_low, a_scl_low, a_sda_low, b_scl_low, b_sda_low;\n  assign scl = !(m_scl_low || a_scl_low || b_scl_low);\n  assign sda = !(m_sda_low || a_sda_low || b_sda_low);\n  i2c_master #(.DIVIDER({divider})) master(clk, rst, go, cmd_start, cmd_write, cmd_read, cmd_stop, nack_in, data_in, scl, sda, m_scl_low, m_sda_low, busy, done, nack, got);\n  i2c_slave #(.ADDRESS(66), .STRETCH({})) a(clk, rst, scl, sda, a_scl_low, a_sda_low);\n  i2c_slave #(.ADDRESS(33), .STRETCH({})) b({b_clock}, rst, scl, sda, b_scl_low, b_sda_low);",
+            stretch[0], stretch[1]
+        ),
+    }
+}
+
+/// An order to the master, a command, and what it should give: a write's
+/// acknowledge (false if not given), a read's byte.
+#[derive(Clone, Copy)]
+struct Order {
+    start: bool,
+    write: Option<u8>,
+    read: Option<bool>,
+    stop: bool,
+    expect: Expect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Expect {
+    Acked(bool),
+    Byte(u8),
+    Nothing,
+}
+
+/// The commands of a session on the bus, what each gives, and what is on
+/// the wires: each transfer, from a start to a start or a stop, as its
+/// bytes and whether each was acknowledged.
+#[derive(Default)]
+struct Talk {
+    commands: Vec<Order>,
+    transfers: Vec<Vec<(u8, bool)>>,
+}
+
+impl Talk {
+    fn command(
+        &mut self,
+        start: bool,
+        write: Option<u8>,
+        read: Option<bool>,
+        stop: bool,
+        expect: Expect,
+    ) {
+        self.commands.push(Order {
+            start,
+            write,
+            read,
+            stop,
+            expect,
+        });
+    }
+
+    /// Bytes written at a pointer: a start, the address, the pointer, the
+    /// bytes, a stop.
+    fn write(&mut self, address: u8, pointer: u8, bytes: &[u8]) {
+        self.command(true, Some(address << 1), None, false, Expect::Acked(true));
+        self.command(
+            false,
+            Some(pointer),
+            None,
+            bytes.is_empty(),
+            Expect::Acked(true),
+        );
+        for (number, byte) in bytes.iter().enumerate() {
+            self.command(
+                false,
+                Some(*byte),
+                None,
+                number + 1 == bytes.len(),
+                Expect::Acked(true),
+            );
+        }
+        let mut transfer = vec![(address << 1, true), (pointer, true)];
+        transfer.extend(bytes.iter().map(|byte| (*byte, true)));
+        self.transfers.push(transfer);
+    }
+
+    /// Bytes read from a pointer: the pointer written, a repeated start,
+    /// the address to read, the bytes, the last not acknowledged, a stop.
+    fn read(&mut self, address: u8, pointer: u8, bytes: &[u8]) {
+        self.command(true, Some(address << 1), None, false, Expect::Acked(true));
+        self.command(false, Some(pointer), None, false, Expect::Acked(true));
+        self.command(
+            true,
+            Some(address << 1 | 1),
+            None,
+            false,
+            Expect::Acked(true),
+        );
+        for (number, byte) in bytes.iter().enumerate() {
+            let last = number + 1 == bytes.len();
+            self.command(false, None, Some(last), last, Expect::Byte(*byte));
+        }
+        self.transfers
+            .push(vec![(address << 1, true), (pointer, true)]);
+        let mut transfer = vec![(address << 1 | 1, true)];
+        transfer.extend(
+            bytes
+                .iter()
+                .enumerate()
+                .map(|(number, byte)| (*byte, number + 1 < bytes.len())),
+        );
+        self.transfers.push(transfer);
+    }
+
+    /// An address that is no one's: not acknowledged; then a stop alone.
+    fn no_one(&mut self, address: u8) {
+        self.command(true, Some(address << 1), None, false, Expect::Acked(false));
+        self.command(false, None, None, true, Expect::Nothing);
+        self.transfers.push(vec![(address << 1, false)]);
+    }
+
+    /// The stimulus: each command given with go, then time for it to end.
+    fn stimulus(&self, divider: u64, stretch: u64, slow: bool) -> Vec<Vec<(&'static str, u64)>> {
+        let wait = (48 * (divider + 3) + 2 * stretch + 40) as usize;
+        let mut steps: Vec<Vec<(&'static str, u64)>> = vec![vec![("rst", 1)]; 6];
+        steps.push(vec![("rst", 0)]);
+        steps.extend(std::iter::repeat_with(Vec::new).take(20));
+        for command in &self.commands {
+            steps.push(vec![
+                ("go", 1),
+                ("cmd_start", u64::from(command.start)),
+                ("cmd_write", u64::from(command.write.is_some())),
+                ("cmd_read", u64::from(command.read.is_some())),
+                ("cmd_stop", u64::from(command.stop)),
+                ("nack_in", u64::from(command.read == Some(true))),
+                ("data_in", u64::from(command.write.unwrap_or(0))),
+            ]);
+            steps.push(vec![("go", 0)]);
+            steps.extend(std::iter::repeat_with(Vec::new).take(wait));
+        }
+        if slow {
+            for (number, step) in steps.iter_mut().enumerate() {
+                step.push(("slow", (number % 2) as u64));
+            }
+        }
+        steps
+    }
+}
+
+/// The transfers on the wires, read from scl and sda alone: a start or a
+/// stop where sda changes while scl is high, a bit where scl rises, nine
+/// to a byte and its acknowledge. Also the shortest time scl is high
+/// within a transfer, and the longest it is low.
+fn i2c_wires(values: &[BTreeMap<&'static str, u64>]) -> (Vec<Vec<(u8, bool)>>, usize, usize) {
+    let mut transfers = Vec::new();
+    let mut transfer: Option<Vec<(u8, bool)>> = None;
+    let (mut bits, mut byte) = (0, 0u16);
+    let (mut high, mut low, mut shortest_high, mut longest_low) = (0, 0, usize::MAX, 0);
+    for pair in values.windows(2) {
+        let (before, now) = (&pair[0], &pair[1]);
+        if before["scl"] == 1 && now["scl"] == 1 && before["sda"] != now["sda"] {
+            if let Some(done) = transfer.take() {
+                transfers.push(done);
+            }
+            if now["sda"] == 0 {
+                transfer = Some(Vec::new());
+                (bits, byte) = (0, 0);
+            }
+        }
+        if before["scl"] == 0
+            && now["scl"] == 1
+            && let Some(transfer) = transfer.as_mut()
+        {
+            byte = byte << 1 | now["sda"] as u16;
+            bits += 1;
+            if bits == 9 {
+                transfer.push(((byte >> 1) as u8, byte & 1 == 0));
+                (bits, byte) = (0, 0);
+            }
+        }
+        // How long scl stays at each level, while a transfer is on.
+        if now["scl"] == 1 {
+            high += 1;
+            if low > 0 && transfer.is_some() {
+                longest_low = longest_low.max(low);
+            }
+            low = 0;
+        } else {
+            low += 1;
+            if high > 0 && transfer.is_some() {
+                shortest_high = shortest_high.min(high);
+            }
+            high = 0;
+        }
+    }
+    (transfers, shortest_high, longest_low)
+}
+
+/// Runs a session and checks it: each command's acknowledge or byte, the
+/// transfers on the wires, and scl high for a quarter or more each time.
+fn i2c_check(
+    name: &'static str,
+    session: &Talk,
+    divider: u64,
+    stretch: [u64; 2],
+    slow: bool,
+) -> (usize, usize) {
+    let top = i2c_bus(name, divider, stretch, slow);
+    let values = run(
+        &top,
+        &session.stimulus(divider, stretch[0].max(stretch[1]), slow),
+    );
+    let dones: Vec<&BTreeMap<&str, u64>> = values
+        .windows(2)
+        .filter(|pair| pair[0]["done"] == 0 && pair[1]["done"] == 1)
+        .map(|pair| &pair[1])
+        .collect();
+    assert_eq!(
+        dones.len(),
+        session.commands.len(),
+        "{name}: done once a command"
+    );
+    for (number, (command, done)) in session.commands.iter().zip(&dones).enumerate() {
+        let got = match command.expect {
+            Expect::Acked(_) => Expect::Acked(done["nack"] == 0),
+            Expect::Byte(_) => Expect::Byte(done["got"] as u8),
+            Expect::Nothing => Expect::Nothing,
+        };
+        assert_eq!(got, command.expect, "{name}: command {number}");
+    }
+    let (transfers, shortest_high, longest_low) = i2c_wires(&values);
+    assert_eq!(transfers, session.transfers, "{name}: on the wires");
+    assert!(
+        shortest_high > divider as usize,
+        "{name}: scl high {shortest_high} cycles, a quarter is {divider}"
+    );
+    (session.commands.len(), longest_low)
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn i2c_master_and_two_slaves() {
+    let mut session = Talk::default();
+    session.write(66, 2, &[0x11, 0x22, 0x33]);
+    session.read(66, 3, &[0x22, 0x33]);
+    session.no_one(0x40);
+    session.write(33, 0, &[0xab, 0xcd]);
+    session.read(33, 0, &[0xab, 0xcd]);
+    // The pointer steps from the last register to the first.
+    session.write(66, 7, &[0x5a, 0x77]);
+    session.read(66, 7, &[0x5a, 0x77]);
+    // Rounds at random: bytes written at a pointer to one slave or the
+    // other, and read back.
+    let mut rng = Rng(7);
+    let mut rounds = 0;
+    for _ in 0..6 {
+        let address = if rng.next() & 1 == 0 { 66 } else { 33 };
+        let pointer = (rng.next() % 4) as u8;
+        let bytes: Vec<u8> = (0..1 + rng.next() % 4).map(|_| rng.next() as u8).collect();
+        session.write(address, pointer, &bytes);
+        session.read(address, pointer, &bytes);
+        rounds += 1;
+    }
+    let (commands, longest_low) = i2c_check("i2c_two", &session, 4, [0, 20], false);
+    assert!(
+        longest_low >= 20,
+        "slave b held scl low its 20 cycles: {longest_low}"
+    );
+    println!(
+        "i2c: {commands} commands, {rounds} rounds at random, a master and two slaves, one stretching the clock, read off the wires, the same as Verilog under Icarus"
+    );
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn i2c_slave_on_a_clock_of_its_own() {
+    let mut session = Talk::default();
+    session.write(33, 1, &[0x96, 0x69, 0xf0]);
+    session.read(33, 1, &[0x96, 0x69, 0xf0]);
+    session.no_one(0x7f);
+    session.write(66, 5, &[0x0f]);
+    session.read(66, 5, &[0x0f]);
+    let (commands, _) = i2c_check("i2c_slow", &session, 8, [3, 10], true);
+    println!(
+        "i2c: {commands} commands with a slave on a clock of half the master's, between its edges, the same as Verilog under Icarus"
+    );
+}

@@ -453,39 +453,149 @@ module spi_slave #(parameter CPOL = 0, parameter CPHA = 0, parameter LSB = 0) (
   end
 endmodule
 
-// An I2C master writing one byte: the start, eight bits from the top,
-// the acknowledge read from sda_in, the stop. nack if it was not given.
-module i2c_write (input clk, input rst, input start, input [7:0] data_in, input sda_in,
-    output scl, output sda, output done, output nack);
-  localparam IDLE = 0, BEGIN = 1, LOW = 2, HIGH = 3, ACK_LOW = 4, ACK_HIGH = 5,
-             STOP_LOW = 6, STOP = 7;
+// An I2C master. Each line is reached through a pad: pulled low where
+// scl_low or sda_low is 1, read back as scl_in and sda_in, each through
+// two registers. A bit is four quarters of DIVIDER cycles each: scl low,
+// high, high, low; sda changes while scl is low and is read at the end
+// of the first high quarter, which waits while a slave holds scl low.
+// go takes a command, done the cycle after it ends: cmd_start a start
+// (repeated if the bus is held), then cmd_write data_in with nack the
+// acknowledge not given, or cmd_read a byte into data_out, acknowledged
+// unless nack_in; then cmd_stop a stop. Between commands scl is held low.
+module i2c_master #(parameter DIVIDER = 4) (
+    input clk, input rst, input go, input cmd_start, input cmd_write, input cmd_read, input cmd_stop,
+    input nack_in, input [7:0] data_in, input scl_in, input sda_in,
+    output scl_low, output sda_low, output busy, output reg done, output reg nack, output [7:0] data_out);
+  localparam IDLE = 0, START = 1, WRITE = 2, READ = 3, STOP = 4, WAIT = 5;
   reg [2:0] state;
-  reg [2:0] count;
-  reg [7:0] bits;
+  reg s1, scl, d1, sda;
   always @(posedge clk)
-    if (rst) begin state <= IDLE; count <= 0; bits <= 0; end
+    if (rst) begin s1 <= 1; scl <= 1; d1 <= 1; sda <= 1; end
+    else begin s1 <= scl_in; scl <= s1; d1 <= sda_in; sda <= d1; end
+  reg [15:0] div;
+  reg [1:0] q;
+  reg [3:0] bits;
+  reg [7:0] word;
+  reg out, f_write, f_read, f_stop, f_nack;
+  wire free = state == IDLE || state == WAIT;
+  wire load = free && go && (cmd_start || cmd_write || cmd_read || cmd_stop);
+  wire tick = div == DIVIDER - 1;
+  wire on_byte = state == WRITE || state == READ;
+  wire adv = !free && tick && (q != 1 || scl);
+  wire sample = on_byte && adv && q == 1 && bits < 8;
+  wire ack_sample = state == WRITE && adv && q == 1 && bits == 8;
+  wire setout = state == WRITE && adv && q == 3 && bits < 8;
+  wire bit_end = on_byte && adv && q == 3;
+  // The counts cleared for a command, and after a byte; after a start the
+  // quarters wrap to 0 and the bits are 0 already.
+  wire fresh = load || (adv && q == 3 && on_byte && bits == 8);
+  // done once a command, as its last step ends.
+  wire finish = adv && q == 3 && ((on_byte && bits == 8 && !f_stop) || state == STOP || (state == START && !f_write && !f_read));
+  always @(posedge clk) if (rst || load || tick) div <= 0; else div <= div + 1;
+  always @(posedge clk) begin
+    if (rst) state <= IDLE;
     else case (state)
-      IDLE: if (start) begin bits <= data_in; count <= 0; state <= BEGIN; end
-      BEGIN: state <= LOW;
-      LOW: state <= HIGH;
-      HIGH: begin
-        bits <= {bits[6:0], 1'b0};
-        count <= count + 1;
-        state <= count == 7 ? ACK_LOW : LOW;
-      end
-      ACK_LOW: state <= ACK_HIGH;
-      ACK_HIGH: state <= STOP_LOW;
-      STOP_LOW: state <= STOP;
-      STOP: state <= IDLE;
+      IDLE, WAIT:
+        if (go) begin
+          if (cmd_start) state <= START;
+          else if (cmd_write) state <= WRITE;
+          else if (cmd_read) state <= READ;
+          else if (cmd_stop) state <= STOP;
+        end
+      START: if (adv && q == 3) state <= f_write ? WRITE : f_read ? READ : WAIT;
+      WRITE, READ: if (adv && q == 3 && bits == 8) state <= f_stop ? STOP : WAIT;
+      STOP: if (adv && q == 3) state <= IDLE;
+      default: state <= IDLE;
     endcase
-  assign scl = !(state == LOW || state == ACK_LOW || state == STOP_LOW);
-  assign sda = state == IDLE ? 1'b1
-             : state == BEGIN ? 1'b0
-             : (state == LOW || state == HIGH) ? bits[7]
-             : (state == ACK_LOW || state == ACK_HIGH) ? 1'b1
-             : 1'b0;
-  assign done = state == ACK_HIGH;
-  assign nack = state == ACK_HIGH && sda_in;
+    if (rst || fresh) begin q <= 0; bits <= 0; end
+    else begin
+      if (adv) q <= q + 1;
+      if (bit_end) bits <= bits + 1;
+    end
+    if (rst) word <= 0; else if (load) word <= data_in; else if (sample) word <= {word[6:0], sda};
+    if (rst) out <= 0; else if (load) out <= data_in[7]; else if (setout) out <= word[7];
+    if (rst) begin f_write <= 0; f_read <= 0; f_stop <= 0; f_nack <= 0; end
+    else if (load) begin f_write <= cmd_write; f_read <= cmd_read; f_stop <= cmd_stop; f_nack <= nack_in; end
+    if (rst) nack <= 0; else if (ack_sample) nack <= sda;
+    if (rst) done <= 0; else done <= finish;
+  end
+  assign scl_low = state == WAIT || ((state == START || on_byte) && (q == 0 || q == 3)) || (state == STOP && q == 0);
+  assign sda_low = (state == START && q >= 2) || (state == STOP && q <= 1)
+      || (state == WRITE && bits != 8 && !out) || (state == READ && bits == 8 && !f_nack);
+  assign busy = !free;
+  assign data_out = word;
+endmodule
+
+// An I2C slave at ADDRESS, of seven bits, on a clock of its own: each line
+// through two registers, a start or a stop seen as sda changes while scl
+// is high, and the edges of scl. Eight registers of a byte: a write's
+// first byte sets the pointer (its low three bits), each byte after it is
+// written at the pointer and the pointer steps on; a read sends from the
+// pointer, stepping on, while the master acknowledges. Other addresses
+// are not acknowledged. After each acknowledge, scl is held low for
+// STRETCH cycles.
+module i2c_slave #(parameter ADDRESS = 66, parameter STRETCH = 0) (
+    input clk, input rst, input scl_in, input sda_in, output scl_low, output reg sda_low);
+  localparam IDLE = 0, ADDR = 1, WRITE = 2, READ = 3, IGNORE = 4;
+  reg s1, scl, prev_scl, d1, sda, prev_sda;
+  always @(posedge clk)
+    if (rst) begin s1 <= 1; scl <= 1; prev_scl <= 1; d1 <= 1; sda <= 1; prev_sda <= 1; end
+    else begin s1 <= scl_in; scl <= s1; prev_scl <= scl; d1 <= sda_in; sda <= d1; prev_sda <= sda; end
+  wire rise = scl && !prev_scl;
+  wire fall = !scl && prev_scl;
+  wire start_c = scl && prev_scl && prev_sda && !sda;
+  wire stop_c = scl && prev_scl && !prev_sda && sda;
+  reg [2:0] state;
+  reg [3:0] bits;
+  reg [7:0] word;
+  reg [2:0] pointer;
+  reg have_ptr, acked;
+  reg [7:0] left;
+  wire [7:0] rdata;
+  wire match = word[7:1] == ADDRESS;
+  wire clear = start_c || stop_c || (fall && bits == 9);
+  wire shift = (state == ADDR || state == WRITE || state == READ) && rise && bits < 8;
+  wire ack_take = state == READ && rise && bits == 8;
+  // What the state and the events do.
+  reg [2:0] next;
+  reg drive_en, drive, fetch, first, set_ptr, store, stretch;
+  always @* begin
+    next = state; drive_en = 0; drive = 0; fetch = 0; first = 0; set_ptr = 0; store = 0; stretch = 0;
+    if (start_c) begin next = ADDR; drive_en = 1; end
+    else if (stop_c && state != IDLE) begin next = IDLE; drive_en = 1; end
+    else case (state)
+      ADDR:
+        if (fall && bits == 8 && !match) next = IGNORE;
+        else if (fall && bits == 8) begin drive_en = 1; drive = 1; stretch = 1; end
+        else if (fall && bits == 9 && word[0]) begin next = READ; drive_en = 1; drive = !rdata[7]; fetch = 1; end
+        else if (fall && bits == 9) begin next = WRITE; drive_en = 1; first = 1; end
+      WRITE:
+        if (fall && bits == 8 && !have_ptr) begin drive_en = 1; drive = 1; set_ptr = 1; stretch = 1; end
+        else if (fall && bits == 8) begin drive_en = 1; drive = 1; store = 1; stretch = 1; end
+        else if (fall && bits == 9) drive_en = 1;
+      READ:
+        if (fall && bits < 8) begin drive_en = 1; drive = !word[7]; end
+        else if (fall && bits == 8) drive_en = 1;
+        else if (fall && bits == 9 && !acked) next = IGNORE;
+        else if (fall && bits == 9) begin drive_en = 1; drive = !rdata[7]; fetch = 1; stretch = 1; end
+      IDLE, IGNORE: ;
+      default: next = IDLE;
+    endcase
+  end
+  wire [7:0] spare;
+  register_file regs (.clk(clk), .we(store), .waddr(pointer), .wdata(word), .raddr1(pointer), .raddr2(pointer),
+      .rdata1(rdata), .rdata2(spare));
+  always @(posedge clk) begin
+    if (rst) state <= IDLE; else state <= next;
+    if (rst || clear) bits <= 0; else if (rise) bits <= bits + 1;
+    if (rst) word <= 0; else if (fetch) word <= rdata; else if (shift) word <= {word[6:0], sda};
+    if (rst) pointer <= 0; else if (set_ptr) pointer <= word[2:0]; else if (store || fetch) pointer <= pointer + 1;
+    if (rst) have_ptr <= 0; else if (set_ptr || first) have_ptr <= set_ptr;
+    if (rst) acked <= 0; else if (ack_take) acked <= !sda;
+    if (rst) sda_low <= 0; else if (drive_en) sda_low <= drive;
+    if (rst) left <= 0; else if (stretch) left <= STRETCH; else if (left != 0) left <= left - 1;
+  end
+  assign scl_low = left != 0;
 endmodule
 
 module everything (
@@ -501,7 +611,8 @@ module everything (
     output [7:0] rdata1, output [7:0] rdata2,
     input walk, input can_valid, input can_bit, input [1:0] op, input in_valid, input out_ready,
     input rx_dv, input [7:0] rxd, input uart_start, input [7:0] uart_byte, input uart_glitch, input uart_read, input spi_start, input spi_last, input [7:0] spi_data, input [7:0] spi_reply,
-    input i2c_start, input [7:0] i2c_data, input sda_in,
+    input i2c_go, input i2c_cmd_start, input i2c_cmd_write, input i2c_cmd_read, input i2c_cmd_stop, input i2c_nack_in,
+    input [7:0] i2c_data,
     output tl_red, output tl_yellow, output tl_green, output tl_cross, output found, output stuff,
     output pc_write, output ir_write, output mem_read, output mem_write, output reg_write, output mem_to_reg,
     output alu_from_imm, output branch, output in_ready, output out_valid, output load_main, output load_skid,
@@ -510,7 +621,7 @@ module everything (
     output uart_ready, output uart_frame_err, output uart_parity_err, output uart_overrun,
     output sclk, output mosi, output cs_n, output spi_busy, output spi_done, output [7:0] spi_data_out,
     output miso, output spi_slave_done, output [7:0] spi_slave_data,
-    output scl, output sda, output i2c_done, output i2c_nack
+    output scl, output sda, output i2c_busy, output i2c_done, output i2c_nack, output [7:0] i2c_data_out
 );
   counter #(.WIDTH(4)) u_counter (.clk(clk), .en(en), .rst(rst), .q(count_q), .wrap(count_wrap), .cout(count_cout));
   counter_updown #(.WIDTH(4)) u_updown (.clk(clk), .en(en), .rst(rst), .up(up), .load(load), .d(d), .q(ud_q), .cout(ud_cout));
@@ -550,6 +661,14 @@ module everything (
       .data_out(spi_data_out));
   spi_slave #(.CPOL(1), .CPHA(1)) u_spi_slave (.clk(clk), .rst(rst), .sclk(sclk), .cs_n(cs_n), .mosi(mosi),
       .data_in(spi_reply), .miso(miso), .done(spi_slave_done), .data_out(spi_slave_data));
-  i2c_write u_i2c (.clk(clk), .rst(rst), .start(i2c_start), .data_in(i2c_data), .sda_in(sda_in), .scl(scl), .sda(sda),
-      .done(i2c_done), .nack(i2c_nack));
+  // A master and a slave on two lines, each the NOR of what pulls it low.
+  wire m_scl_low, m_sda_low, s_scl_low, s_sda_low;
+  assign scl = !(m_scl_low || s_scl_low);
+  assign sda = !(m_sda_low || s_sda_low);
+  i2c_master #(.DIVIDER(3)) u_i2c (.clk(clk), .rst(rst), .go(i2c_go), .cmd_start(i2c_cmd_start), .cmd_write(i2c_cmd_write),
+      .cmd_read(i2c_cmd_read), .cmd_stop(i2c_cmd_stop), .nack_in(i2c_nack_in), .data_in(i2c_data), .scl_in(scl),
+      .sda_in(sda), .scl_low(m_scl_low), .sda_low(m_sda_low), .busy(i2c_busy), .done(i2c_done), .nack(i2c_nack),
+      .data_out(i2c_data_out));
+  i2c_slave #(.ADDRESS(66), .STRETCH(5)) u_i2c_slave (.clk(clk), .rst(rst), .scl_in(scl), .sda_in(sda),
+      .scl_low(s_scl_low), .sda_low(s_sda_low));
 endmodule

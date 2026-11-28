@@ -132,7 +132,7 @@ const REGFILE: [(&str, &str); 3] = [
 
 /// The library project, `library/`: the modules that come with the
 /// tool, placed from the palette as a project's own.
-const LIBRARY: [(&str, &str); 34] = [
+const LIBRARY: [(&str, &str); 36] = [
     ("creda.toml", include_str!("../../../library/creda.toml")),
     (
         "modules/bcd_counter.ron",
@@ -211,12 +211,20 @@ const LIBRARY: [(&str, &str); 34] = [
         include_str!("../../../library/modules/eth_rx.ron"),
     ),
     (
-        "modules/i2c_control.ron",
-        include_str!("../../../library/modules/i2c_control.ron"),
+        "modules/i2c_master.ron",
+        include_str!("../../../library/modules/i2c_master.ron"),
     ),
     (
-        "modules/i2c_write.ron",
-        include_str!("../../../library/modules/i2c_write.ron"),
+        "modules/i2c_master_control.ron",
+        include_str!("../../../library/modules/i2c_master_control.ron"),
+    ),
+    (
+        "modules/i2c_slave.ron",
+        include_str!("../../../library/modules/i2c_slave.ron"),
+    ),
+    (
+        "modules/i2c_slave_control.ron",
+        include_str!("../../../library/modules/i2c_slave_control.ron"),
     ),
     (
         "modules/multicycle_control.ron",

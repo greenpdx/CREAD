@@ -12,7 +12,7 @@ and is checked against it under Icarus on every port. And each is checked talkin
 itself: a UART's sender to its receiver, an SPI master to a slave, an I2C master to a
 slave, CAN controllers to each other on one bus.
 
-Status: P1 and P2 done; P3 and P4 not started.
+Status: P1 to P3 done; P4 not started.
 
 ## A line that is shared
 
@@ -101,3 +101,43 @@ was missed, as no master broke a byte off; the test of the slave alone was added
 The slave's register of the last `sclk` reset to 0, not `CPOL`, makes no difference at the
 ports (the edge it makes is while the slave is idle), and is caught by `cargo xtask
 library`, which compares the slave's signals within.
+
+## P3: done, I2C
+
+`i2c_master` and `i2c_slave`, each a state machine (`i2c_master_control`,
+`i2c_slave_control`) and the data around it, each line reached as a pad is: `scl_low` and
+`sda_low` pull it low, `scl_in` and `sda_in` read it back, each through two registers. Put
+together, a line is the NOR of what pulls it. The phase 6 `i2c_write` and its
+`i2c_control` are gone.
+
+The master takes commands. `go` with `cmd_start` makes a start, repeated if the bus is
+held; then `cmd_write` sends `data_in` and reads the acknowledge into `nack`, or
+`cmd_read` takes a byte into `data_out` and acknowledges it unless `nack_in`; then
+`cmd_stop` a stop. `done` comes once a command, as its last step ends. A bit is four
+quarters of `DIVIDER` cycles, `scl` low, high, high, low: `sda` changes while `scl` is low
+and is read at the end of the first high quarter, which waits while `scl` is held low.
+Between commands the master holds `scl` low.
+
+The slave, at `ADDRESS` of seven bits, is on a clock of its own: it sees a start or a stop
+where `sda` changes while `scl` is high, and acts on the edges of `scl`; its `sda` comes
+from a register, set and cleared at the falls of `scl`, so that it changes only while
+`scl` is low. It has eight registers (the library's `register_file`): a write's first byte
+sets the pointer, each byte after is stored at it and the pointer steps on; a read sends
+from the pointer while the master acknowledges. An address that is not its own is not
+acknowledged, and the rest ignored to the next start. After each acknowledge it holds
+`scl` low for `STRETCH` cycles. A quarter of the master's bit is to be four of the
+slave's cycles or more.
+
+| Check | Where |
+| --- | --- |
+| Against their Verilog through the library's top: a master and a slave, commands at random, the slave's address in half the bytes | `cargo xtask library`: 411 signals |
+| A master and two slaves on one bus, one holding `scl` low 20 cycles after each acknowledge: bytes written at a pointer and read back by a repeated start, an address that is no one's, the pointer from the last register to the first, rounds at random: 90 commands, each acknowledge and byte as it should be, every transfer read off `scl` and `sda` alone, `scl` high a quarter or more each time, every cycle the same as the Verilog under Icarus | `creda_live/tests/protocols.rs`, in `cargo xtask blocks` |
+| A slave on a clock of half the master's: 20 commands | the same |
+
+The checks found a fault the two had alike: a byte with a stop gave `done` as the byte
+ended and again as the stop did. `done` is now once a command.
+
+Deliberate breaks: 16, fourteen caught at once. The start's clearing of the counts was
+missed: it changed nothing, the quarters wrapping to 0 and the bits 0 already, and was
+taken out of both. A start seen without `scl` high the cycle before was missed at the
+ports, as no master changes `sda` as `scl` rises, and is caught by `cargo xtask library`.
