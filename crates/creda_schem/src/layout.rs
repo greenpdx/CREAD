@@ -41,6 +41,10 @@ struct End {
 /// for each pin connected and each port. Whatever drawing it had is
 /// replaced.
 pub fn lay_out(module: &mut Module, symbols: &dyn Symbols) -> Result<(), String> {
+    // A state machine is drawn as its states are placed, not by this.
+    if module.fsm.is_some() {
+        return Ok(());
+    }
     // By ID, as a file keeps them: the same drawing however they came.
     let mut instances = module.instances.clone();
     instances.sort_by(|a, b| a.id.cmp(&b.id));

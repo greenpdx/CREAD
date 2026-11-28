@@ -5,7 +5,7 @@ circles, transitions as arrows between them, each arrow with the condition that 
 it. It is placed in a schematic like any module, simulated with the rest, written as
 Verilog, and checked against Icarus as everything else is.
 
-Status: F1 to F6 done; F7 not started.
+Status: F1 to F7 done, Nov 28, 2026.
 
 ## What a state machine is here
 
@@ -242,3 +242,37 @@ least.
 | In a browser: the detector's tables, maps, equations and encodings; one-hot, its codes no state has, and safe | `web/tests/fsm_tables.mjs` |
 
 Deliberate breaks: 10, each caught.
+
+## F7: done, end to end, and the library's machines
+
+The library has nine machines. Six are machines alone; three are machines with the data
+they work on around them, a bit counter and a shift register, as a schematic:
+
+| Module | What it is |
+| --- | --- |
+| `traffic_light` | green until a walker asks and the timer ticks; yellow; red with the walk light |
+| `detect_1011` | 1011 on a line, overlapping allowed |
+| `can_stuff` | the bit stuffing of CAN: after five bits of one value a stuff bit of the other; between frames it starts again |
+| `multicycle_control` | the control of a multi-cycle processor: fetch, decode, then an ALU operation, a load, a store or a branch in the cycles each takes |
+| `skid_buffer` | the control of a stage of a pipeline with valid and ready and a skid register: empty, one, two |
+| `eth_rx` | the framing of an Ethernet frame a byte at a time: preamble, start of frame, data, the end, and errors |
+| `uart_rx` | a UART receiver, a bit a tick: `uart_rx_control`, a counter and a shift register |
+| `spi_master` | SPI, mode 0, a byte: `spi_control`, a counter and a register that loads or shifts |
+| `i2c_write` | I2C, writing a byte with its acknowledge: `i2c_control`, a counter and a register |
+
+These are the controllers of those protocols and processors, not all of them: `uart_rx`
+samples a bit on each tick, not in its middle; `i2c_write` drives `sda` and reads `sda_in`
+rather than sharing one line; `can_stuff` is the stuffing, not the frame.
+
+| Check | Where |
+| --- | --- |
+| Each against Verilog of its own in `tests/designs/everything`, written as Verilog commonly is (a state register and `case`, or counters), on every port through the top: 258 signals, power-up X and 0, both engines | `cargo xtask library` |
+| Each has nothing wrong as trying it finds; `can_stuff` was found never to come back to its start but by its reset, and now starts again between frames | `creda_schem/tests/library.rs` |
+| A crossing drawn in a browser from a blank project: `traffic_light` and `clock_divider` placed from the library, named, their parameters set, wired to ports by hand; saved and opened again unchanged; and as the Verilog of `tests/designs/crossing`, on 25 signals, the machine's state too | `web/tests/crossing.mjs`, `cargo xtask web` |
+
+The layout leaves a machine as its states are placed, wherever it is asked to lay one
+out. `cross` is a word of SystemVerilog, so the traffic light's walk light is `walk_on`.
+
+Deliberate breaks: 9, one in each machine of the library and one in the layout. One was
+missed, the layout laying out a machine, as the test of the library no longer asked it
+to; a test now does.

@@ -137,6 +137,221 @@ module register_file #(parameter WIDTH = 8, parameter ADDR_WIDTH = 3) (
   assign rdata2 = words[raddr2];
 endmodule
 
+// ---- State machines: each written here as Verilog commonly is, with a
+// state register and case statements or counters, not from its drawing.
+
+// Green until a walker asks and the timer ticks; then yellow for a tick,
+// then red, with the walk light on, for a tick.
+module traffic_light (input clk, input rst, input tick, input walk,
+                      output red, output yellow, output green, output walk_on);
+  localparam GREEN = 2'd0, YELLOW = 2'd1, RED = 2'd2;
+  reg [1:0] state;
+  always @(posedge clk)
+    if (rst) state <= GREEN;
+    else case (state)
+      GREEN:  if (tick && walk) state <= YELLOW;
+      YELLOW: if (tick) state <= RED;
+      RED:    if (tick) state <= GREEN;
+      default: state <= GREEN;
+    endcase
+  assign green = state == GREEN;
+  assign yellow = state == YELLOW;
+  assign red = state == RED;
+  assign walk_on = state == RED;
+endmodule
+
+// 1011, overlapping allowed: found on its last bit.
+module detect_1011 (input clk, input rst, input din, output found);
+  reg [1:0] seen;   // 0 nothing, 1 "1", 2 "10", 3 "101"
+  always @(posedge clk)
+    if (rst) seen <= 0;
+    else case (seen)
+      0: seen <= din ? 1 : 0;
+      1: seen <= din ? 1 : 2;
+      2: seen <= din ? 3 : 0;
+      3: seen <= din ? 1 : 2;
+    endcase
+  assign found = seen == 3 && din;
+endmodule
+
+// CAN bit stuffing: after five equal bits the next is a stuff bit, of the
+// other value, which itself starts a new run. Between frames, with no
+// bit valid, it starts again.
+module can_stuff (input clk, input rst, input valid, input bit_in, output stuff);
+  reg [2:0] count;
+  reg last;
+  always @(posedge clk)
+    if (rst || !valid) begin count <= 0; last <= 0; end
+    else begin
+      if (count == 5) begin last <= ~last; count <= 1; end
+      else if (count != 0 && bit_in == last) count <= count + 1;
+      else begin last <= bit_in; count <= 1; end
+    end
+  assign stuff = count == 5;
+endmodule
+
+// The control of a multi-cycle processor, as in the textbooks: fetch,
+// decode, then by the opcode an ALU operation, a load, a store or a
+// branch, each in the cycles it takes.
+module multicycle_control (input clk, input rst, input [1:0] op,
+    output pc_write, output ir_write, output mem_read, output mem_write,
+    output reg_write, output mem_to_reg, output alu_from_imm, output branch);
+  localparam FETCH = 0, DECODE = 1, EXECUTE = 2, ALU_WRITE = 3, ADDRESS = 4,
+             READ = 5, LOAD_WRITE = 6, WRITE = 7, BRANCH = 8;
+  reg [3:0] state;
+  always @(posedge clk)
+    if (rst) state <= FETCH;
+    else case (state)
+      FETCH: state <= DECODE;
+      DECODE: case (op)
+        2'd0: state <= EXECUTE;
+        2'd1, 2'd2: state <= ADDRESS;
+        default: state <= BRANCH;
+      endcase
+      EXECUTE: state <= ALU_WRITE;
+      ADDRESS: state <= op == 2'd1 ? READ : WRITE;
+      READ: state <= LOAD_WRITE;
+      default: state <= FETCH;
+    endcase
+  assign pc_write = state == FETCH;
+  assign ir_write = state == FETCH;
+  assign mem_read = state == FETCH || state == READ;
+  assign mem_write = state == WRITE;
+  assign reg_write = state == ALU_WRITE || state == LOAD_WRITE;
+  assign mem_to_reg = state == LOAD_WRITE;
+  assign alu_from_imm = state == ADDRESS;
+  assign branch = state == BRANCH;
+endmodule
+
+// A stage of a pipeline with valid and ready, and a skid register so that
+// ready need not wait on what is after it: empty, one held, or two.
+module skid_buffer (input clk, input rst, input in_valid, input out_ready,
+    output in_ready, output out_valid, output load_main, output load_skid, output from_skid);
+  localparam EMPTY = 0, ONE = 1, TWO = 2;
+  reg [1:0] state;
+  always @(posedge clk)
+    if (rst) state <= EMPTY;
+    else case (state)
+      EMPTY: if (in_valid) state <= ONE;
+      ONE: if (out_ready && !in_valid) state <= EMPTY;
+           else if (!out_ready && in_valid) state <= TWO;
+      TWO: if (out_ready) state <= ONE;
+      default: state <= EMPTY;
+    endcase
+  assign in_ready = state != TWO;
+  assign out_valid = state != EMPTY;
+  assign load_main = (state == EMPTY && in_valid) || (state == ONE && out_ready && in_valid)
+                     || (state == TWO && out_ready);
+  assign load_skid = state == ONE && in_valid && !out_ready;
+  assign from_skid = state == TWO && out_ready;
+endmodule
+
+// The framing of an Ethernet frame received a byte at a time: preamble
+// of 0x55, the start of frame 0xd5, then data while rx_dv holds.
+module eth_rx (input clk, input rst, input rx_dv, input [7:0] rxd,
+    output data_valid, output sof, output eof, output error);
+  localparam IDLE = 0, PREAMBLE = 1, DATA = 2, DROP = 3;
+  reg [1:0] state;
+  always @(posedge clk)
+    if (rst) state <= IDLE;
+    else case (state)
+      IDLE: if (rx_dv && rxd == 8'h55) state <= PREAMBLE;
+      PREAMBLE: if (!rx_dv) state <= IDLE;
+                else if (rxd == 8'hd5) state <= DATA;
+                else if (rxd != 8'h55) state <= DROP;
+      DATA: if (!rx_dv) state <= IDLE;
+      DROP: if (!rx_dv) state <= IDLE;
+    endcase
+  assign data_valid = state == DATA && rx_dv;
+  assign sof = state == PREAMBLE && rx_dv && rxd == 8'hd5;
+  assign eof = state == DATA && !rx_dv;
+  assign error = state == PREAMBLE && rx_dv && rxd != 8'hd5 && rxd != 8'h55;
+endmodule
+
+// A UART receiver, a bit for each tick: the start bit, eight bits, least
+// first, and the stop bit, which if 0 is a framing error.
+module uart_rx (input clk, input rst, input tick, input rx,
+    output reg [7:0] data, output valid, output error);
+  localparam IDLE = 0, START = 1, BITS = 2, STOP = 3;
+  reg [1:0] state;
+  reg [2:0] count;
+  always @(posedge clk)
+    if (rst) begin state <= IDLE; count <= 0; data <= 0; end
+    else case (state)
+      IDLE: begin count <= 0; if (!rx) state <= START; end
+      START: if (tick) state <= rx ? IDLE : BITS;
+      BITS: if (tick) begin
+        data <= {rx, data[7:1]};
+        count <= count + 1;
+        if (count == 7) state <= STOP;
+      end
+      STOP: if (tick) state <= IDLE;
+    endcase
+  assign valid = state == STOP && tick && rx;
+  assign error = state == STOP && tick && !rx;
+endmodule
+
+// An SPI master, mode 0, a byte at a time: loaded on start, the top bit
+// out on mosi, miso shifted in at the bottom on each falling edge of sclk.
+module spi_master (input clk, input rst, input start, input [7:0] data_in, input miso,
+    output sclk, output mosi, output cs_n, output busy, output done, output reg [7:0] data_out);
+  localparam IDLE = 0, LOW = 1, HIGH = 2, FINISH = 3;
+  reg [1:0] state;
+  reg [2:0] count;
+  always @(posedge clk)
+    if (rst) begin state <= IDLE; count <= 0; data_out <= 0; end
+    else case (state)
+      IDLE: if (start) begin data_out <= data_in; count <= 0; state <= LOW; end
+      LOW: state <= HIGH;
+      HIGH: begin
+        data_out <= {data_out[6:0], miso};
+        count <= count + 1;
+        state <= count == 7 ? FINISH : LOW;
+      end
+      FINISH: state <= IDLE;
+    endcase
+  assign sclk = state == HIGH;
+  assign mosi = data_out[7];
+  assign cs_n = state == IDLE || state == FINISH;
+  assign busy = state == LOW || state == HIGH;
+  assign done = state == FINISH;
+endmodule
+
+// An I2C master writing one byte: the start, eight bits from the top,
+// the acknowledge read from sda_in, the stop. nack if it was not given.
+module i2c_write (input clk, input rst, input start, input [7:0] data_in, input sda_in,
+    output scl, output sda, output done, output nack);
+  localparam IDLE = 0, BEGIN = 1, LOW = 2, HIGH = 3, ACK_LOW = 4, ACK_HIGH = 5,
+             STOP_LOW = 6, STOP = 7;
+  reg [2:0] state;
+  reg [2:0] count;
+  reg [7:0] bits;
+  always @(posedge clk)
+    if (rst) begin state <= IDLE; count <= 0; bits <= 0; end
+    else case (state)
+      IDLE: if (start) begin bits <= data_in; count <= 0; state <= BEGIN; end
+      BEGIN: state <= LOW;
+      LOW: state <= HIGH;
+      HIGH: begin
+        bits <= {bits[6:0], 1'b0};
+        count <= count + 1;
+        state <= count == 7 ? ACK_LOW : LOW;
+      end
+      ACK_LOW: state <= ACK_HIGH;
+      ACK_HIGH: state <= STOP_LOW;
+      STOP_LOW: state <= STOP;
+      STOP: state <= IDLE;
+    endcase
+  assign scl = !(state == LOW || state == ACK_LOW || state == STOP_LOW);
+  assign sda = state == IDLE ? 1'b1
+             : state == BEGIN ? 1'b0
+             : (state == LOW || state == HIGH) ? bits[7]
+             : (state == ACK_LOW || state == ACK_HIGH) ? 1'b1
+             : 1'b0;
+  assign done = state == ACK_HIGH;
+  assign nack = state == ACK_HIGH && sda_in;
+endmodule
+
 module everything (
     input clk, input rst, input en, input up, input load, input [3:0] d,
     input a, input b, input c, input t, input j, input k, input s, input r,
@@ -147,7 +362,17 @@ module everything (
     output [3:0] shl_q, output [3:0] shr_q, output rose, output synced, output steady,
     output t_q, output jk_q, output sr_q, output sum, output carry_out,
     output [6:0] segments, output [3:0] bcd_q, output bcd_carry,
-    output [7:0] rdata1, output [7:0] rdata2
+    output [7:0] rdata1, output [7:0] rdata2,
+    input walk, input can_valid, input can_bit, input [1:0] op, input in_valid, input out_ready,
+    input rx_dv, input [7:0] rxd, input btick, input rx, input spi_start, input [7:0] spi_data, input miso,
+    input i2c_start, input [7:0] i2c_data, input sda_in,
+    output tl_red, output tl_yellow, output tl_green, output tl_cross, output found, output stuff,
+    output pc_write, output ir_write, output mem_read, output mem_write, output reg_write, output mem_to_reg,
+    output alu_from_imm, output branch, output in_ready, output out_valid, output load_main, output load_skid,
+    output from_skid, output data_valid, output sof, output eof, output eth_error,
+    output [7:0] uart_data, output uart_valid, output uart_error,
+    output sclk, output mosi, output cs_n, output spi_busy, output spi_done, output [7:0] spi_data_out,
+    output scl, output sda, output i2c_done, output i2c_nack
 );
   counter #(.WIDTH(4)) u_counter (.clk(clk), .en(en), .rst(rst), .q(count_q), .wrap(count_wrap), .cout(count_cout));
   counter_updown #(.WIDTH(4)) u_updown (.clk(clk), .en(en), .rst(rst), .up(up), .load(load), .d(d), .q(ud_q), .cout(ud_cout));
@@ -165,4 +390,17 @@ module everything (
   seven_segment u_segments (.digit(digit), .segments(segments));
   bcd_counter u_bcd (.clk(clk), .en(en), .rst(rst), .q(bcd_q), .carry(bcd_carry));
   register_file u_regs (.clk(clk), .we(we), .waddr(waddr), .wdata(wdata), .raddr1(raddr1), .raddr2(raddr2), .rdata1(rdata1), .rdata2(rdata2));
+  traffic_light u_traffic (.clk(clk), .rst(rst), .tick(tick), .walk(walk), .red(tl_red), .yellow(tl_yellow), .green(tl_green), .walk_on(tl_cross));
+  detect_1011 u_detect (.clk(clk), .rst(rst), .din(a), .found(found));
+  can_stuff u_stuff (.clk(clk), .rst(rst), .valid(can_valid), .bit_in(can_bit), .stuff(stuff));
+  multicycle_control u_cpu (.clk(clk), .rst(rst), .op(op), .pc_write(pc_write), .ir_write(ir_write), .mem_read(mem_read),
+      .mem_write(mem_write), .reg_write(reg_write), .mem_to_reg(mem_to_reg), .alu_from_imm(alu_from_imm), .branch(branch));
+  skid_buffer u_skid (.clk(clk), .rst(rst), .in_valid(in_valid), .out_ready(out_ready), .in_ready(in_ready),
+      .out_valid(out_valid), .load_main(load_main), .load_skid(load_skid), .from_skid(from_skid));
+  eth_rx u_eth (.clk(clk), .rst(rst), .rx_dv(rx_dv), .rxd(rxd), .data_valid(data_valid), .sof(sof), .eof(eof), .error(eth_error));
+  uart_rx u_uart (.clk(clk), .rst(rst), .tick(btick), .rx(rx), .data(uart_data), .valid(uart_valid), .error(uart_error));
+  spi_master u_spi (.clk(clk), .rst(rst), .start(spi_start), .data_in(spi_data), .miso(miso), .sclk(sclk), .mosi(mosi),
+      .cs_n(cs_n), .busy(spi_busy), .done(spi_done), .data_out(spi_data_out));
+  i2c_write u_i2c (.clk(clk), .rst(rst), .start(i2c_start), .data_in(i2c_data), .sda_in(sda_in), .scl(scl), .sda(sda),
+      .done(i2c_done), .nack(i2c_nack));
 endmodule

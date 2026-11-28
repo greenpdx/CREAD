@@ -1,0 +1,46 @@
+Module(
+  name: "traffic_light",
+  note: "Green until a walker asks, walk, and the timer ticks; then yellow for a tick, then red with the walk light, walk_on, on for a tick.",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_tick", name: "tick", dir: In, width: 1),
+    Port(id: "p_walk", name: "walk", dir: In, width: 1),
+    Port(id: "p_red", name: "red", dir: Out, width: 1),
+    Port(id: "p_yellow", name: "yellow", dir: Out, width: 1),
+    Port(id: "p_green", name: "green", dir: Out, width: 1),
+    Port(id: "p_walkon", name: "walk_on", dir: Out, width: 1),
+  ],
+  instances: [],
+  nets: [],
+  fsm: Fsm(
+    clock: "p_clk",
+    reset: Reset(port: "p_rst"),
+    start: "s_green",
+    safe: true,
+    states: [
+      State(id: "s_green", name: "green", x: 8, y: 6, outputs: {"p_green": "1"}),
+      State(id: "s_yellow", name: "yellow", x: 24, y: 6, outputs: {"p_yellow": "1"}),
+      State(id: "s_red", name: "red", x: 8, y: 20, outputs: {"p_red": "1", "p_walkon": "1"}),
+    ],
+    transitions: [
+      Transition(id: "t_0", from: "s_green", to: "s_yellow", when: "tick && walk"),
+      Transition(id: "t_1", from: "s_yellow", to: "s_red", when: "tick"),
+      Transition(id: "t_2", from: "s_red", to: "s_green", when: "tick"),
+    ],
+  ),
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: -4, y: 2, rot: 0),
+      Place(of: "p_green", x: 44, y: 6, rot: 0),
+      Place(of: "p_red", x: 44, y: 2, rot: 0),
+      Place(of: "p_rst", x: -4, y: 4, rot: 0),
+      Place(of: "p_tick", x: -4, y: 6, rot: 0),
+      Place(of: "p_walk", x: -4, y: 8, rot: 0),
+      Place(of: "p_walkon", x: 44, y: 8, rot: 0),
+      Place(of: "p_yellow", x: 44, y: 4, rot: 0),
+    ],
+    wires: [],
+  ),
+)

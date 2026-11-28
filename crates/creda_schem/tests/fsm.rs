@@ -333,3 +333,22 @@ fn each_encoding_gives_each_state_its_code() {
     fsm.encoding = Encoding::Binary;
     assert_eq!(codes(&fsm), (1, vec![0]));
 }
+
+#[test]
+fn a_state_machine_is_not_laid_out() {
+    let mut module = detector();
+    module.geometry.places.push(creda_schem::model::Place {
+        of: "p_clk".into(),
+        x: -4,
+        y: 2,
+        rot: 0,
+    });
+    let before = module.clone();
+    let project = creda_schem::model::Project {
+        name: "d".into(),
+        top: "detector".into(),
+        modules: BTreeMap::from([("detector".to_owned(), module.clone())]),
+    };
+    creda_schem::layout::lay_out(&mut module, &project).unwrap();
+    assert_eq!(module, before, "drawn as its states are placed");
+}

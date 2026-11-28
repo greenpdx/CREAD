@@ -3,10 +3,13 @@
 A digital EDA tool in Rust: schematic capture, hybrid 4-state simulation and
 Verilog output, sized for RISC-V class designs. See `docs/system-plan.md`.
 
-Phase 1, the cell simulation core, is complete: `docs/phase1-plan.md`. Phase 2,
-the schematic editor, is planned in `docs/phase2-plan.md`. Notes on making the
-simulator faster are in `docs/speed-notes.md`, and on trying it on a very large
-design in `docs/xiangshan-notes.md`.
+Each phase has its plan, and what was done, in `docs/`: the cell simulation core
+(phase 1), the schematic editor and its simulation (phases 2 to 5, with the block
+library), and state machines drawn as states and transitions, analysed, set out in
+tables and Karnaugh maps, and simulated (phase 6, `docs/phase6-plan.md`). Taking a
+design to a chip layout with LibreLane is planned in `docs/phase7-librelane-plan.md`.
+Notes on making the simulator faster are in `docs/speed-notes.md`, and on trying it on
+a very large design in `docs/xiangshan-notes.md`.
 
 ## Layout
 

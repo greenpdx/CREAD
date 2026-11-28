@@ -55,21 +55,33 @@ fn every_module_of_the_library_is_drawn_whole() {
         seen,
         [
             "bcd_counter",
+            "can_stuff",
             "clock_divider",
             "counter",
             "counter_mod",
             "counter_updown",
             "debounce",
+            "detect_1011",
             "edge_detect",
+            "eth_rx",
             "everything",
             "full_adder",
+            "i2c_control",
+            "i2c_write",
             "jk_ff",
+            "multicycle_control",
             "register_file",
             "seven_segment",
             "shift_register",
+            "skid_buffer",
+            "spi_control",
+            "spi_master",
             "sr_ff",
             "sync",
-            "t_ff"
+            "t_ff",
+            "traffic_light",
+            "uart_rx",
+            "uart_rx_control"
         ]
     );
     // The seven segments' words are the library's own file.
@@ -212,7 +224,12 @@ fn a_memory_placed_from_the_library_brings_its_words() {
 fn the_layout_draws_every_module_of_the_library_whole() {
     let project = library();
     let mut redrawn = project.clone();
-    for (name, module) in redrawn.modules.iter_mut() {
+    // A state machine is drawn as its states are placed: not laid out.
+    for (name, module) in redrawn
+        .modules
+        .iter_mut()
+        .filter(|(_, module)| module.fsm.is_none())
+    {
         module.geometry = Default::default();
         // Given in another order, drawn the same.
         module.instances.reverse();

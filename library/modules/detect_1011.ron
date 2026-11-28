@@ -1,0 +1,41 @@
+Module(
+  name: "detect_1011",
+  note: "Finds the bits 1011 on din, overlapping allowed: found is 1 on the last of them.",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_din", name: "din", dir: In, width: 1),
+    Port(id: "p_found", name: "found", dir: Out, width: 1),
+  ],
+  instances: [],
+  nets: [],
+  fsm: Fsm(
+    clock: "p_clk",
+    reset: Reset(port: "p_rst"),
+    start: "s_none",
+    states: [
+      State(id: "s_none", name: "none", x: 8, y: 6),
+      State(id: "s_one", name: "one", x: 24, y: 6),
+      State(id: "s_onezero", name: "one_zero", x: 8, y: 20),
+      State(id: "s_onezeroone", name: "one_zero_one", x: 24, y: 20),
+    ],
+    transitions: [
+      Transition(id: "t_0", from: "s_none", to: "s_one", when: "din"),
+      Transition(id: "t_1", from: "s_one", to: "s_onezero", when: "!din"),
+      Transition(id: "t_2", from: "s_onezero", to: "s_onezeroone", when: "din"),
+      Transition(id: "t_3", from: "s_onezero", to: "s_none"),
+      Transition(id: "t_4", from: "s_onezeroone", to: "s_one", when: "din", outputs: {"p_found": "1"}),
+      Transition(id: "t_5", from: "s_onezeroone", to: "s_onezero"),
+    ],
+  ),
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: -4, y: 2, rot: 0),
+      Place(of: "p_din", x: -4, y: 6, rot: 0),
+      Place(of: "p_found", x: 44, y: 2, rot: 0),
+      Place(of: "p_rst", x: -4, y: 4, rot: 0),
+    ],
+    wires: [],
+  ),
+)

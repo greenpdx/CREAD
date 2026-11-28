@@ -132,7 +132,7 @@ const REGFILE: [(&str, &str); 3] = [
 
 /// The library project, `library/`: the modules that come with the
 /// tool, placed from the palette as a project's own.
-const LIBRARY: [(&str, &str); 18] = [
+const LIBRARY: [(&str, &str); 30] = [
     ("creda.toml", include_str!("../../../library/creda.toml")),
     (
         "modules/bcd_counter.ron",
@@ -197,6 +197,54 @@ const LIBRARY: [(&str, &str); 18] = [
     (
         "modules/t_ff.ron",
         include_str!("../../../library/modules/t_ff.ron"),
+    ),
+    (
+        "modules/can_stuff.ron",
+        include_str!("../../../library/modules/can_stuff.ron"),
+    ),
+    (
+        "modules/detect_1011.ron",
+        include_str!("../../../library/modules/detect_1011.ron"),
+    ),
+    (
+        "modules/eth_rx.ron",
+        include_str!("../../../library/modules/eth_rx.ron"),
+    ),
+    (
+        "modules/i2c_control.ron",
+        include_str!("../../../library/modules/i2c_control.ron"),
+    ),
+    (
+        "modules/i2c_write.ron",
+        include_str!("../../../library/modules/i2c_write.ron"),
+    ),
+    (
+        "modules/multicycle_control.ron",
+        include_str!("../../../library/modules/multicycle_control.ron"),
+    ),
+    (
+        "modules/skid_buffer.ron",
+        include_str!("../../../library/modules/skid_buffer.ron"),
+    ),
+    (
+        "modules/spi_control.ron",
+        include_str!("../../../library/modules/spi_control.ron"),
+    ),
+    (
+        "modules/spi_master.ron",
+        include_str!("../../../library/modules/spi_master.ron"),
+    ),
+    (
+        "modules/traffic_light.ron",
+        include_str!("../../../library/modules/traffic_light.ron"),
+    ),
+    (
+        "modules/uart_rx.ron",
+        include_str!("../../../library/modules/uart_rx.ron"),
+    ),
+    (
+        "modules/uart_rx_control.ron",
+        include_str!("../../../library/modules/uart_rx_control.ron"),
     ),
     (
         "memory/seven_segment.digits.hex",

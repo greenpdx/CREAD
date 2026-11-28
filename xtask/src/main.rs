@@ -538,6 +538,14 @@ fn web() -> Result<()> {
         .arg(&drawn)
         .current_dir(&app))?;
     project_in(&drawn.join("detector"), "detector")?;
+    // A state machine of the library and its timer, placed and wired in
+    // a blank project: it must behave as the Verilog of `crossing` does.
+    println!("web: a crossing drawn from the library's state machine, in a browser");
+    run(Command::new("node")
+        .arg("tests/crossing.mjs")
+        .arg(&drawn)
+        .current_dir(&app))?;
+    project_in(&drawn.join("crossing"), "crossing")?;
     println!("web: a state machine set out in tables and maps, in a browser");
     run(Command::new("node")
         .arg("tests/fsm_tables.mjs")
