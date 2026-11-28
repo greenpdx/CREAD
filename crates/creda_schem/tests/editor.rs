@@ -356,11 +356,31 @@ fn the_place_tool_puts_down_instances() {
     editor.pointer_up(501.0, 300.0);
     assert_eq!(editor.tool(), &Tool::Select, "a press");
     assert_eq!(editor.module().instances.len(), before);
-    // Under the select tool it leaves the selection alone.
+    // Under the select tool it asks for a menu, once, for what is under
+    // it: that alone is selected, unless it is already; on nothing,
+    // nothing is. Dragged, it asks for none.
     click(&mut editor, at(24.0, 9.5));
+    assert_eq!(editor.take_menu(), None);
+    let (x, y) = at(24.0, 9.5);
+    editor.pointer_down(x, y, Button::Right, false);
+    editor.pointer_up(x, y);
+    assert_eq!(selection(&editor), ["u_reg"]);
+    assert_eq!(editor.take_menu(), Some((x, y)));
+    assert_eq!(editor.take_menu(), None, "once");
+    assert!(editor.turnable());
     editor.pointer_down(500.0, 300.0, Button::Right, false);
     editor.pointer_up(500.0, 300.0);
-    assert_eq!(selection(&editor), ["u_reg"]);
+    assert_eq!(selection(&editor), Vec::<&str>::new());
+    assert!(!editor.turnable());
+    assert_eq!(editor.take_menu(), Some((500.0, 300.0)));
+    editor.pointer_down(500.0, 300.0, Button::Right, false);
+    editor.pointer_move(540.0, 300.0);
+    editor.pointer_up(540.0, 300.0);
+    assert_eq!(editor.take_menu(), None, "a drag");
+    editor.pointer_down(540.0, 300.0, Button::Right, false);
+    editor.pointer_move(500.0, 300.0);
+    editor.pointer_up(500.0, 300.0);
+    click(&mut editor, at(24.0, 9.5));
     // It gives up a wire in hand, and then the wire tool.
     editor.set_tool(Tool::Wire);
     click(&mut editor, at(8.0, 8.0));

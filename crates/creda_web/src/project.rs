@@ -1052,6 +1052,54 @@ impl Project {
         self.work.edit(|editor| editor.wheel(x, y, factor));
     }
 
+    /// The menu a right click with the select tool asked for, once, as
+    /// JSON: where it was asked for, and its items, each with a label,
+    /// the key that does the same, and whether it can be done now. Null
+    /// if none was asked for. An item is done by giving its key to
+    /// `key`.
+    pub fn context_menu(&mut self) -> String {
+        let Some((x, y)) = self.work.edit(Editor::take_menu) else {
+            return "null".to_owned();
+        };
+        let editor = self.editor();
+        let any = editor.selection().next().is_some();
+        let item = |label: &str, key: &str, ctrl: bool, shift: bool, shown: &str, on: bool| json!({"label": label, "key": key, "ctrl": ctrl, "shift": shift, "shown": shown, "on": on});
+        let mut items = Vec::new();
+        if any {
+            items.push(item("Rotate", "r", false, false, "R", editor.turnable()));
+            items.push(item("Delete", "Delete", false, false, "Del", true));
+            if self.work.enterable() {
+                items.push(item("Go into", "Enter", false, false, "Enter", true));
+            }
+            if let Some(on) = self.work.probed() {
+                let label = if on { "Remove probe" } else { "Probe" };
+                items.push(item(label, "p", false, false, "P", true));
+            }
+            items.push(json!(null));
+        }
+        if self.work.path().is_some_and(|path| !path.is_empty()) {
+            items.push(item("Go up", "u", false, false, "U", true));
+        }
+        items.push(item(
+            "Undo",
+            "z",
+            true,
+            false,
+            "Ctrl+Z",
+            self.work.can_undo(),
+        ));
+        items.push(item(
+            "Redo",
+            "z",
+            true,
+            true,
+            "Ctrl+Shift+Z",
+            self.work.can_redo(),
+        ));
+        items.push(item("Show everything", "f", false, false, "F", true));
+        json!({"x": x, "y": y, "items": items}).to_string()
+    }
+
     /// A key, by its name as the browser gives it. Returns whether it
     /// meant anything.
     pub fn key(&mut self, key: &str, ctrl: bool, shift: bool) -> bool {

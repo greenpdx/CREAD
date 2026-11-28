@@ -871,6 +871,35 @@ impl Workspace {
         self.show(&of)
     }
 
+    /// Whether the one instance selected can be gone into: it is of a
+    /// module that is drawn.
+    pub fn enterable(&self) -> bool {
+        let editor = self.editor();
+        let Some(id) = editor.selected_instance() else {
+            return false;
+        };
+        let module = editor.module();
+        let found = module.instances.iter().find(|each| each.id == *id);
+        found.is_some_and(|instance| {
+            !self.is_verilog(&instance.of) && self.editors.contains_key(&instance.of)
+        })
+    }
+
+    /// For the one wire or port selected, whether it is probed now, as
+    /// P would see it; none with no such thing selected.
+    pub fn probed(&self) -> Option<bool> {
+        let editor = self.editor();
+        let signal = editor.selected_signal()?;
+        Some(match self.view.as_ref() {
+            Some(path) if !path.is_empty() => self.probe_here(&signal).is_some(),
+            _ => editor
+                .properties()
+                .fields
+                .iter()
+                .any(|field| field.key == "probe" && field.value != "none"),
+        })
+    }
+
     /// Goes up one: the module that holds the instance being looked at
     /// is shown, with that instance selected. Returns false at the top,
     /// or where nothing is looked at as an instance.

@@ -440,6 +440,12 @@ fn an_instance_is_entered_and_left_and_the_way_is_kept() {
 
     // What has nothing inside is not entered, and why is said.
     work.go(&[]).unwrap();
+    // The menu of a right click offers to go into what can be.
+    work.edit(|editor| editor.select("u_big"));
+    assert!(work.enterable());
+    work.edit(|editor| editor.select("u_and"));
+    assert!(!work.enterable());
+    assert_eq!(work.probed(), None, "an instance is not probed");
     assert_eq!(
         work.enter("u_and").unwrap_err(),
         "`and_both` is a `and`, a block of the library: there is nothing inside it to show"

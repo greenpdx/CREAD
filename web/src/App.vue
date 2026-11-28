@@ -317,6 +317,11 @@ function move(event: PointerEvent) {
 
 function up(event: PointerEvent) {
   project?.pointer_up(event.offsetX, event.offsetY);
+  // A right click with the select tool asks for the menu.
+  const asked = project?.context_menu();
+  if (asked && asked !== "null") {
+    openMenu(JSON.parse(asked) as Menu, event);
+  }
   if (holding !== null) {
     const let_go = holding;
     holding = null;
@@ -329,6 +334,47 @@ function up(event: PointerEvent) {
     pressInput(input);
   }
   repaint();
+}
+
+// ---- the menu of a right click ----
+
+/// An item does what its key does; null is a line between items.
+type MenuItem = { label: string; key: string; ctrl: boolean; shift: boolean; shown: string; on: boolean } | null;
+type Menu = { x: number; y: number; items: MenuItem[] };
+const menu = ref<Menu | null>(null);
+const menuBox = ref<HTMLElement | null>(null);
+
+function openMenu(asked: Menu, event: PointerEvent) {
+  menu.value = asked;
+  // Kept on the sheet: moved left or up if it would go past an edge.
+  void nextTick(() => {
+    const box = menuBox.value;
+    const sheet = (event.target as HTMLElement).getBoundingClientRect();
+    if (box && menu.value) {
+      const x = Math.max(0, Math.min(asked.x, sheet.width - box.offsetWidth - 4));
+      const y = Math.max(0, Math.min(asked.y, sheet.height - box.offsetHeight - 4));
+      menu.value = { ...asked, x, y };
+      box.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    }
+  });
+}
+
+function closeMenu() {
+  menu.value = null;
+}
+
+function choose(item: NonNullable<MenuItem>) {
+  closeMenu();
+  if (project?.key(item.key, item.ctrl, item.shift)) {
+    repaint();
+  }
+}
+
+/// A press anywhere but on the menu puts it away.
+function outsideMenu(event: PointerEvent) {
+  if (menu.value && !menuBox.value?.contains(event.target as Node)) {
+    closeMenu();
+  }
 }
 
 /// Goes to the module at the end of a path of instances from the top.
@@ -350,6 +396,27 @@ function twice(event: MouseEvent) {
 
 function key(event: KeyboardEvent) {
   const control = event.ctrlKey || event.metaKey;
+  if (menu.value) {
+    // Escape puts the menu away; up and down go through its items.
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMenu();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const buttons = [...(menuBox.value?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+      const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const step = event.key === "ArrowDown" ? 1 : buttons.length - 1;
+      buttons[(at + step) % buttons.length]?.focus();
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      return;
+    }
+    // Any other key does what it does, and the menu goes.
+    closeMenu();
+  }
   if (control && !event.altKey && (event.key === "s" || event.key === "o")) {
     event.preventDefault();
     void attempt(event.key === "s" ? save : openFolder);
@@ -1041,6 +1108,8 @@ onMounted(async () => {
     observer.observe(canvas.value);
   }
   window.addEventListener("keydown", key);
+  window.addEventListener("pointerdown", outsideMenu, true);
+  window.addEventListener("blur", closeMenu);
   window.addEventListener("beforeunload", leaving);
   document.addEventListener("visibilitychange", hidden);
   resize();
@@ -1052,6 +1121,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   observer?.disconnect();
   window.removeEventListener("keydown", key);
+  window.removeEventListener("pointerdown", outsideMenu, true);
+  window.removeEventListener("blur", closeMenu);
   window.removeEventListener("beforeunload", leaving);
   document.removeEventListener("visibilitychange", hidden);
   cancelAnimationFrame(frame);
@@ -1154,6 +1225,14 @@ onBeforeUnmount(() => {
         @dblclick="twice"
         @contextmenu.prevent
       />
+      <div v-if="menu" id="menu" ref="menuBox" role="menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }" @contextmenu.prevent @wheel.prevent="closeMenu">
+        <template v-for="(item, index) in menu.items" :key="index">
+          <hr v-if="item === null" />
+          <button v-else type="button" role="menuitem" :data-menu="item.label" :disabled="!item.on" @click="choose(item)">
+            <span>{{ item.label }}</span><kbd>{{ item.shown }}</kbd>
+          </button>
+        </template>
+      </div>
       <nav v-if="status && (status.path === null || status.path.length > 0)" id="trail">
         <template v-if="status.path !== null">
           <template v-for="(step, index) in status.trail" :key="index">
@@ -1365,6 +1444,46 @@ aside {
 }
 #sheet {
   position: relative;
+}
+#menu {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 11rem;
+  padding: 0.25rem;
+  border: 1px solid #26303a;
+  border-radius: 6px;
+  background: #101418;
+  box-shadow: 0 6px 18px #00000080;
+  font-size: 0.85rem;
+}
+#menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 1.5rem;
+  border: none;
+  background: none;
+  text-align: left;
+  padding: 0.3rem 0.6rem;
+}
+#menu button:hover:not(:disabled),
+#menu button:focus-visible {
+  background: #1f6feb40;
+  outline: none;
+}
+#menu button:disabled {
+  color: #6e7681;
+}
+#menu kbd {
+  color: #8b949e;
+  font-family: inherit;
+}
+#menu hr {
+  width: 100%;
+  margin: 0.25rem 0;
+  border: none;
+  border-top: 1px solid #26303a;
 }
 /* Over the top of the sheet, so that the canvas is the size it was. */
 #trail {

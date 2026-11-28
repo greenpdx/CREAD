@@ -180,6 +180,9 @@ pub struct Editor {
     /// Where the right button went down, until it comes up or the
     /// pointer has moved far enough to be dragging the sheet.
     right: Option<(f64, f64)>,
+    /// Where a right click with the select tool asked for a menu, until
+    /// the menu is taken.
+    menu: Option<(f64, f64)>,
     pointer: (f64, f64),
     /// The rotation the next placed instance will have.
     turn: u16,
@@ -254,6 +257,7 @@ impl Editor {
             state: State::Idle,
             panning: None,
             right: None,
+            menu: None,
             pointer: (0.0, 0.0),
             turn: 0,
             message: None,
@@ -349,6 +353,19 @@ impl Editor {
             Some(Target::Instance(id)) => Some(id),
             _ => None,
         }
+    }
+
+    /// Where a menu was asked for, once: the next call has none.
+    pub fn take_menu(&mut self) -> Option<(f64, f64)> {
+        self.menu.take()
+    }
+
+    /// Whether any instance is selected: what R would turn.
+    pub fn turnable(&self) -> bool {
+        let instances = &self.document.module().instances;
+        instances
+            .iter()
+            .any(|instance| self.selection.contains(&instance.id))
     }
 
     /// The one instance that is selected, if one is and nothing else.
@@ -1355,11 +1372,26 @@ impl Editor {
         // The right button pressed and let go where it was gives up what
         // is in hand: a wire being drawn, or else the tool. Dragged, it
         // has moved the sheet and that is all.
-        if self.right.take().is_some() {
+        // With the select tool it asks for a menu, for what is under
+        // the pointer: that alone is selected, unless it is already.
+        if let Some(at) = self.right.take() {
             if matches!(self.state, State::Wiring { .. }) {
                 self.state = State::Idle;
             } else if self.tool != Tool::Select {
                 self.set_tool(Tool::Select);
+            } else {
+                let picked = self
+                    .scene
+                    .pick(self.view.to_sheet(at), PICK / self.view.zoom);
+                match picked {
+                    Some(target) if !self.selection.contains(target.id()) => {
+                        self.selection = BTreeSet::from([target.id().to_owned()]);
+                    }
+                    Some(_) => {}
+                    None => self.selection.clear(),
+                }
+                self.state = State::Idle;
+                self.menu = Some(at);
             }
             return;
         }
