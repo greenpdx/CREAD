@@ -127,6 +127,7 @@ fn a_second_read_needs_its_address() {
             dir,
             width: Expr::Int(width),
             side: Default::default(),
+            show: Default::default(),
         });
     }
     let project = Project {

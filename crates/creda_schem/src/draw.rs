@@ -14,7 +14,7 @@ use std::fmt::Write;
 
 use crate::geometry::{dangling_ends, on_wire, unrouted};
 use crate::index::{Index, distance};
-use crate::model::{Dir, Id, Module, Place};
+use crate::model::{Dir, Id, Module, Place, Show};
 use crate::symbol::{Symbol, Symbols, pin_points};
 use crate::view::{Rect, View};
 
@@ -46,6 +46,12 @@ pub enum Style {
     Bubble,
     /// A wire end that touches nothing.
     Dangling,
+    /// A port shown as a switch, a button, a clock or a digit: its body.
+    Control,
+    /// A lamp, or what a switch or button shows, at 1; and at 0, or
+    /// while not simulating.
+    Lit,
+    Dark,
     Port,
     PortName,
     /// Around what is selected.
@@ -118,7 +124,7 @@ pub fn written(bits: &str) -> String {
 }
 
 impl Style {
-    pub const ALL: [Style; 34] = [
+    pub const ALL: [Style; 37] = [
         Style::Grid,
         Style::Body,
         Style::Name,
@@ -133,6 +139,9 @@ impl Style {
         Style::Junction,
         Style::Bubble,
         Style::Dangling,
+        Style::Control,
+        Style::Lit,
+        Style::Dark,
         Style::Port,
         Style::PortName,
         Style::Selected,
@@ -171,6 +180,9 @@ impl Style {
             Style::Junction => "junction",
             Style::Bubble => "bubble",
             Style::Dangling => "dangling",
+            Style::Control => "control",
+            Style::Lit => "lit",
+            Style::Dark => "dark",
             Style::Port => "port",
             Style::PortName => "port-name",
             Style::Selected => "selected",
@@ -291,6 +303,8 @@ enum Thing {
         at: Point,
         name: String,
         dir: Dir,
+        /// How it is shown: as a port, or as a switch, a lamp and so on.
+        show: Show,
     },
     Junction {
         at: Point,
@@ -522,6 +536,7 @@ impl Scene {
                     at: (place.x, place.y),
                     name: port.name.clone(),
                     dir: port.dir,
+                    show: port.show,
                 });
             }
         }
@@ -943,7 +958,11 @@ impl Scene {
                     }
                 }
                 Thing::Port {
-                    at, name, dir, id, ..
+                    at,
+                    name,
+                    dir,
+                    id,
+                    show,
                 } => {
                     let (x, y) = float(*at);
                     let (reach, align) = if *dir == Dir::In {
@@ -959,7 +978,77 @@ impl Scene {
                         _ => Style::Port,
                     };
                     line(&mut items, (x, y), (x + reach, y), style);
-                    if let Some(bits) = carried {
+                    // A port shown as something to press or to look at
+                    // is that, on the middle of its line; what it shows
+                    // is the value, not written above.
+                    let middle = (x + reach * 0.5, y);
+                    let lit = match carried.map(String::as_str) {
+                        Some("1") => Style::Lit,
+                        Some("0") | None => Style::Dark,
+                        Some(_) => Style::Unknown,
+                    };
+                    let rect = |items: &mut Vec<Item>, half: (f64, f64), style: Style| {
+                        let corner = view.to_screen((middle.0 - half.0, middle.1 - half.1));
+                        items.push(Item::Rect {
+                            x: corner.0,
+                            y: corner.1,
+                            width: half.0 * 2.0 * zoom,
+                            height: half.1 * 2.0 * zoom,
+                            style,
+                        });
+                    };
+                    let dot = |items: &mut Vec<Item>, at: (f64, f64), radius: f64, style: Style| {
+                        items.push(Item::Marker {
+                            at: view.to_screen(at),
+                            radius: (radius * zoom).max(2.0),
+                            style,
+                        });
+                    };
+                    match show {
+                        Show::Plain => {}
+                        Show::Switch => {
+                            // A lever, to the right when it is 1.
+                            rect(&mut items, (0.45, 0.25), Style::Control);
+                            let side = if lit == Style::Lit { 0.22 } else { -0.22 };
+                            dot(&mut items, (middle.0 + side, y), 0.18, lit);
+                        }
+                        Show::Button => {
+                            rect(&mut items, (0.35, 0.35), Style::Control);
+                            dot(&mut items, middle, 0.22, lit);
+                        }
+                        Show::Clock => {
+                            rect(&mut items, (0.45, 0.3), Style::Control);
+                            let (left, top, bottom) = (middle.0 - 0.3, y - 0.15, y + 0.15);
+                            let wave = [
+                                (left, bottom),
+                                (left + 0.15, bottom),
+                                (left + 0.15, top),
+                                (left + 0.3, top),
+                                (left + 0.3, bottom),
+                                (left + 0.45, bottom),
+                                (left + 0.45, top),
+                                (left + 0.6, top),
+                            ];
+                            for pair in wave.windows(2) {
+                                line(&mut items, pair[0], pair[1], Style::Port);
+                            }
+                        }
+                        Show::Lamp => dot(&mut items, middle, 0.4, lit),
+                        Show::Digit => {
+                            let digits = carried.map_or("-".to_owned(), |bits| written(bits));
+                            let half = 0.2 + 0.2 * digits.len() as f64;
+                            rect(&mut items, (half, 0.35), Style::Control);
+                            text(
+                                &mut items,
+                                middle,
+                                &digits,
+                                0.55,
+                                Align::Center,
+                                Style::Live,
+                            );
+                        }
+                    }
+                    if let Some(bits) = carried.filter(|_| *show == Show::Plain) {
                         let at = (x + reach * 0.5, y - 0.55);
                         text(
                             &mut items,

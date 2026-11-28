@@ -56,6 +56,7 @@ fn module() -> impl Strategy<Value = Module> {
             dir,
             width,
             side: [Side::Auto, Side::Left, Side::Right][side],
+            show: Default::default(),
         }),
         0..5,
     );

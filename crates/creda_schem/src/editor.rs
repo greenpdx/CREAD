@@ -21,7 +21,7 @@ use crate::edit::{Command, Document};
 use crate::expr::Expr;
 use crate::geometry::{dangling_ends, disagreements, runs_along, unrouted};
 use crate::model::{
-    Dir, Id, Instance, Module, Net, ParamDef, Port, Probe, Radix, Side, Wire, fresh_id,
+    Dir, Id, Instance, Module, Net, ParamDef, Port, Probe, Radix, Show, Side, Wire, fresh_id,
 };
 use crate::reshape;
 use crate::symbol::{Parts, Symbols, pin_points, placed};
@@ -191,6 +191,9 @@ pub struct Editor {
     /// The input port last pressed and let go where it was, while
     /// simulating, until it is asked for.
     pressed_input: Option<Id>,
+    /// An input shown as a button that is being held down while
+    /// simulating: it is 1 until the pointer is let go.
+    held_input: Option<Id>,
     /// The values of the module's parameters as the instance it is
     /// being looked at as, if it is looked at as one. Without, its own
     /// defaults.
@@ -257,6 +260,7 @@ impl Editor {
             revision: 0,
             values: None,
             pressed_input: None,
+            held_input: None,
             context: None,
             marks: Vec::new(),
         };
@@ -287,6 +291,12 @@ impl Editor {
     /// since the simulator is its to talk to.
     pub fn take_pressed_input(&mut self) -> Option<Id> {
         self.pressed_input.take()
+    }
+
+    /// The input shown as a button that a press has just begun to hold
+    /// down, while simulating. Asked once, as a press is.
+    pub fn take_held_input(&mut self) -> Option<Id> {
+        self.held_input.take()
     }
 
     pub fn parts(&self) -> &Parts {
@@ -686,6 +696,7 @@ impl Editor {
             dir,
             width: Expr::Int(1),
             side: Default::default(),
+            show: Default::default(),
         };
         let group = [
             Command::AddPort { index, port },
@@ -1238,6 +1249,16 @@ impl Editor {
                         if !self.selection.contains(target.id()) {
                             self.selection = BTreeSet::from([target.id().to_owned()]);
                         }
+                        // A button held down while simulating.
+                        let module = self.document.module();
+                        let button = module.ports.iter().any(|port| {
+                            port.id == target.id()
+                                && port.dir == Dir::In
+                                && port.show == Show::Button
+                        });
+                        if button && self.values.is_some() {
+                            self.held_input = Some(target.id().to_owned());
+                        }
                         let sheet = self.view.to_sheet((x, y));
                         let near = self.scene.segment_near(sheet, PICK / self.view.zoom);
                         let segment = near
@@ -1381,10 +1402,10 @@ impl Editor {
                 let mut selected = self.selection.iter();
                 if let (Some(id), None, true) =
                     (selected.next(), selected.next(), self.values.is_some())
-                    && module
-                        .ports
-                        .iter()
-                        .any(|port| port.id == *id && port.dir == Dir::In)
+                    && module.ports.iter().any(|port| {
+                        // A button is held, not pressed.
+                        port.id == *id && port.dir == Dir::In && port.show != Show::Button
+                    })
                 {
                     self.pressed_input = Some(id.clone());
                 }
@@ -2104,6 +2125,15 @@ impl Editor {
                         },
                     )
                 },
+                // How it is drawn and pressed while simulating: the ways
+                // there are for its direction and width.
+                Field {
+                    choices: Show::for_port(port.dir, plain_width(module, port))
+                        .into_iter()
+                        .map(|show| show.name().to_owned())
+                        .collect(),
+                    ..text("show", "shown as", port.show.name())
+                },
             ]
         };
         // Whether it is in the waveform, and how its value is written.
@@ -2415,6 +2445,30 @@ impl Editor {
                 port: id.to_owned(),
                 side,
             }),
+            ("show", _) => {
+                let port = module.ports.iter().find(|port| port.id == id);
+                let show = Show::ALL.into_iter().find(|show| show.name() == value);
+                match (port, show) {
+                    (None, _) => Err(format!("there is no port `{id}`")),
+                    (_, None) => Err(format!(
+                        "`{value}` is not a way to show a port: plain, switch, button, clock, lamp or digit"
+                    )),
+                    (Some(port), Some(show)) => {
+                        let fits = Show::for_port(port.dir, plain_width(module, port));
+                        match fits.contains(&show) {
+                            true => Ok(Command::SetShow {
+                                port: id.to_owned(),
+                                show,
+                            }),
+                            false => Err(format!(
+                                "`{}` cannot be shown as a {value}: {}",
+                                port.name,
+                                show_is_for(show)
+                            )),
+                        }
+                    }
+                }
+            }
             ("tap", _) => return self.tap(id, value),
             ("join", _) => return self.join(value),
             ("probe", _) => {
@@ -2588,6 +2642,22 @@ impl Editor {
                 });
             }
         }
+        // A port shown in a way that does not fit it as it is now: its
+        // width or its direction changed since.
+        for port in &module.ports {
+            let fits = Show::for_port(port.dir, plain_width(module, port));
+            if !fits.contains(&port.show) {
+                problems.push(Problem {
+                    text: format!(
+                        "port `{}` is shown as a {}, which is {}",
+                        port.name,
+                        port.show.name(),
+                        show_is_for(port.show)
+                    ),
+                    at: None,
+                });
+            }
+        }
         for end in dangling_ends(module, &self.parts) {
             let net = module
                 .geometry
@@ -2622,5 +2692,21 @@ impl Editor {
         let (x, y) = self.view.to_screen((f64::from(at.0), f64::from(at.1)));
         let (width, height) = self.view.size;
         self.view.pan(width / 2.0 - x, height / 2.0 - y);
+    }
+}
+
+/// A port's width as a plain number, with the module's parameters at
+/// their defaults: what the ways to show it go by.
+fn plain_width(module: &Module, port: &Port) -> Option<u64> {
+    port.width.eval(&module.default_params()).ok()
+}
+
+/// What a way of showing a port is for.
+fn show_is_for(show: Show) -> &'static str {
+    match show {
+        Show::Switch | Show::Button | Show::Clock => "for an input of one bit",
+        Show::Lamp => "for an output of one bit",
+        Show::Digit => "for an output",
+        Show::Plain => "for any port",
     }
 }

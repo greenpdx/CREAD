@@ -23,22 +23,26 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 
 use crate::expr::Expr;
-use crate::model::{Dir, Module, Project, Radix, Side};
+use crate::model::{Dir, Module, Project, Radix, Show, Side};
 
 /// The version of the file format this code writes. A project written by
 /// a later version says so in `creda.toml`.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// The format a project is written in: the lowest that holds what it
 /// has, so that a project without what a later format added is still
 /// read by earlier versions, and its files do not change. Format 2
 /// added probes. Format 3 added the side of a port, probes on what is
-/// inside an instance, and Verilog blocks.
+/// inside an instance, and Verilog blocks. Format 4 added ports shown
+/// as switches, buttons, clocks, lamps and digits.
 pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
     let needs = |module: &Module| {
         let sided = module.ports.iter().any(|port| port.side != Side::Auto);
         let inside = module.probes.iter().any(|probe| !probe.is_own());
-        if sided || inside || module.verilog.is_some() {
+        let shown = module.ports.iter().any(|port| port.show != Show::Plain);
+        if shown {
+            4
+        } else if sided || inside || module.verilog.is_some() {
             3
         } else if !module.probes.is_empty() {
             2
@@ -192,8 +196,16 @@ pub fn write_module(module: &Module) -> String {
             Side::Left => ", side: Left",
             Side::Right => ", side: Right",
         };
+        let show = match port.show {
+            Show::Plain => String::new(),
+            Show::Switch => ", show: Switch".into(),
+            Show::Button => ", show: Button".into(),
+            Show::Clock => ", show: Clock".into(),
+            Show::Lamp => ", show: Lamp".into(),
+            Show::Digit => ", show: Digit".into(),
+        };
         format!(
-            "Port(id: {}, name: {}, dir: {dir}, width: {}{side})",
+            "Port(id: {}, name: {}, dir: {dir}, width: {}{side}{show})",
             quoted(&port.id),
             quoted(&port.name),
             expr(&port.width)
@@ -628,7 +640,7 @@ mod tests {
         assert_eq!(read_project_file(&text).unwrap(), file);
         let error = read_project_file("name = \"x\"\ntop = \"y\"\nformat = 9\n").unwrap_err();
         assert!(
-            error.contains("format 9") && error.contains("up to format 3"),
+            error.contains("format 9") && error.contains("up to format 4"),
             "{error}"
         );
         assert!(

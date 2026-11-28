@@ -298,8 +298,17 @@ function down(event: PointerEvent) {
   (event.target as Element).setPointerCapture(event.pointerId);
   notice.value = null;
   project?.pointer_down(event.offsetX, event.offsetY, event.button, event.shiftKey);
+  // A button of what is being simulated is 1 while it is held down.
+  const held = project?.held_input();
+  if (held && sim.value?.inputs.some((each) => each.name === held)) {
+    holding = held;
+    void attempt(() => setInput(held, "1"));
+  }
   repaint();
 }
+
+/// The input shown as a button that is held down, if one is.
+let holding: string | null = null;
 
 function move(event: PointerEvent) {
   project?.pointer_move(event.offsetX, event.offsetY);
@@ -308,6 +317,11 @@ function move(event: PointerEvent) {
 
 function up(event: PointerEvent) {
   project?.pointer_up(event.offsetX, event.offsetY);
+  if (holding !== null) {
+    const let_go = holding;
+    holding = null;
+    void attempt(() => setInput(let_go, "0"));
+  }
   // A press on an input of what is being simulated changes it.
   const pressed = project?.pressed_input();
   const input = sim.value?.inputs.find((each) => each.name === pressed);
@@ -559,6 +573,13 @@ async function openSim() {
     try {
       show(await simulator.open(paths, texts, sim.value?.zero ?? false, keep));
       simError.value = "";
+      // An input shown as a clock is one from the start.
+      for (const name of JSON.parse(project.shown_clocks()) as string[]) {
+        const input = sim.value?.inputs.find((each) => each.name === name);
+        if (input && input.clock === null) {
+          await control({ kind: "clock", input: name, period: 10 });
+        }
+      }
       // A simulation opens looking at the top.
       looking = "";
       if (project.sim_path() !== "") {

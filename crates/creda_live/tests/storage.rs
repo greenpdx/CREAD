@@ -15,6 +15,7 @@ fn port(name: &str, dir: Dir, width: u64) -> Port {
         dir,
         width: Expr::Int(width),
         side: Default::default(),
+        show: Default::default(),
     }
 }
 

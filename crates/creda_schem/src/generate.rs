@@ -40,6 +40,7 @@ pub fn grid(name: &str, columns: i32, rows: i32) -> Module {
             dir: Dir::In,
             width: one(),
             side: Default::default(),
+            show: Default::default(),
         });
         places.push((input.clone(), -4, y + 1));
         places.push((output.clone(), columns * PITCH.0 + 2, y + 1));
@@ -115,6 +116,7 @@ pub fn grid(name: &str, columns: i32, rows: i32) -> Module {
             dir: Dir::Out,
             width: one(),
             side: Default::default(),
+            show: Default::default(),
         });
     }
     module.geometry.places = places
@@ -155,6 +157,7 @@ pub fn registers(name: &str, columns: i32, rows: i32) -> Module {
         dir: Dir::In,
         width: one(),
         side: Default::default(),
+        show: Default::default(),
     });
     let mut wire = |id: String, net: &str, path: Vec<(i32, i32)>| {
         module.geometry.wires.push(Wire {
@@ -267,6 +270,7 @@ pub fn registers(name: &str, columns: i32, rows: i32) -> Module {
             dir: Dir::Out,
             width: one(),
             side: Default::default(),
+            show: Default::default(),
         });
     }
     module.geometry.places = places
@@ -297,6 +301,7 @@ fn holder(name: &str, of: &str, stem: &str, count: i32, outputs: i32, first: &st
             dir,
             width: one(),
             side: Default::default(),
+            show: Default::default(),
         });
     }
     // A symbol is as tall as its longer side and one more.

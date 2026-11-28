@@ -66,6 +66,63 @@ pub struct Port {
     /// A file with a port put on a side is in format 3.
     #[serde(default)]
     pub side: Side,
+    /// How it is drawn and pressed on the sheet while the module is
+    /// simulated. It is a port all the same: in a module that holds this
+    /// one, and in Verilog, nothing about it is different. A file with a
+    /// port shown another way is in format 4.
+    #[serde(default)]
+    pub show: Show,
+}
+
+/// How a port is shown on the sheet: as a port, or as something to
+/// press or to look at while simulating.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Deserialize)]
+pub enum Show {
+    #[default]
+    Plain,
+    /// An input of one bit, turned over by a press.
+    Switch,
+    /// An input of one bit, 1 while it is held down.
+    Button,
+    /// An input of one bit, a clock as soon as the simulation starts.
+    Clock,
+    /// An output of one bit, lit when it is 1.
+    Lamp,
+    /// An output, its value as hex digits.
+    Digit,
+}
+
+impl Show {
+    pub const ALL: [Show; 6] = [
+        Show::Plain,
+        Show::Switch,
+        Show::Button,
+        Show::Clock,
+        Show::Lamp,
+        Show::Digit,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Show::Plain => "plain",
+            Show::Switch => "switch",
+            Show::Button => "button",
+            Show::Clock => "clock",
+            Show::Lamp => "lamp",
+            Show::Digit => "digit",
+        }
+    }
+
+    /// The ways a port of this direction and width can be shown. `None`
+    /// for a width that is not a plain number.
+    pub fn for_port(dir: Dir, width: Option<u64>) -> Vec<Show> {
+        match (dir, width) {
+            (Dir::In, Some(1)) => vec![Show::Plain, Show::Switch, Show::Button, Show::Clock],
+            (Dir::Out, Some(1)) => vec![Show::Plain, Show::Lamp, Show::Digit],
+            (Dir::Out, Some(_)) => vec![Show::Plain, Show::Digit],
+            _ => vec![Show::Plain],
+        }
+    }
 }
 
 /// An instance of a library block or of another module of the project.
@@ -497,6 +554,7 @@ mod tests {
             dir: Dir::In,
             width: 1.into(),
             side: Default::default(),
+            show: Default::default(),
         };
         let net = |id: &str, name: &str| Net {
             id: id.into(),

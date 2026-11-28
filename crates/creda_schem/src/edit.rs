@@ -14,7 +14,7 @@
 use crate::expr::Expr;
 use crate::geometry::disagreements;
 use crate::model::{
-    Dir, Id, Instance, Module, Net, ParamDef, Place, Port, Probe, Radix, Side, Wire,
+    Dir, Id, Instance, Module, Net, ParamDef, Place, Port, Probe, Radix, Show, Side, Wire,
 };
 use crate::symbol::Symbols;
 
@@ -125,6 +125,11 @@ pub enum Command {
     SetSide {
         port: Id,
         side: Side,
+    },
+    /// Shows a port as a switch, a lamp and the like, or as a port.
+    SetShow {
+        port: Id,
+        show: Show,
     },
     /// Gives the module another name. Whoever does this sees to what
     /// uses the module by its name: the instances of it, and its file.
@@ -630,6 +635,14 @@ impl Module {
                 Ok(Command::SetSide {
                     port: port.clone(),
                     side: before,
+                })
+            }
+            Command::SetShow { port, show } => {
+                let found = port_mut(self, port).ok_or(format!("there is no port `{port}`"))?;
+                let before = std::mem::replace(&mut found.show, *show);
+                Ok(Command::SetShow {
+                    port: port.clone(),
+                    show: before,
                 })
             }
             Command::SetModuleName { name } => {

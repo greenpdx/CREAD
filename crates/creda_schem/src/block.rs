@@ -194,6 +194,7 @@ pub fn make(
                 dir,
                 width: width_of(id),
                 side: Side::Auto,
+                show: Default::default(),
             });
         }
     }

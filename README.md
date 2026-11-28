@@ -95,6 +95,12 @@ kept in `library/`, checked against Verilog written apart from them.
 `creda lay-out <project>` draws every module of a project that has no
 drawing.
 
+A port can be shown as a switch, a button or a clock (an input of one bit),
+or as a lamp or a digit (an output), in its properties. While simulating, a
+switch is pressed on the sheet, a button is held down, a clock runs from the
+start, and lamps and digits show their values. In files and in Verilog it is
+a port like any other.
+
 A component written in Verilog is brought into a project from the command
 line, with `creda import`, and is then in the palette like any block. Only
 synthesizable Verilog comes through. `?project=vblock` opens a design that

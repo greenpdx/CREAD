@@ -500,6 +500,10 @@ fn web() -> Result<()> {
     run(Command::new("node")
         .arg("tests/library.mjs")
         .current_dir(&app))?;
+    println!("web: switches, buttons, clocks, lamps and digits in a browser");
+    run(Command::new("node")
+        .arg("tests/panel.mjs")
+        .current_dir(&app))?;
     println!("web: a memory and its file in a browser");
     run(Command::new("node")
         .arg("tests/memory.mjs")

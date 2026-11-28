@@ -958,6 +958,32 @@ impl Project {
             .map(|port| port.name.clone())
     }
 
+    /// The input shown as a button that a press has just begun to hold
+    /// down, by its name, while simulating the top: 1 until the pointer
+    /// is let go. Asked once.
+    pub fn held_input(&mut self) -> Option<String> {
+        let id = self.work.edit(Editor::take_held_input)?;
+        if self.work.path() != Some(&[]) {
+            return None;
+        }
+        let ports = &self.top_editor().module().ports;
+        ports
+            .iter()
+            .find(|port| port.id == id)
+            .map(|port| port.name.clone())
+    }
+
+    /// The inputs of the top shown as clocks, by name, as JSON: each is
+    /// made a clock as soon as the simulation starts.
+    pub fn shown_clocks(&self) -> String {
+        let ports = &self.top_editor().module().ports;
+        let clocks = ports
+            .iter()
+            .filter(|port| port.dir == Dir::In && port.show == creda_schem::model::Show::Clock);
+        let names: Vec<&str> = clocks.map(|port| port.name.as_str()).collect();
+        json!(names).to_string()
+    }
+
     // ---- in and out ----
 
     /// A double click on the canvas: on an instance of a module it goes

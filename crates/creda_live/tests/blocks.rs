@@ -101,6 +101,7 @@ fn module(case: &Case) -> Project {
             dir,
             width: Expr::Int(u64::from(*width)),
             side: Default::default(),
+            show: Default::default(),
         });
     }
     module.instances.push(Instance {

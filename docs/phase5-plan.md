@@ -280,6 +280,41 @@ Deliberate breaks: 13. The layout with its check for a turn that would touch ano
 - A module copied from the library does not change when the tool's does, as meant. `creda check` does not yet say which differ.
 - `creda power-up` cannot name a rom that Yosys makes from a `case`.
 
+## On the sheet at L6
+
+### A port, shown another way
+
+A port has a way it is shown, beside its side: `plain`, `switch`, `button`, `clock`, `lamp` or `digit`. It is set in the port's properties, "shown as", from the ways that fit it:
+
+| Port | Ways | While simulating |
+| --- | --- | --- |
+| An input of one bit | plain, switch, button, clock | a switch is turned over by a press, its lever to the right at 1; a button is 1 while the pointer holds it down; a clock is a clock of period 10 as soon as the simulation starts |
+| An output of one bit | plain, lamp, digit | a lamp is lit at 1, dark at 0 or while not simulating, and red when unknown |
+| An output of more | plain, digit | its value in hex, in a box; `-` while not simulating |
+| Anything else | plain | |
+
+Any other is refused with what it is for: "`a` cannot be shown as a lamp: for an output of one bit". A port whose width or direction changes after is listed among the problems: "port `y` is shown as a lamp, which is for an output of one bit".
+
+It is a port all the same. In its module's file it is `Port(..., show: Switch)`, which makes the project format 4; a module that holds this one sees a port; lowering does not look at it, so what is simulated, and its Verilog, is the same as for a plain port. It acts at the top, where a press on an input already changed it: inside an instance it is drawn and does nothing.
+
+### Checks at L6
+
+| What | Result |
+| --- | --- |
+| The ways offered | an input of one bit, an input of eight, an output of one and of eight, each what the table says; four refused with why; one undo takes a change back |
+| Files and netlist | written with `show:`, read back the same; format 4, and a module of plain ports still format 1; the netlist the same as with plain ports |
+| A port changed after | a lamp made four bits wide is listed as a problem |
+| Drawn | a lamp lit at 1, dark at 0 and while not simulating, unknown at x; a switch's lever further right at 1; a digit of `00101010` written `2a` |
+| Held and pressed | a press on a button while simulating holds it and is not a press; a switch is a press and not held; nothing is held while not simulating |
+| In a browser (`web/tests/panel.mjs`) | in a new project, a switch, a button and a clock in, two lamps and a digit out, two buffers and a counter from the library, connected by name. Simulated: the clock is one from the start; the lamp is dark, the switch pressed on the sheet, and the lamp read lit from the canvas's pixels on the next frame; the button held and its lamp lit, let go and dark; the counter reset and run five clocks, its digit 5. Saved to a zip and opened in a fresh page: the switch is a port, shown as a switch |
+
+Deliberate breaks: 14. A switch offered for an input of any width, how a port is shown left out of its file, format 4 not given, a port that no longer fits not listed, a lamp dark at 1, a switch's lever always on one side, a button held while not simulating, an undo that does not take the change back, a digit written in bits; and on the page, a clock not made one, a button not set on a press nor cleared on letting go, a lamp's color, and a button pressed as well as held. All were caught in the end. Two were missed at first. The test of a digit looked for its value anywhere, and the wire beside it shows the value too; it now reads the text in the digit's own box. A button pressed as well as held was tried only in the browser, where the button's 1 and then 0 hide it; the native test catches it.
+
+### Left for later
+
+- A clock shown on the sheet has the page's period, 10. Its period is set in the panel, as before.
+- A digit of a wide bus is a long box.
+
 ## Decisions this plan makes
 
 Each was a suggestion until the plan was agreed, and stands as changed above.
@@ -491,7 +526,7 @@ L1 comes first: everything with `INPUTS` rests on it. L2, L3 and L4 follow in an
 | L3 | done Nov 28, 2026 |
 | L4 | done Nov 28, 2026 |
 | L5 | done Nov 28, 2026 |
-| L6 | not started |
+| L6 | done Nov 28, 2026 |
 | L7 | not started |
 | L8 | not started |
 

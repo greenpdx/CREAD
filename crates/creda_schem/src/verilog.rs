@@ -94,6 +94,7 @@ pub fn read(name: &str, source: &str, netlist: &str) -> Result<Module, String> {
         },
         width: Expr::Int(port.bits.len() as u64),
         side: Side::Auto,
+        show: Default::default(),
     });
     Ok(Module {
         name: name.to_owned(),
