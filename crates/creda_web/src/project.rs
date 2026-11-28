@@ -132,7 +132,7 @@ const REGFILE: [(&str, &str); 3] = [
 
 /// The library project, `library/`: the modules that come with the
 /// tool, placed from the palette as a project's own.
-const LIBRARY: [(&str, &str); 38] = [
+const LIBRARY: [(&str, &str); 41] = [
     ("creda.toml", include_str!("../../../library/creda.toml")),
     (
         "modules/bcd_counter.ron",
@@ -197,6 +197,18 @@ const LIBRARY: [(&str, &str); 38] = [
     (
         "modules/t_ff.ron",
         include_str!("../../../library/modules/t_ff.ron"),
+    ),
+    (
+        "modules/can_controller.ron",
+        include_str!("../../../library/modules/can_controller.ron"),
+    ),
+    (
+        "modules/can_crc.ron",
+        include_str!("../../../library/modules/can_crc.ron"),
+    ),
+    (
+        "modules/can_frame_control.ron",
+        include_str!("../../../library/modules/can_frame_control.ron"),
     ),
     (
         "modules/can_stuff.ron",

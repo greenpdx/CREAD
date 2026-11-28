@@ -55,6 +55,9 @@ fn every_module_of_the_library_is_drawn_whole() {
         seen,
         [
             "bcd_counter",
+            "can_controller",
+            "can_crc",
+            "can_frame_control",
             "can_stuff",
             "can_timing",
             "can_timing_control",

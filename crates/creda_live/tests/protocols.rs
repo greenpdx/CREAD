@@ -1462,3 +1462,430 @@ fn can_bit_timing_through_glitches() {
         "can timing: {glitches} glitches on the bus, each an early edge, the same as Verilog under Icarus"
     );
 }
+
+// ---- P4b: CAN frames ----
+
+/// A frame of CAN: its identifier, extended or not, remote or not, its
+/// DLC and its data, the first byte in bits 63 to 56.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    id: u32,
+    ext: bool,
+    rtr: bool,
+    dlc: u8,
+    data: u64,
+}
+
+impl Frame {
+    /// The bytes it carries: none if remote, else its DLC, at most 8.
+    fn length(&self) -> u32 {
+        if self.rtr {
+            0
+        } else {
+            u32::from(self.dlc.min(8))
+        }
+    }
+
+    /// As a receiver gives it: the identifier to its width, the data to
+    /// its length, the rest 0.
+    fn received(&self) -> Frame {
+        let bits = 8 * self.length();
+        Frame {
+            id: if self.ext {
+                self.id & 0x1fff_ffff
+            } else {
+                self.id & 0x7ff
+            },
+            data: if bits == 0 {
+                0
+            } else {
+                self.data & (u64::MAX << (64 - bits))
+            },
+            ..*self
+        }
+    }
+}
+
+const CAN_PINS: [&str; 19] = [
+    "clk", "rst", "rx", "send", "tx_id", "tx_ext", "tx_rtr", "tx_dlc", "tx_data", "tx", "busy",
+    "tx_done", "acked", "rx_valid", "rx_id", "rx_ext", "rx_rtr", "rx_dlc", "rx_data",
+];
+
+/// Controllers on one bus, the AND of what they send, each with a send
+/// of its own and the frame's fields in common; each one's outputs as
+/// `<pin>_<name>`.
+fn can_bus_top(
+    name: &'static str,
+    nodes: &[&'static str],
+    [brp, seg1, seg2, sjw]: [u64; 4],
+) -> Top {
+    let named = |pin: &str, node: &str| -> &'static str {
+        Box::leak(format!("{pin}_{node}").into_boxed_str())
+    };
+    let mut inputs = vec![
+        ("clk", 1),
+        ("rst", 1),
+        ("tx_id", 29),
+        ("tx_ext", 1),
+        ("tx_rtr", 1),
+        ("tx_dlc", 4),
+        ("tx_data", 64),
+    ];
+    let mut outputs = vec![("bus", 1)];
+    let mut instances: Vec<Placed> = Vec::new();
+    let mut verilog = String::new();
+    for node in nodes {
+        inputs.push((named("send", node), 1));
+        for (pin, width) in [
+            ("tx", 1),
+            ("busy", 1),
+            ("tx_done", 1),
+            ("acked", 1),
+            ("rx_valid", 1),
+            ("rx_id", 29),
+            ("rx_ext", 1),
+            ("rx_rtr", 1),
+            ("rx_dlc", 4),
+            ("rx_data", 64),
+        ] {
+            outputs.push((named(pin, node), width));
+        }
+        let on = |pin: &'static str| -> &'static str {
+            match pin {
+                "clk" | "rst" | "tx_id" | "tx_ext" | "tx_rtr" | "tx_dlc" | "tx_data" => pin,
+                "rx" => "bus",
+                _ => named(pin, node),
+            }
+        };
+        instances.push((
+            node,
+            "can_controller",
+            vec![("BRP", brp), ("SEG1", seg1), ("SEG2", seg2), ("SJW", sjw)],
+            CAN_PINS.iter().map(|pin| (*pin, on(pin))).collect(),
+        ));
+        let wiring: Vec<&str> = CAN_PINS.iter().map(|pin| on(pin)).collect();
+        writeln!(verilog, "  can_controller #(.BRP({brp}), .SEG1({seg1}), .SEG2({seg2}), .SJW({sjw})) {node}({});", wiring.join(", ")).unwrap();
+    }
+    let txs: Vec<&'static str> = nodes.iter().map(|node| named("tx", node)).collect();
+    let letters = ["A", "B", "C", "D"];
+    instances.push((
+        "line",
+        "and",
+        vec![("INPUTS", nodes.len() as u64)],
+        txs.iter()
+            .zip(letters)
+            .map(|(tx, letter)| (letter, *tx))
+            .chain(std::iter::once(("Y", "bus")))
+            .collect(),
+    ));
+    writeln!(verilog, "  assign bus = {};", txs.join(" & ")).unwrap();
+    Top {
+        name,
+        inputs,
+        outputs,
+        nets: vec![],
+        instances,
+        verilog,
+    }
+}
+
+/// Each frame sent by its node, one at a time, each given time to end.
+fn can_frames_stimulus(
+    frames: &[(&'static str, Frame)],
+    bit: usize,
+) -> Vec<Vec<(&'static str, u64)>> {
+    let mut steps: Vec<Vec<(&'static str, u64)>> = vec![vec![("rst", 1)]; 4];
+    steps.push(vec![("rst", 0)]);
+    steps.extend(std::iter::repeat_with(Vec::new).take(20 * bit));
+    for (node, frame) in frames {
+        let send: &'static str = Box::leak(format!("send_{node}").into_boxed_str());
+        steps.push(vec![
+            ("tx_id", u64::from(frame.id)),
+            ("tx_ext", u64::from(frame.ext)),
+            ("tx_rtr", u64::from(frame.rtr)),
+            ("tx_dlc", u64::from(frame.dlc)),
+            ("tx_data", frame.data),
+            (send, 1),
+        ]);
+        steps.push(vec![(send, 0)]);
+        // Time for the frame: its bits, a stuff bit in four at most, and
+        // a few more.
+        let bits = 44 + 20 * usize::from(frame.ext) + 8 * frame.length() as usize;
+        steps.extend(std::iter::repeat_with(Vec::new).take((bits * 5 / 4 + 6) * bit));
+    }
+    steps
+}
+
+/// The CRC of CAN, worked out here: of 15 bits, the polynomial 0x4599.
+fn crc15(bits: &[u64]) -> u64 {
+    bits.iter().fold(0, |crc, bit| {
+        let flip = bit ^ (crc >> 14 & 1);
+        let shifted = (crc << 1) & 0x7fff;
+        if flip == 1 { shifted ^ 0x4599 } else { shifted }
+    })
+}
+
+/// The frames on the bus, read off it alone: from each start of frame,
+/// a bit each `bit` cycles from the last edge, read in its middle; the stuff bits taken out
+/// up to the CRC's end (each the other way from the five before), the
+/// fields read, the CRC worked out and compared, the delimiters, the
+/// acknowledge (dominant: someone acknowledged) and the end of frame.
+fn can_on_the_wires(values: &[BTreeMap<&'static str, u64>], bit: usize) -> Vec<Frame> {
+    let bus: Vec<u64> = values.iter().map(|each| each["bus"]).collect();
+    let mut frames = Vec::new();
+    let mut cycle = 1;
+    while cycle < bus.len() {
+        if !(bus[cycle - 1] == 1 && bus[cycle] == 0) {
+            cycle += 1;
+            continue;
+        }
+        // Bits a `bit` apart from the last edge, read in their middle.
+        let mut boundary = cycle;
+        // The next bit starts at an edge within half a bit of where it
+        // should, or where it should if none.
+        let mut raw = || {
+            let middle = boundary + bit / 2;
+            let value = bus[middle];
+            let reach = (boundary + bit + bit / 2).min(bus.len());
+            boundary = (middle + 1..reach)
+                .find(|at| bus[*at] != bus[at - 1])
+                .unwrap_or(boundary + bit);
+            value
+        };
+        // Destuffed bits, and the stuffed ones counted.
+        let (mut last, mut run) = (2, 0);
+        let mut bits: Vec<u64> = Vec::new();
+        let mut take = |raw: &mut dyn FnMut() -> u64, bits: &mut Vec<u64>| -> u64 {
+            if run == 5 {
+                let stuff = raw();
+                assert_ne!(stuff, last, "a stuff bit, the other way");
+                (last, run) = (stuff, 1);
+            }
+            let value = raw();
+            run = if value == last { run + 1 } else { 1 };
+            last = value;
+            bits.push(value);
+            value
+        };
+        let mut field = |count: usize, raw: &mut dyn FnMut() -> u64, bits: &mut Vec<u64>| -> u64 {
+            (0..count).fold(0, |word, _| word << 1 | take(raw, bits))
+        };
+        assert_eq!(field(1, &mut raw, &mut bits), 0, "the start of frame");
+        let id_a = field(11, &mut raw, &mut bits);
+        let rtr_a = field(1, &mut raw, &mut bits);
+        let ext = field(1, &mut raw, &mut bits) == 1;
+        let (id, rtr) = if ext {
+            assert_eq!(rtr_a, 1, "SRR recessive");
+            let id_b = field(18, &mut raw, &mut bits);
+            let rtr = field(1, &mut raw, &mut bits);
+            assert_eq!(field(2, &mut raw, &mut bits), 0, "r1 and r0 dominant");
+            (id_a << 18 | id_b, rtr == 1)
+        } else {
+            assert_eq!(field(1, &mut raw, &mut bits), 0, "r0 dominant");
+            (id_a, rtr_a == 1)
+        };
+        let dlc = field(4, &mut raw, &mut bits) as u8;
+        let mut frame = Frame {
+            id: id as u32,
+            ext,
+            rtr,
+            dlc,
+            data: 0,
+        };
+        let length = frame.length();
+        for byte in 0..length {
+            frame.data |= field(8, &mut raw, &mut bits) << (56 - 8 * byte);
+        }
+        let worked_out = crc15(&bits);
+        let sent = field(15, &mut raw, &mut bits);
+        assert_eq!(sent, worked_out, "the CRC of {frame:?}");
+        if run == 5 {
+            assert_ne!(raw(), last, "a stuff bit after the CRC");
+        }
+        assert_eq!(raw(), 1, "the CRC delimiter");
+        assert_eq!(raw(), 0, "the acknowledge, given");
+        assert_eq!(raw(), 1, "the acknowledge delimiter");
+        for _ in 0..7 {
+            assert_eq!(raw(), 1, "the end of frame");
+        }
+        frames.push(frame);
+        cycle = boundary;
+    }
+    frames
+}
+
+/// Sends frames on a bus and checks each: on the wires, at each node not
+/// sending it as received, and at its sender done and acknowledged.
+fn can_frames_check(
+    name: &'static str,
+    nodes: &[&'static str],
+    setting: [u64; 4],
+    frames: &[(&'static str, Frame)],
+) -> usize {
+    let [brp, seg1, seg2, _] = setting;
+    let bit = (brp * (1 + seg1 + seg2)) as usize;
+    let values = run(
+        &can_bus_top(name, nodes, setting),
+        &can_frames_stimulus(frames, bit),
+    );
+    let expected: Vec<Frame> = frames.iter().map(|(_, frame)| frame.received()).collect();
+    assert_eq!(
+        can_on_the_wires(&values, bit),
+        expected,
+        "{name}: on the wires"
+    );
+    for node in nodes {
+        let pin = |pin: &str| -> String { format!("{pin}_{node}") };
+        let received: Vec<Frame> = values
+            .iter()
+            .filter(|each| each[pin("rx_valid").as_str()] == 1)
+            .map(|each| Frame {
+                id: each[pin("rx_id").as_str()] as u32,
+                ext: each[pin("rx_ext").as_str()] == 1,
+                rtr: each[pin("rx_rtr").as_str()] == 1,
+                dlc: each[pin("rx_dlc").as_str()] as u8,
+                data: each[pin("rx_data").as_str()],
+            })
+            .collect();
+        let others: Vec<Frame> = frames
+            .iter()
+            .filter(|(by, _)| by != node)
+            .map(|(_, frame)| frame.received())
+            .collect();
+        assert_eq!(received, others, "{name}: received at {node}");
+        let done: Vec<u64> = values
+            .iter()
+            .filter(|each| each[pin("tx_done").as_str()] == 1)
+            .map(|each| each[pin("acked").as_str()])
+            .collect();
+        let sent = frames.iter().filter(|(by, _)| by == node).count();
+        assert_eq!(
+            done,
+            vec![1; sent],
+            "{name}: {node} done, acknowledged, once a frame"
+        );
+    }
+    frames.len()
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_frames_of_every_kind() {
+    let mut rng = Rng(13);
+    let mut frames: Vec<(&'static str, Frame)> = Vec::new();
+    let mut add = |frame: Frame| {
+        let by = if frames.len().is_multiple_of(2) {
+            "a"
+        } else {
+            "b"
+        };
+        frames.push((by, frame));
+    };
+    // Every DLC, standard and extended, data and remote.
+    for dlc in 0..16u8 {
+        for (ext, rtr) in [(false, false), (true, false), (false, true), (true, true)] {
+            add(Frame {
+                id: rng.next() as u32 & 0x1fff_ffff,
+                ext,
+                rtr,
+                dlc,
+                data: rng.next(),
+            });
+        }
+    }
+    // The most stuffing: identifiers and data all one way.
+    for (id, data) in [
+        (0, 0),
+        (0x1fff_ffff, u64::MAX),
+        (0, u64::MAX),
+        (0x1fff_ffff, 0),
+    ] {
+        for ext in [false, true] {
+            add(Frame {
+                id,
+                ext,
+                rtr: false,
+                dlc: 8,
+                data,
+            });
+        }
+    }
+    let count = can_frames_check("can_frames", &["a", "b", "c"], [1, 5, 2, 1], &frames);
+    println!(
+        "can frames: {count} frames, standard and extended, data and remote, every DLC, read off the wires with their CRC worked out, received at the other two, done and acknowledged, the same as Verilog under Icarus"
+    );
+}
+
+/// A frame with a bit of its data turned dominant on the bus: its CRC
+/// wrong at both receivers, it is not acknowledged, nor received, and its
+/// sender is done with it unacknowledged.
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_frame_hit_on_the_bus_is_not_acknowledged() {
+    let setting = [1, 5, 2, 1];
+    let bit = 8;
+    // A frame whose data goes 0101...: a 1 turned 0 makes three alike,
+    // and the stuffing stays as it was.
+    let frame = Frame {
+        id: 0x2a5,
+        ext: false,
+        rtr: false,
+        dlc: 8,
+        data: 0x5555_5555_5555_5555,
+    };
+    let mut top = can_bus_top("can_hit", &["a", "b", "c"], setting);
+    top.inputs.push(("noise", 1));
+    if let Some((_, _, params, conn)) = top.instances.iter_mut().find(|(name, ..)| *name == "line")
+    {
+        params[0].1 += 1;
+        conn.insert(conn.len() - 1, ("D", "noise"));
+    }
+    top.verilog = top
+        .verilog
+        .replace("assign bus = ", "assign bus = noise & ");
+    let quiet = |steps: &mut Vec<Vec<(&'static str, u64)>>| {
+        for step in steps.iter_mut() {
+            step.push(("noise", 1));
+        }
+    };
+    // Once as it is, to find a recessive bit in the middle of the data.
+    let mut steps = can_frames_stimulus(&[("a", frame)], bit);
+    quiet(&mut steps);
+    steps.extend(std::iter::repeat_n(vec![("noise", 1)], 40 * bit));
+    let values = run(&top, &steps);
+    let start = values
+        .windows(2)
+        .position(|pair| pair[0]["bus"] == 1 && pair[1]["bus"] == 0)
+        .unwrap()
+        + 1;
+    // The 33rd bit of the data, past the header's 19 and its stuff bits:
+    // the start of a recessive bit, half way into the data.
+    let from = start + (19 + 32) * bit;
+    let at = (from..from + 4 * bit)
+        .find(|cycle| {
+            values[cycle - 1]["bus"] == 0 && (*cycle..cycle + bit).all(|at| values[at]["bus"] == 1)
+        })
+        .unwrap();
+    // Then again with that bit hit.
+    for step in &mut steps[at + 2..at + bit - 2] {
+        step.retain(|(name, _)| *name != "noise");
+        step.push(("noise", 0));
+    }
+    let values = run(&top, &steps);
+    for node in ["b", "c"] {
+        let pin = format!("rx_valid_{node}");
+        assert!(
+            values.iter().all(|each| each[pin.as_str()] == 0),
+            "{node} took a frame with its CRC wrong"
+        );
+    }
+    let done: Vec<u64> = values
+        .iter()
+        .filter(|each| each["tx_done_a"] == 1)
+        .map(|each| each["acked_a"])
+        .collect();
+    assert_eq!(done, [0], "a done, not acknowledged");
+    println!(
+        "can frames: one hit on the bus, its CRC wrong at both receivers, not acknowledged nor taken, the same as Verilog under Icarus"
+    );
+}

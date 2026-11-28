@@ -12,7 +12,7 @@ and is checked against it under Icarus on every port. And each is checked talkin
 itself: a UART's sender to its receiver, an SPI master to a slave, an I2C master to a
 slave, CAN controllers to each other on one bus.
 
-Status: P1 to P3 done; of P4, P4a done.
+Status: P1 to P3 done; of P4, P4a and P4b done.
 
 ## A line that is shared
 
@@ -171,3 +171,43 @@ each setting's limit with runs of five; then early edges of more than `SJW`, whi
 within tolerance never makes, needed the glitches. Thirteen are caught by the protocol
 tests. Sampling a quantum early reads the same value wherever the bus is steady, and is
 caught by `cargo xtask library`, which compares `value` with the Verilog's.
+
+## P4b: done, CAN frames
+
+`can_controller`: the timing of P4a, a state machine (`can_frame_control`) and the data
+around it, with `can_crc`, the CRC of 15 bits, a module of the library drawn of XORs and a
+register. A node follows the fields as it reads them off the bus, whether it sends or not:
+the start of frame, the identifier, RTR (or SRR, IDE, the 18 bits more of an extended
+identifier and its RTR), the reserved bits, the DLC, the data, the CRC and its delimiter,
+the acknowledge and its delimiter, the end of frame and the intermission.
+
+- A count of the bits alike: after five, from the start of frame to the CRC's end, the
+  next is a stuff bit, sent the other way by the sender and skipped by all.
+- The CRC takes every bit read; the sender sends its CRC field from the same register,
+  which a receiver, taking those bits too, finds at zero if all is right.
+- `send` takes a frame whole (`tx_id`, 11 bits standard or 29 extended, `tx_ext`,
+  `tx_rtr`, `tx_dlc`, `tx_data` with its first byte in bits 63 to 56); it goes when the
+  bus is idle, `busy` until `tx_done`, `acked` if a receiver acknowledged it.
+- A receiver whose CRC is right acknowledges, dominant in the acknowledge slot, and gives
+  the frame with `rx_valid`, the data the same way round.
+
+A bit is acted on the cycle after it is sampled, as `value` holds it then; so `SEG2` is to
+be two cycles or more, for the next bit to start after.
+
+The checks found three faults the CReda and Verilog had alike, by reading the wires and
+by a bench of the Verilog alone. The frame's machine acted on a bit in the cycle it was
+sampled, before `value` held it. A sender resynchronised on its own edges, seen late
+through its registers, lengthening its bits; the standard has it not do so on a late edge
+while it sends dominant, and `can_timing` now has it so. And a frame with no data went to
+the CRC through the data's state, a cycle late: with `SEG2` of two cycles the next bit
+had begun, and the sender sent a bit of data for the CRC's first; it now goes to the CRC
+from the DLC's last bit.
+
+| Check | Where |
+| --- | --- |
+| Against their Verilog through the library's top: a controller sending to another, frames of any kind at random | `cargo xtask library`: 644 signals |
+| Three controllers on one bus, two sending in turn: every DLC from 0 to 15, standard and extended, data and remote, and identifiers and data all one way, the most stuffed: 72 frames, each read off the bus alone (the stuff bits taken out and each the other way, the fields, the CRC worked out and compared, the delimiters, the acknowledge given, the end of frame), received at the other two, its sender done and acknowledged, every cycle the same as the Verilog under Icarus | `creda_live/tests/protocols.rs`, in `cargo xtask blocks` |
+| A frame with a bit of its data turned dominant on the bus: received by neither, not acknowledged, its sender done unacknowledged | the same |
+
+Deliberate breaks: 16, fifteen caught at once. Acknowledging a frame whatever its CRC was
+missed, as every frame came whole; the frame hit on the bus was added for it.
