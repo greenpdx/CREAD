@@ -1208,3 +1208,257 @@ fn i2c_slave_on_a_clock_of_its_own() {
         "i2c: {commands} commands with a slave on a clock of half the master's, between its edges, the same as Verilog under Icarus"
     );
 }
+
+// ---- P4a: the timing of a CAN bit ----
+
+/// A node's timing alone, its `rx` driven by the test: `[BRP, SEG1, SEG2,
+/// SJW]`.
+fn can_timing_top(name: &'static str, [brp, seg1, seg2, sjw]: [u64; 4]) -> Top {
+    Top {
+        name,
+        inputs: vec![("clk", 1), ("rst", 1), ("rx", 1), ("hard", 1)],
+        outputs: vec![("value", 1), ("sample", 1), ("bit_start", 1)],
+        nets: vec![("tx", 1), ("one", 1)],
+        instances: vec![
+            ("one", "const", vec![("VALUE", 1)], vec![("Y", "one")]),
+            (
+                "timing",
+                "can_timing",
+                vec![("BRP", brp), ("SEG1", seg1), ("SEG2", seg2), ("SJW", sjw)],
+                vec![
+                    ("clk", "clk"),
+                    ("rst", "rst"),
+                    ("rx", "rx"),
+                    ("tx_bit", "one"),
+                    ("hard", "hard"),
+                    ("tx", "tx"),
+                    ("value", "value"),
+                    ("sample", "sample"),
+                    ("bit_start", "bit_start"),
+                ],
+            ),
+        ],
+        verilog: format!(
+            "  wire tx;\n  can_timing #(.BRP({brp}), .SEG1({seg1}), .SEG2({seg2}), .SJW({sjw})) timing(clk, rst, rx, 1'b1, hard, tx, value, sample, bit_start);"
+        ),
+    }
+}
+
+/// Frames of bits at random, stuffed as CAN stuffs them (after five bits
+/// alike, one the other way), each from a start of frame, on a bus whose
+/// bit is `length` cycles, a fraction off the node's; idle between, at
+/// random lengths. Returns the stimulus and, for each cycle, the bus and
+/// which bit of a frame it is in, if any.
+#[allow(clippy::type_complexity)]
+fn can_stream(
+    rng: &mut Rng,
+    frames: usize,
+    bits: usize,
+    length: f64,
+    long: bool,
+) -> (Vec<Vec<(&'static str, u64)>>, Vec<(u64, Option<usize>)>) {
+    let mut bus: Vec<(u64, Option<usize>)> = vec![(1, None); 8];
+    let mut number = 0;
+    for _ in 0..frames {
+        // Idle, a whole number of cycles at random, then the frame.
+        let idle = (12.0 * length) as usize + (rng.next() % 40) as usize;
+        bus.extend(std::iter::repeat_n((1, None), idle));
+        let mut frame = vec![0u64];
+        let (mut last, mut run) = (0, 1);
+        while frame.len() < bits {
+            let bit = if run == 5 {
+                1 - last
+            } else if long {
+                // Mostly the same again: runs of five, edges as far
+                // apart as stuffing lets them be.
+                if rng.next() & 7 == 0 { 1 - last } else { last }
+            } else {
+                rng.next() & 1
+            };
+            run = if bit == last { run + 1 } else { 1 };
+            last = bit;
+            frame.push(bit);
+        }
+        let start = bus.len();
+        let end = start + (bits as f64 * length).round() as usize;
+        for cycle in start..end {
+            let index = ((cycle - start) as f64 / length) as usize;
+            bus.push((
+                frame[index.min(bits - 1)],
+                Some(number + index.min(bits - 1)),
+            ));
+        }
+        number += bits;
+    }
+    bus.extend(std::iter::repeat_n((1, None), (14.0 * length) as usize));
+    // hard while idle: from a frame's end until half a bit into the next.
+    let mut steps: Vec<Vec<(&'static str, u64)>> = Vec::new();
+    for (cycle, (level, bit)) in bus.iter().enumerate() {
+        let mut step = vec![("rx", *level), ("rst", u64::from(cycle < 4))];
+        let into = bus[cycle.saturating_sub((length / 2.0) as usize)].1;
+        step.push(("hard", u64::from(bit.is_none() || into.is_none())));
+        steps.push(step);
+    }
+    (steps, bus)
+}
+
+/// Checks a node's samples against the bus: each bit of a frame sampled
+/// once, each sample the bus where it was taken, and the fewest cycles
+/// from a sample to an edge of the bus.
+fn can_samples(
+    values: &[BTreeMap<&'static str, u64>],
+    bus: &[(u64, Option<usize>)],
+    name: &str,
+) -> (usize, usize, Vec<usize>) {
+    let mut seen: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut closest = usize::MAX;
+    let mut offsets = Vec::new();
+    let mut starts: BTreeMap<usize, usize> = BTreeMap::new();
+    for (cycle, (_, bit)) in bus.iter().enumerate() {
+        if let Some(bit) = bit {
+            starts.entry(*bit).or_insert(cycle);
+        }
+    }
+    for (cycle, each) in values.iter().enumerate() {
+        if each["sample"] != 1 || cycle < 1 || cycle + 1 >= values.len() {
+            continue;
+        }
+        // The node samples rx as it was two cycles before.
+        let at = cycle - 1;
+        assert_eq!(
+            values[cycle + 1]["value"],
+            bus[at].0,
+            "{name}: the sample at cycle {cycle}"
+        );
+        if let Some(bit) = bus[at].1 {
+            *seen.entry(bit).or_default() += 1;
+            offsets.push(at - starts[&bit]);
+            let edge = (1..)
+                .find(|d: &usize| {
+                    at < *d
+                        || at + d >= bus.len()
+                        || bus[at - d].0 != bus[at].0
+                        || bus[at + d].0 != bus[at].0
+                })
+                .unwrap();
+            closest = closest.min(edge);
+        }
+    }
+    let bits = bus
+        .iter()
+        .filter_map(|(_, bit)| *bit)
+        .max()
+        .map_or(0, |last| last + 1);
+    for bit in 0..bits {
+        assert_eq!(seen.get(&bit), Some(&1), "{name}: bit {bit} sampled once");
+    }
+    (bits, closest, offsets)
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_bit_timing_follows_a_bus_off_its_clock() {
+    let mut rng = Rng(11);
+    let mut runs = 0;
+    // Each setting to as far off as it holds: the first, a jump of one
+    // quantum in eight (by the standard's rule, SJW / 20 bits, good to
+    // 0.6%), to 1%; the rest to 2%.
+    for (setting, most) in [
+        ([2u64, 5, 2, 1], 0.01),
+        ([2, 6, 3, 2], 0.02),
+        ([1, 10, 5, 4], 0.02),
+        ([3, 4, 3, 3], 0.02),
+    ] {
+        let [brp, seg1, seg2, _] = setting;
+        for off in [0.0, most / 2.0, -most / 2.0, most, -most] {
+            // Bits at random, and runs of five, the edges far apart.
+            for long in [false, true] {
+                let length = (brp * (1 + seg1 + seg2)) as f64 * (1.0 + off);
+                let (steps, bus) = can_stream(&mut rng, 3, 90, length, long);
+                let name: &'static str = Box::leak(
+                    format!(
+                        "can_timing_{brp}_{seg1}_{seg2}_{}_{}",
+                        if off < 0.0 { "fast" } else { "slow" },
+                        runs
+                    )
+                    .into_boxed_str(),
+                );
+                let values = run(&can_timing_top(name, setting), &steps);
+                let (bits, closest, offsets) = can_samples(&values, &bus, name);
+                assert_eq!(bits, 270, "{name}");
+                assert!(
+                    closest >= 2,
+                    "{name}: a sample {closest} cycles from an edge"
+                );
+                if off == 0.0 {
+                    // At the bus's own rate, where SEG1 ends: the end of
+                    // the sync quantum and SEG1, less the two registers,
+                    // within the quantum the bus's edge fell in.
+                    let at = (brp * (1 + seg1)) as usize;
+                    for offset in &offsets {
+                        assert!(
+                            (at - brp as usize - 1..at).contains(offset),
+                            "{name}: sampled {offset} cycles into a bit, not {}..{}",
+                            at - brp as usize - 1,
+                            at - 1
+                        );
+                    }
+                }
+                runs += 1;
+            }
+        }
+    }
+    println!(
+        "can timing: {runs} runs of three frames of 90 stuffed bits, at four settings, the bus off by up to 1% or 2% either way, each bit sampled once and clear of its edges, at the bus's own rate where SEG1 ends, the same as Verilog under Icarus"
+    );
+}
+
+/// Noise on the bus: a dominant glitch of a quantum or two now and then,
+/// soon after where the node samples a recessive bit. Each is an edge
+/// early by more than SJW, taken as the standard has it: the bit is
+/// shortened by SJW, and later edges bring it back. Each cycle the same as
+/// the Verilog under Icarus.
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_bit_timing_through_glitches() {
+    let mut rng = Rng(12);
+    let mut glitches = 0;
+    for setting in [[2u64, 6, 3, 2], [1, 10, 5, 4], [1, 8, 5, 2], [3, 4, 3, 3]] {
+        let [brp, seg1, seg2, _] = setting;
+        let length = (brp * (1 + seg1 + seg2)) as f64;
+        for run_number in 0..2 {
+            let (mut steps, bus) = can_stream(&mut rng, 3, 90, length, run_number == 1);
+            // Glitches in recessive bits.
+            let mut last = 0;
+            for cycle in 1..bus.len() {
+                let (level, bit) = bus[cycle];
+                let start = bus[cycle - 1].1 != bit;
+                if start && level == 1 && bit.is_some() && cycle > last + 40 && rng.next() & 3 == 0
+                {
+                    // Just after the sample point, where SJW is too little to reach
+                    // the edge: the bit ends there, or SEG2 is shortened.
+                    let at =
+                        cycle + (brp * (1 + seg1)) as usize + (rng.next() % (2 * brp)) as usize;
+                    let width = (brp + rng.next() % (brp + 1)) as usize;
+                    if at + width < bus.len()
+                        && bus[at..at + width].iter().all(|(level, _)| *level == 1)
+                    {
+                        for step in &mut steps[at..at + width] {
+                            step.retain(|(name, _)| *name != "rx");
+                            step.push(("rx", 0));
+                        }
+                        glitches += 1;
+                        last = cycle;
+                    }
+                }
+            }
+            let name: &'static str =
+                Box::leak(format!("can_glitch_{brp}_{seg1}_{seg2}_{run_number}").into_boxed_str());
+            run(&can_timing_top(name, setting), &steps);
+        }
+    }
+    assert!(glitches > 30, "{glitches} glitches");
+    println!(
+        "can timing: {glitches} glitches on the bus, each an early edge, the same as Verilog under Icarus"
+    );
+}

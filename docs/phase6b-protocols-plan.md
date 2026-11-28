@@ -12,7 +12,7 @@ and is checked against it under Icarus on every port. And each is checked talkin
 itself: a UART's sender to its receiver, an SPI master to a slave, an I2C master to a
 slave, CAN controllers to each other on one bus.
 
-Status: P1 to P3 done; P4 not started.
+Status: P1 to P3 done; of P4, P4a done.
 
 ## A line that is shared
 
@@ -141,3 +141,33 @@ Deliberate breaks: 16, fourteen caught at once. The start's clearing of the coun
 missed: it changed nothing, the quarters wrapping to 0 and the bits 0 already, and was
 taken out of both. A start seen without `scl` high the cycle before was missed at the
 ports, as no master changes `sda` as `scl` rises, and is caught by `cargo xtask library`.
+
+## P4a: done, the timing of a CAN bit
+
+`can_timing`, a state machine (`can_timing_control`) and the counts around it. A quantum is
+`BRP` cycles; a bit is a sync quantum, `SEG1` quanta and `SEG2`, the bus sampled into
+`value` where `SEG1` ends, with `sample` for that cycle. `rx` goes through two registers
+and is looked at once a quantum; a fall is recessive (1) to dominant at a quantum.
+
+- While `hard` is 1, the bus idle, a fall starts the bit again (hard synchronisation).
+- Otherwise a fall resynchronises, once between two samples and only after a recessive
+  sample. Late, in `SEG1`, it lengthens `SEG1` by how late it is, at most `SJW`. Early, in
+  `SEG2`, it ends the bit there if `SJW` reaches it, the fall's quantum the next bit's sync;
+  else `SEG2` is shortened by `SJW`.
+- `tx` takes `tx_bit` as each bit starts, with `bit_start`, for the frames of P4b.
+
+The machine does its own sums in its conditions (`count == seg1 - 1 + adj`, `seg2 - count
+<= sjw`), so the drawing has no adders or comparators for them.
+
+| Check | Where |
+| --- | --- |
+| Against its Verilog through the library's top, the bus changing at random | `cargo xtask library`: 439 signals |
+| Frames of 90 stuffed bits, three to a run, from idle at random lengths, at four settings, the bus's bit off the node's by up to 2% either way (1% for a jump of one quantum in eight, which the standard's rule, `SJW` / 20 bits, gives 0.6%), the bits at random and in runs of five, edges as far apart as stuffing lets them be: each bit sampled once, with the bus's value, two cycles or more from an edge; at the bus's own rate, sampled in the quantum where `SEG1` ends; every cycle the same as the Verilog under Icarus | `creda_live/tests/protocols.rs`, in `cargo xtask blocks` |
+| 199 glitches, a dominant quantum or two just after the sample point of a recessive bit: each an edge early by more than `SJW` | the same |
+
+Deliberate breaks: 14. The first test, at 1% and bits at random, caught eight: a node that
+did not correct an early edge never drifted far enough to show it. The test was taken to
+each setting's limit with runs of five; then early edges of more than `SJW`, which a bus
+within tolerance never makes, needed the glitches. Thirteen are caught by the protocol
+tests. Sampling a quantum early reads the same value wherever the bus is steady, and is
+caught by `cargo xtask library`, which compares `value` with the Verilog's.

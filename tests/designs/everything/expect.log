@@ -1,16 +1,16 @@
 49: count 9 0 updown 9 mod 5 1 tick 0 shifts c 3 edge 0 sync 0 steady 1 ff 010 add 10 seg 4f bcd 1 0 regs 49 ae carries 0 0
-    machines: light 0010 found 0 stuff 0 cpu 00000000 skid 11010 eth 0000 uart 010 00 00000 spi 01010 fe 00 00 i2c 00100 76
+    machines: light 0010 found 0 stuff 0 cpu 11100000 skid 01000 eth 0000 uart 010 00 00000 spi 10010 40 00 00 i2c 11100 5b can 0100
 99: count 3 0 updown f mod 3 0 tick 0 shifts 7 e edge 0 sync 1 steady 0 ff 011 add 10 seg 6f bcd 3 0 regs 40 a2 carries 0 0
-    machines: light 0010 found 0 stuff 0 cpu 00100000 skid 11100 eth 0000 uart 100 00 00000 spi 10010 60 00 00 i2c 11000 00
+    machines: light 0010 found 0 stuff 0 cpu 11100000 skid 11000 eth 0000 uart 100 00 00000 spi 11010 9b 00 00 i2c 11000 00 can 1100
 149: count c 0 updown 4 mod 2 0 tick 1 shifts 0 0 edge 0 sync 0 steady 0 ff 100 add 01 seg 5b bcd 4 0 regs 14 14 carries 0 0
-    machines: light 0100 found 0 stuff 0 cpu 00000001 skid 11100 eth 0000 uart 010 00 00000 spi 00010 19 10 00 i2c 01000 84
+    machines: light 1001 found 0 stuff 0 cpu 00000000 skid 11000 eth 0000 uart 010 00 00000 spi 10010 e2 00 00 i2c 00100 24 can 1000
 199: count 9 0 updown 1 mod 5 1 tick 0 shifts 0 0 edge 0 sync 0 steady 0 ff 111 add 10 seg 06 bcd 9 1 regs 77 99 carries 0 0
-    machines: light 1001 found 0 stuff 0 cpu 00000001 skid 01000 eth 0000 uart 110 00 00000 spi 11010 ca 00 60 i2c 00100 62
+    machines: light 1001 found 0 stuff 0 cpu 00000000 skid 01000 eth 0000 uart 010 00 00000 spi 01010 f3 10 9b i2c 00100 42 can 0000
 249: count 4 0 updown 5 mod 0 0 tick 0 shifts 0 0 edge 0 sync 0 steady 0 ff 000 add 01 seg 07 bcd 2 0 regs 9e 06 carries 0 0
-    machines: light 0010 found 0 stuff 0 cpu 11100000 skid 01000 eth 0000 uart 010 00 00000 spi 10010 7a 00 3c i2c 00100 26
+    machines: light 0100 found 0 stuff 0 cpu 00000010 skid 01000 eth 0000 uart 010 00 00000 spi 00010 14 00 af i2c 10100 e4 can 0000
 299: count 1 0 updown 7 mod 3 0 tick 1 shifts 0 0 edge 0 sync 0 steady 0 ff 110 add 10 seg 06 bcd 7 0 regs 77 c0 carries 0 0
-    machines: light 0010 found 0 stuff 0 cpu 00010000 skid 11100 eth 1000 uart 110 00 00000 spi 10010 3b 10 1e i2c 11101 c5
+    machines: light 0010 found 0 stuff 0 cpu 11100000 skid 10000 eth 1000 uart 110 00 00000 spi 00010 1d 10 af i2c 00100 4e can 1100
 349: count e 0 updown a mod 2 0 tick 1 shifts 1 8 edge 0 sync 1 steady 0 ff 010 add 10 seg 07 bcd 4 0 regs 02 94 carries 0 0
-    machines: light 1001 found 0 stuff 0 cpu 00000000 skid 11010 eth 0000 uart 010 00 00000 spi 10100 00 00 00 i2c 10100 0d
+    machines: light 0010 found 0 stuff 0 cpu 00000010 skid 10000 eth 0000 uart 010 00 00000 spi 10010 19 00 00 i2c 01100 85 can 1001
 399: count 7 0 updown d mod 1 0 tick 0 shifts 3 c edge 0 sync 1 steady 0 ff 011 add 11 seg 71 bcd 5 0 regs 54 88 carries 0 0
-    machines: light 1001 found 0 stuff 0 cpu 00001000 skid 11010 eth 0000 uart 110 00 00000 spi 10010 e6 00 00 i2c 11100 9f
+    machines: light 0100 found 0 stuff 0 cpu 00000000 skid 11100 eth 1000 uart 010 00 00000 spi 10010 60 00 00 i2c 11100 5f can 0100

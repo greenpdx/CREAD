@@ -140,6 +140,64 @@ endmodule
 // ---- State machines: each written here as Verilog commonly is, with a
 // state register and case statements or counters, not from its drawing.
 
+// The timing of a CAN bit: a quantum of BRP cycles, a bit of a sync
+// quantum, SEG1 quanta and SEG2, the bus sampled at the end of SEG1. rx is
+// taken through two registers and looked at once a quantum; a fall, from
+// recessive (1) to dominant, while hard is 1 (the bus idle) starts the bit
+// again. Otherwise a fall resynchronises, once between sample points and
+// only after a recessive sample: in SEG1, late, it lengthens SEG1 by its
+// lateness, at most SJW; in SEG2, early, it ends the bit there if SJW is
+// enough, else shortens SEG2 by SJW. tx takes tx_bit as each bit starts.
+module can_timing #(parameter BRP = 2, parameter SEG1 = 5, parameter SEG2 = 2, parameter SJW = 1) (
+    input clk, input rst, input rx, input tx_bit, input hard,
+    output reg tx, output reg value, output sample, output bit_start);
+  localparam SYNC = 0, PHASE1 = 1, PHASE2 = 2;
+  reg r1, line, prev, synced;
+  reg [1:0] state, next;
+  reg [15:0] div;
+  reg [4:0] count, adj, adj_next;
+  reg clear, adj_load, sync_set, smp, begin_bit;
+  wire tq = div == BRP - 1;
+  wire fell = tq && prev && !line;
+  wire may = !synced && value;
+  always @* begin
+    next = state; clear = 0; adj_load = 0; adj_next = 0; sync_set = 0; smp = 0; begin_bit = 0;
+    case (state)
+      SYNC: if (tq) begin next = PHASE1; clear = 1; end
+      PHASE1:
+        if (fell && hard) begin clear = 1; adj_load = 1; sync_set = 1; begin_bit = 1; end
+        else if (fell && may) begin
+          adj_load = 1; adj_next = count + 1 < SJW ? count + 1 : SJW; sync_set = 1;
+        end
+        else if (tq && count == SEG1 - 1 + adj) begin next = PHASE2; clear = 1; smp = 1; adj_load = 1; end
+      PHASE2:
+        if (fell && hard) begin next = PHASE1; clear = 1; adj_load = 1; sync_set = 1; begin_bit = 1; end
+        else if (fell && may && SEG2 - count <= SJW) begin
+          next = PHASE1; clear = 1; adj_load = 1; sync_set = 1; begin_bit = 1;
+        end
+        else if (fell && may && count + SJW == SEG2 - 1) begin
+          next = SYNC; clear = 1; adj_load = 1; sync_set = 1; begin_bit = 1;
+        end
+        else if (fell && may) begin adj_load = 1; adj_next = SJW; sync_set = 1; end
+        else if (tq && count + adj == SEG2 - 1) begin next = SYNC; clear = 1; adj_load = 1; begin_bit = 1; end
+      default: next = SYNC;
+    endcase
+  end
+  always @(posedge clk) begin
+    if (rst || tq) div <= 0; else div <= div + 1;
+    if (rst) begin r1 <= 1; line <= 1; end else begin r1 <= rx; line <= r1; end
+    if (rst) prev <= 1; else if (tq) prev <= line;
+    if (rst) state <= SYNC; else state <= next;
+    if (rst || clear) count <= 0; else if (tq) count <= count + 1;
+    if (rst) adj <= 0; else if (adj_load) adj <= adj_next;
+    if (rst) synced <= 0; else if (sync_set || smp) synced <= sync_set;
+    if (rst) value <= 1; else if (smp) value <= line;
+    if (rst) tx <= 1; else if (begin_bit) tx <= tx_bit;
+  end
+  assign sample = smp;
+  assign bit_start = begin_bit;
+endmodule
+
 // Green until a walker asks and the timer ticks; then yellow for a tick,
 // then red, with the walk light on, for a tick.
 module traffic_light (input clk, input rst, input tick, input walk,
@@ -612,7 +670,7 @@ module everything (
     input walk, input can_valid, input can_bit, input [1:0] op, input in_valid, input out_ready,
     input rx_dv, input [7:0] rxd, input uart_start, input [7:0] uart_byte, input uart_glitch, input uart_read, input spi_start, input spi_last, input [7:0] spi_data, input [7:0] spi_reply,
     input i2c_go, input i2c_cmd_start, input i2c_cmd_write, input i2c_cmd_read, input i2c_cmd_stop, input i2c_nack_in,
-    input [7:0] i2c_data,
+    input [7:0] i2c_data, input can_rx, input can_tx_bit, input can_hard,
     output tl_red, output tl_yellow, output tl_green, output tl_cross, output found, output stuff,
     output pc_write, output ir_write, output mem_read, output mem_write, output reg_write, output mem_to_reg,
     output alu_from_imm, output branch, output in_ready, output out_valid, output load_main, output load_skid,
@@ -621,7 +679,8 @@ module everything (
     output uart_ready, output uart_frame_err, output uart_parity_err, output uart_overrun,
     output sclk, output mosi, output cs_n, output spi_busy, output spi_done, output [7:0] spi_data_out,
     output miso, output spi_slave_done, output [7:0] spi_slave_data,
-    output scl, output sda, output i2c_busy, output i2c_done, output i2c_nack, output [7:0] i2c_data_out
+    output scl, output sda, output i2c_busy, output i2c_done, output i2c_nack, output [7:0] i2c_data_out,
+    output can_tx, output can_value, output can_sample, output can_bit_start
 );
   counter #(.WIDTH(4)) u_counter (.clk(clk), .en(en), .rst(rst), .q(count_q), .wrap(count_wrap), .cout(count_cout));
   counter_updown #(.WIDTH(4)) u_updown (.clk(clk), .en(en), .rst(rst), .up(up), .load(load), .d(d), .q(ud_q), .cout(ud_cout));
@@ -669,6 +728,9 @@ module everything (
       .cmd_read(i2c_cmd_read), .cmd_stop(i2c_cmd_stop), .nack_in(i2c_nack_in), .data_in(i2c_data), .scl_in(scl),
       .sda_in(sda), .scl_low(m_scl_low), .sda_low(m_sda_low), .busy(i2c_busy), .done(i2c_done), .nack(i2c_nack),
       .data_out(i2c_data_out));
+  can_timing #(.BRP(2), .SEG1(4), .SEG2(3), .SJW(2)) u_can_timing (.clk(clk), .rst(rst), .rx(can_rx),
+      .tx_bit(can_tx_bit), .hard(can_hard), .tx(can_tx), .value(can_value), .sample(can_sample),
+      .bit_start(can_bit_start));
   i2c_slave #(.ADDRESS(66), .STRETCH(5)) u_i2c_slave (.clk(clk), .rst(rst), .scl_in(scl), .sda_in(sda),
       .scl_low(s_scl_low), .sda_low(s_sda_low));
 endmodule

@@ -56,6 +56,8 @@ fn every_module_of_the_library_is_drawn_whole() {
         [
             "bcd_counter",
             "can_stuff",
+            "can_timing",
+            "can_timing_control",
             "clock_divider",
             "counter",
             "counter_mod",
