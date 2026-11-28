@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use creda_core::elab::elaborate;
 use creda_core::netlist::Netlist;
-use creda_schem::file::{self, has_comments, read_project, write_module, write_project_file};
+use creda_schem::file::{self, has_comments, read_project_with, write_module, write_project_file};
 use creda_schem::{Project, lower};
 use creda_sim::Kernel;
 use creda_wave::vcd::Vcd;
@@ -16,6 +16,9 @@ use creda_wave::vcd::Vcd;
 struct Files {
     project: String,
     modules: Vec<(String, String)>,
+    /// The Verilog blocks: for each, its name, its Verilog, and the
+    /// netlist made of it, from `verilog/`.
+    verilog: Vec<(String, String, String)>,
 }
 
 fn read_files(dir: &Path) -> Result<Files, String> {
@@ -34,12 +37,36 @@ fn read_files(dir: &Path) -> Result<Files, String> {
         .into_iter()
         .map(|name| Ok((name.clone(), read(modules_dir.join(&name))?)))
         .collect::<Result<_, String>>()?;
-    Ok(Files { project, modules })
+    // A Verilog block is a netlist in `verilog/`, with the Verilog it
+    // was made from beside it.
+    let verilog_dir = dir.join("verilog");
+    let mut blocks: Vec<String> = match fs::read_dir(&verilog_dir) {
+        Ok(entries) => entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter_map(|name| Some(name.strip_suffix(".json")?.to_owned()))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    blocks.sort();
+    let verilog = blocks
+        .into_iter()
+        .map(|name| {
+            let netlist = read(verilog_dir.join(format!("{name}.json")))?;
+            // Without its Verilog it still simulates; `check` says so.
+            let source = fs::read_to_string(verilog_dir.join(format!("{name}.v")));
+            Ok((name, source.unwrap_or_default(), netlist))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Files {
+        project,
+        modules,
+        verilog,
+    })
 }
 
 fn read(dir: &Path) -> Result<(Files, Project), String> {
     let files = read_files(dir)?;
-    let project = read_project(&files.project, &files.modules)
+    let project = read_project_with(&files.project, &files.modules, &files.verilog)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok((files, project))
 }
@@ -135,6 +162,166 @@ pub fn same(
     }
 }
 
+/// The passes that make a netlist the simulator runs: the pinned
+/// script every test design goes through.
+const PASSES: &str = include_str!("../../../scripts/elab.ys");
+
+/// What may name a Verilog block: what may name a module.
+fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Brings Verilog into a project as a block: runs Yosys on the sources
+/// with the pinned passes, and writes into the project's `verilog/`
+/// the Verilog as given and the netlist made of it. Nothing is written
+/// unless the result is something the simulator runs.
+pub fn import(
+    dir: &Path,
+    sources: &[PathBuf],
+    top: Option<&str>,
+    params: &[String],
+    name: Option<&str>,
+) -> Result<(), String> {
+    let (files, project) = read(dir)?;
+    // The Verilog, as given: several files one after another.
+    let mut source = String::new();
+    for path in sources {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        source.push_str(&text);
+        if !text.ends_with('\n') {
+            source.push('\n');
+        }
+    }
+    if sources.is_empty() {
+        return Err("give the Verilog to import".into());
+    }
+
+    // Yosys reads it under the name it will be kept by, in a folder of
+    // its own, so that what the netlist says of where things came from
+    // is the file in the project and not wherever it was imported from.
+    let given = sources[0].file_stem().and_then(|stem| stem.to_str());
+    let stem = name.or(top).or(given).unwrap_or("block");
+    let work = std::env::temp_dir().join(format!("creda-import-{}", std::process::id()));
+    fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let done = (|| {
+        fs::write(work.join(format!("{stem}.v")), &source).map_err(|e| e.to_string())?;
+        let mut script = format!("read_verilog {stem}.v; ");
+        let top_flag = match top {
+            Some(top) => format!("-top {top}"),
+            None => "-auto-top".to_owned(),
+        };
+        for param in params {
+            let (key, value) = param.split_once('=').ok_or_else(|| {
+                format!("`{param}` is not a parameter and a value: write NAME=value")
+            })?;
+            let module = top.ok_or("to give a parameter a value, name the module with --top")?;
+            script.push_str(&format!("chparam -set {key} {value} {module}; "));
+        }
+        script.push_str(&format!("hierarchy -check {top_flag}; "));
+        for pass in PASSES
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        {
+            script.push_str(&format!("{pass}; "));
+        }
+        script.push_str("write_json out.json");
+        let ran = std::process::Command::new("yosys")
+            .args(["-q", "-p", &script])
+            .current_dir(&work)
+            .output()
+            .map_err(|e| format!("cannot run yosys: {e}"))?;
+        if !ran.status.success() {
+            // In Yosys's own words: the last lines it wrote.
+            let said = String::from_utf8_lossy(&ran.stderr);
+            let said: Vec<&str> = said
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            let from = said.len().saturating_sub(6);
+            return Err(format!("Yosys refused it:\n{}", said[from..].join("\n")));
+        }
+        fs::read_to_string(work.join("out.json")).map_err(|e| e.to_string())
+    })();
+    let _ = fs::remove_dir_all(&work);
+    let written = done?;
+
+    // What it is called: as asked, or as the Verilog's top module is.
+    let design = creda_hdl::yosys_json::read(&written, None).map_err(|e| e.to_string())?;
+    let top_name = design.modules[design.top].name.clone();
+    let block = name.unwrap_or(&top_name).to_owned();
+    if !is_name(&block) {
+        return Err(format!(
+            "`{block}` cannot name a block: letters, digits and `_`, not starting with a digit; name it with --as"
+        ));
+    }
+    if creda_schem::library::block(&block).is_some() {
+        return Err(format!(
+            "`{block}` is a block of the library; name it with --as"
+        ));
+    }
+    if project
+        .modules
+        .get(&block)
+        .is_some_and(|module| module.verilog.is_none())
+    {
+        return Err(format!(
+            "the project has a module `{block}` drawn already; name it with --as"
+        ));
+    }
+    // Something the simulator runs, or nothing is written.
+    let netlist = elaborate(&design).map_err(|e| format!("`{top_name}`: {e}"))?;
+    for cell in &netlist.cells {
+        Kernel::for_cell(&netlist, cell).map_err(|e| format!("cell `{}`: {e}", cell.name))?;
+    }
+
+    // The netlist as Yosys wrote it, with a note of what it was made
+    // from put in beside Yosys's own.
+    let note = format!(
+        "{{\n  \"creda\": {{\n    \"source\": \"{}\",\n    \"top\": \"{top_name}\",\n    \"params\": \"{}\"\n  }},",
+        creda_schem::verilog::mark(&source),
+        params.join(" ")
+    );
+    let Some(rest) = written.strip_prefix('{') else {
+        return Err("Yosys did not write a netlist".into());
+    };
+    let netlist_text = format!("{note}{rest}");
+    creda_schem::verilog::read(&block, &source, &netlist_text)?;
+
+    let verilog_dir = dir.join("verilog");
+    fs::create_dir_all(&verilog_dir).map_err(|e| format!("{}: {e}", verilog_dir.display()))?;
+    let write = |file: String, text: &str| {
+        let path = verilog_dir.join(file);
+        fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    write(format!("{block}.v"), &source)?;
+    write(format!("{block}.json"), &netlist_text)?;
+    // A project with a Verilog block is format 3.
+    let mut project_file =
+        file::read_project_file(&files.project).map_err(|e| format!("creda.toml: {e}"))?;
+    project_file.format = project_file.format.max(3);
+    let path = dir.join("creda.toml");
+    fs::write(&path, write_project_file(&project_file))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+
+    let ports: Vec<String> = design.modules[design.top]
+        .ports
+        .iter()
+        .map(|port| format!("{}[{}]", port.name, port.bits.len()))
+        .collect();
+    println!(
+        "imported `{top_name}` as the block `{block}`: {} cells, ports {}",
+        netlist.cells.len(),
+        ports.join(" ")
+    );
+    println!("  verilog/{block}.v     the Verilog, as given");
+    println!("  verilog/{block}.json  the netlist Yosys made of it");
+    Ok(())
+}
+
 pub fn check(dir: &Path) -> Result<(), String> {
     let (files, project) = read(dir)?;
     let mut problems = 0;
@@ -146,6 +333,20 @@ pub fn check(dir: &Path) -> Result<(), String> {
         // The drawing may not show a connection the netlist lacks.
         for problem in creda_schem::geometry::disagreements(module, &project) {
             eprintln!("creda: module `{}`: {problem}", module.name);
+            problems += 1;
+        }
+    }
+    // A Verilog block's netlist must be of the Verilog kept with it.
+    for module in project.modules.values() {
+        if module
+            .verilog
+            .as_ref()
+            .is_some_and(|imported| imported.stale())
+        {
+            eprintln!(
+                "creda: verilog/{0}.v is not the Verilog that verilog/{0}.json was made from: import it again",
+                module.name
+            );
             problems += 1;
         }
     }

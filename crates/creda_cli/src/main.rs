@@ -85,6 +85,29 @@ enum Command {
         #[arg(long)]
         inside: bool,
     },
+    /// Bring Verilog into a project as a block that can be placed like
+    /// any other: Yosys makes a netlist of it, and the project keeps
+    /// the Verilog and the netlist in `verilog/`. Only synthesizable
+    /// Verilog comes through.
+    Import {
+        /// The project folder, which holds `creda.toml`.
+        project: PathBuf,
+        /// The Verilog files.
+        #[arg(required = true)]
+        sources: Vec<PathBuf>,
+        /// The module that is the block, if the files have more than
+        /// one that could be.
+        #[arg(long)]
+        top: Option<String>,
+        /// A value for a parameter of that module, as `WIDTH=8`. The
+        /// block has it from then on.
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        params: Vec<String>,
+        /// What the block is called in the project, if not what the
+        /// module is called.
+        #[arg(long = "as", value_name = "NAME")]
+        name: Option<String>,
+    },
     /// Check a project: that every module is well formed and that the
     /// project makes a circuit the simulator can run.
     Check {
@@ -214,6 +237,13 @@ fn main() -> ExitCode {
             scope,
             inside,
         } => project::same(&project, &vcd, &reference, &scope, inside),
+        Command::Import {
+            project,
+            sources,
+            top,
+            params,
+            name,
+        } => project::import(&project, &sources, top.as_deref(), &params, name.as_deref()),
         Command::Check { project } => project::check(&project),
         Command::Fmt { project, check } => project::fmt(&project, check),
         Command::Bench {

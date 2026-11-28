@@ -260,10 +260,12 @@ name = "creda_schem"
 version = "0.1.0"
 dependencies = [
  "creda_core",
+ "creda_hdl",
  "creda_sim",
  "proptest",
  "ron",
  "serde",
+ "serde_json",
  "toml",
 ]
 

@@ -143,6 +143,7 @@ fn module() -> impl Strategy<Value = Module> {
                 nets,
                 probes,
                 geometry: Geometry { places, wires },
+                verilog: None,
             },
         )
 }

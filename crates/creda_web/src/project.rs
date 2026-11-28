@@ -13,7 +13,7 @@ use creda_schem::Command;
 use creda_schem::draw::{Values, dump};
 use creda_schem::editor::{Button, Editor, RADIXES, Tool, radix_name};
 use creda_schem::file::{
-    ProjectFile, format_of, has_comments, read_project, write_module, write_project_file,
+    ProjectFile, format_of, has_comments, read_project_with, write_module, write_project_file,
 };
 use creda_schem::model::Dir;
 use creda_schem::{Workspace, library, lower};
@@ -54,6 +54,27 @@ const LEVELS: [(&str, &str); 4] = [
     ),
 ];
 
+/// The design of `tests/projects/vblock`: a module that places a
+/// Verilog block twice.
+const VBLOCK: [(&str, &str); 4] = [
+    (
+        "creda.toml",
+        include_str!("../../../tests/projects/vblock/creda.toml"),
+    ),
+    (
+        "modules/vblock.ron",
+        include_str!("../../../tests/projects/vblock/modules/vblock.ron"),
+    ),
+    (
+        "verilog/store.json",
+        include_str!("../../../tests/projects/vblock/verilog/store.json"),
+    ),
+    (
+        "verilog/store.v",
+        include_str!("../../../tests/projects/vblock/verilog/store.v"),
+    ),
+];
+
 /// The key of the field that makes a block of what is selected.
 const MAKE_BLOCK: &str = "make-block";
 
@@ -61,11 +82,20 @@ const MAKE_BLOCK: &str = "make-block";
 const MODULE_NAME: &str = "module-name";
 
 /// Reads a project from its files, each a path and its text. Gives the
-/// project, the text of `creda.toml`, and the module files by name.
+/// project, the text of `creda.toml`, the module files by name, and the
+/// files of its Verilog blocks by their paths.
 #[allow(clippy::type_complexity)]
 pub fn read_files(
     files: &[(String, String)],
-) -> Result<(creda_schem::Project, String, Vec<(String, String)>), String> {
+) -> Result<
+    (
+        creda_schem::Project,
+        String,
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+    ),
+    String,
+> {
     let depth = |path: &str| path.matches('/').count();
     let project_file = files
         .iter()
@@ -80,8 +110,31 @@ pub fn read_files(
             (name.ends_with(".ron") && !name.contains('/')).then(|| (name.to_owned(), text.clone()))
         })
         .collect();
-    let project = read_project(&project_file.1, &modules)?;
-    Ok((project, project_file.1.clone(), modules))
+    // Verilog blocks: a netlist each, with the Verilog beside it.
+    let in_verilog = |path: &str| -> Option<String> {
+        let name = path.strip_prefix(root)?.strip_prefix("verilog/")?;
+        (!name.contains('/')).then(|| name.to_owned())
+    };
+    let kept: Vec<(String, String)> = files
+        .iter()
+        .filter_map(|(path, text)| Some((in_verilog(path)?, text.clone())))
+        .filter(|(name, _)| name.ends_with(".json") || name.ends_with(".v"))
+        .collect();
+    let blocks: Vec<(String, String, String)> = kept
+        .iter()
+        .filter_map(|(file, netlist)| {
+            let name = file.strip_suffix(".json")?;
+            let source = kept.iter().find(|(other, _)| *other == format!("{name}.v"));
+            let source = source.map(|(_, text)| text.clone()).unwrap_or_default();
+            Some((name.to_owned(), source, netlist.clone()))
+        })
+        .collect();
+    let project = read_project_with(&project_file.1, &modules, &blocks)?;
+    let kept = kept
+        .into_iter()
+        .map(|(file, text)| (format!("verilog/{file}"), text))
+        .collect();
+    Ok((project, project_file.1.clone(), modules, kept))
 }
 
 #[wasm_bindgen]
@@ -105,7 +158,7 @@ impl Project {
         height: f64,
         seed: u64,
     ) -> Result<Project, String> {
-        let (project, project_file, modules) = read_files(files)?;
+        let (project, project_file, modules, verilog) = read_files(files)?;
 
         let mut saved = BTreeMap::from([("creda.toml".to_owned(), project_file)]);
         let mut notes = Vec::new();
@@ -116,6 +169,16 @@ impl Project {
                 ));
             }
             saved.insert(format!("modules/{name}"), text);
+        }
+        saved.extend(verilog);
+        for module in project.modules.values() {
+            let changed = |imported: &creda_schem::verilog::Imported| imported.stale();
+            if module.verilog.as_ref().is_some_and(changed) {
+                notes.push(format!(
+                    "verilog/{0}.v is not the Verilog that verilog/{0}.json was made from: import it again with `creda import`",
+                    module.name
+                ));
+            }
         }
         Ok(Project {
             work: Workspace::open(&project, width, height, seed)?,
@@ -187,10 +250,10 @@ impl Project {
         if depth > 32 {
             return Vec::new();
         }
-        let inside = module
-            .instances
-            .iter()
-            .filter(|instance| self.work.module(&instance.of).is_some());
+        // What can be gone into: instances of modules that are drawn.
+        let inside = module.instances.iter().filter(|instance| {
+            self.work.module(&instance.of).is_some() && !self.work.is_verilog(&instance.of)
+        });
         inside
             .map(|instance| {
                 let mut path = path.to_vec();
@@ -259,7 +322,18 @@ impl Project {
         let mut files =
             BTreeMap::from([("creda.toml".to_owned(), write_project_file(&project_file))]);
         for (name, module) in &project.modules {
-            files.insert(format!("modules/{name}.ron"), write_module(module));
+            match &module.verilog {
+                // A Verilog block is its two files, as they were read.
+                Some(imported) => {
+                    files.insert(format!("verilog/{name}.json"), imported.netlist.clone());
+                    if !imported.source.is_empty() {
+                        files.insert(format!("verilog/{name}.v"), imported.source.clone());
+                    }
+                }
+                None => {
+                    files.insert(format!("modules/{name}.ron"), write_module(module));
+                }
+            }
         }
         files
     }
@@ -339,6 +413,9 @@ impl Project {
                 .map(|(path, text)| (path.to_owned(), text.to_owned()))
                 .to_vec(),
             "levels" => LEVELS
+                .map(|(path, text)| (path.to_owned(), text.to_owned()))
+                .to_vec(),
+            "vblock" => VBLOCK
                 .map(|(path, text)| (path.to_owned(), text.to_owned()))
                 .to_vec(),
             other => {
@@ -498,7 +575,7 @@ impl Project {
         let work = &self.work;
         let list: Vec<Value> = work
             .modules()
-            .map(|name| json!({"name": name, "top": name == work.top(), "current": name == work.current()}))
+            .map(|name| json!({"name": name, "top": name == work.top(), "current": name == work.current(), "verilog": work.is_verilog(name)}))
             .collect();
         Value::from(list).to_string()
     }
@@ -550,7 +627,11 @@ impl Project {
         }
         for name in self.editor().parts().modules() {
             if library::block(name).is_none() {
-                list.push(entry(name, name, "a module of this project", "modules"));
+                let what = match self.work.is_verilog(name) {
+                    true => "a Verilog block of this project",
+                    false => "a module of this project",
+                };
+                list.push(entry(name, name, what, "modules"));
             }
         }
         Value::from(list).to_string()
@@ -1202,7 +1283,7 @@ mod tests {
         project.add("pair").unwrap();
         assert_eq!(
             json(&project.modules()),
-            json!([{"name": "counter", "top": true, "current": false}, {"name": "pair", "top": false, "current": true}])
+            json!([{"name": "counter", "top": true, "current": false, "verilog": false}, {"name": "pair", "top": false, "current": true, "verilog": false}])
         );
         assert_eq!(
             project.changed_files(),
@@ -1543,6 +1624,179 @@ mod tests {
         assert_eq!(json(&project.tree())[0]["of"], "incr");
         project.undo();
         assert!(!project.dirty());
+    }
+
+    fn vblock() -> Vec<(String, String)> {
+        VBLOCK
+            .map(|(path, text)| (path.to_owned(), text.to_owned()))
+            .to_vec()
+    }
+
+    #[test]
+    fn a_verilog_block_is_a_part_of_the_project_and_its_files_are_kept_as_they_are() {
+        let files = vblock();
+        let mut project = Project::load(&files, 800.0, 600.0, 1).unwrap();
+        // Nothing to save: what would be written is what was read,
+        // the netlist and the Verilog among it, byte for byte.
+        assert!(!project.dirty());
+        assert_eq!(
+            project.all_files(),
+            [
+                "creda.toml",
+                "modules/vblock.ron",
+                "verilog/store.json",
+                "verilog/store.v"
+            ]
+        );
+        for (path, text) in &files {
+            assert_eq!(project.file(path).as_deref(), Some(text.as_str()), "{path}");
+        }
+        assert!(project.file("creda.toml").unwrap().contains("format = 3"));
+        // It is among the modules, marked, and in the palette to place.
+        assert_eq!(
+            json(&project.modules()),
+            json!([{"name": "store", "top": false, "current": false, "verilog": true}, {"name": "vblock", "top": true, "current": true, "verilog": false}])
+        );
+        let palette = json(&project.palette());
+        let entry = palette
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tool"] == "store");
+        assert_eq!(entry.unwrap()["summary"], "a Verilog block of this project");
+        assert_eq!(json(&project.problems()), json!([]));
+        // There is no drawing of it to show or to go into, and it is
+        // not in the tree of what can be gone into.
+        assert_eq!(
+            project.show("store").unwrap_err(),
+            "`store` is a Verilog block: there is no drawing of it to show; place it from the palette"
+        );
+        assert_eq!(json(&project.tree()), json!([]));
+        project.work.edit(|editor| editor.select("u_a"));
+        assert!(project.key("Enter", false, false), "answered, with why not");
+        assert_eq!(
+            json(&project.status())["message"],
+            "`a` is a `store`, a Verilog block: there is nothing drawn inside it to show"
+        );
+        assert_eq!(
+            project.make_top("store").unwrap_err(),
+            "`store` is a Verilog block, and the top is a module that is drawn: place it in one"
+        );
+        // Its pins are the Verilog's ports, in the order declared.
+        let properties = json(&project.properties());
+        let labels: Vec<&str> = properties["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "name",
+                "of",
+                "note",
+                "clk",
+                "we",
+                "waddr",
+                "wdata",
+                "raddr",
+                "rdata",
+                "make a block named"
+            ]
+        );
+
+        // Renamed, its two files go under the new name, and the
+        // module that places it follows.
+        project.rename("store", "ram").unwrap();
+        assert_eq!(
+            project.removed_files(),
+            ["verilog/store.json", "verilog/store.v"]
+        );
+        assert_eq!(
+            project.changed_files(),
+            ["modules/vblock.ron", "verilog/ram.json", "verilog/ram.v"]
+        );
+        assert_eq!(
+            project.file("verilog/ram.json"),
+            project.saved.get("verilog/store.json").cloned()
+        );
+        assert_eq!(json(&project.problems()), json!([]), "still a circuit");
+        project.undo();
+        assert!(!project.dirty());
+    }
+
+    #[test]
+    fn a_verilog_block_simulates_as_what_it_is() {
+        let mut live = crate::live::Live::open(&vblock(), false, &[]).unwrap();
+        live.clock("clk", 10).unwrap();
+        // 0x16 into word 1 of both, the second inverted.
+        live.set("we", "1").unwrap();
+        live.set("waddr", "1").unwrap();
+        live.set("wdata", "0x16").unwrap();
+        live.cycles(1).unwrap();
+        live.set("we", "0").unwrap();
+        live.set("raddr", "1").unwrap();
+        live.cycles(1).unwrap();
+        let state = live.state_json();
+        let shown: Vec<&str> = state["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|output| output["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(shown, ["16", "e9"]);
+        // The ports of each block are signals, by the way to them; what
+        // is inside one is not.
+        live.look("u_b");
+        let inside = live.state_json();
+        let values = inside["values"].as_object().unwrap();
+        assert_eq!(values.len(), 6);
+        assert_eq!(values["p_3"], "11101001", "wdata of the second");
+        assert_eq!(values["p_5"], "11101001", "and what it gives back");
+    }
+
+    #[test]
+    fn verilog_changed_after_it_was_imported_is_reported() {
+        let mut files = vblock();
+        let source = files
+            .iter_mut()
+            .find(|(path, _)| path == "verilog/store.v")
+            .unwrap();
+        source.1 = source
+            .1
+            .replace("rdata <= mem[raddr];", "rdata <= ~mem[raddr];");
+        let project = Project::load(&files, 800.0, 600.0, 1).unwrap();
+        let problems = json(&project.problems());
+        let texts: Vec<&str> = problems
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|problem| problem["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "verilog/store.v is not the Verilog that verilog/store.json was made from: import it again with `creda import`"
+            ]
+        );
+        // Without its Verilog a block still simulates, and that is
+        // said too; and a netlist that is not one is refused.
+        let without: Vec<(String, String)> = vblock()
+            .into_iter()
+            .filter(|(path, _)| path != "verilog/store.v")
+            .collect();
+        let project = Project::load(&without, 800.0, 600.0, 1).unwrap();
+        assert_eq!(json(&project.problems()).as_array().unwrap().len(), 1);
+        assert_eq!(project.all_files().len(), 3);
+        let mut broken = vblock();
+        broken
+            .iter_mut()
+            .find(|(path, _)| path == "verilog/store.json")
+            .unwrap()
+            .1 = "{}".into();
+        let error = Project::load(&broken, 800.0, 600.0, 1).err().unwrap();
+        assert!(error.starts_with("verilog/store.json: "), "{error}");
     }
 
     #[test]

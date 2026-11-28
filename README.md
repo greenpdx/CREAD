@@ -39,6 +39,7 @@ cargo xtask perf            time the editor on a schematic of 2,000 instances, a
 cargo xtask check <design>  build the references, then check creda against them
 cargo xtask ref <design>    build the references into target/ref/<design>
 cargo xtask project [name]  check a schematic project, or all of them
+cargo xtask import          check `creda import` on the project that has a Verilog block
 ```
 
 Leaving out `<design>` runs `check` or `ref` on every design.
@@ -73,6 +74,11 @@ from its properties: "tap bits" takes a range such as `7:4`. Wires of
 several nets selected together can be joined into a bus, the one highest
 on the sheet its upper bits.
 
+A component written in Verilog is brought into a project from the command
+line, with `creda import`, and is then in the palette like any block. Only
+synthesizable Verilog comes through. `?project=vblock` opens a design that
+places one, a small memory, twice.
+
 `?grid=50x40` after the address opens a schematic of 2,000 gates made by
 rule, and `?registers=50x40` one with registers in which every net changes
 every cycle (to be run powered up as 0), for seeing how a large one does. `?nested=4x5` is the
@@ -102,6 +108,9 @@ creda play tests/projects/counter tests/projects/counter/bench.ron --vcd out.vcd
                                              play what was done to the inputs, by hand or in the page
 creda same tests/projects/counter out.vcd --ref target/ref/counter/ref.vcd
                                              is that VCD what the reference has, on every port
+creda import myproject uart.v --top uart --param WIDTH=8
+                                             bring Verilog in as a block: Yosys makes a netlist of it,
+                                             kept in verilog/ with the Verilog; place it from the palette
 creda compare ... --rewinds 100              snapshot, run ahead and return, 100 times; must change nothing
 creda power-up target/ref/initvals/design.json   Verilog that sets a reference's power-up state
 ```

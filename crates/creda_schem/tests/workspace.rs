@@ -623,7 +623,8 @@ fn keys_and_a_double_click_go_in_and_out() {
     // Enter on a block says why not; with nothing selected it is not a key
     // of the project's at all.
     work.edit(|editor| editor.select("u_and"));
-    assert!(!work.key("Enter", false, false));
+    assert!(work.key("Enter", false, false), "answered, with why not");
+    assert_eq!(work.current(), "levels");
     assert!(work.message().unwrap().contains("nothing inside it"));
     work.edit(|editor| editor.select("w_wide"));
     assert!(!work.key("Enter", false, false));

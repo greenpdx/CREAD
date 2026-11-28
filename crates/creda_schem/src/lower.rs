@@ -130,6 +130,26 @@ impl Lowering<'_> {
         if let Some(problem) = module.problems().first() {
             return Err(fail(name, problem.clone()));
         }
+        // A Verilog block is a netlist already: its modules join the
+        // design as they are, once.
+        if let Some(imported) = &module.verilog {
+            if let Some(given) = given.keys().next() {
+                return Err(fail(
+                    user,
+                    format!(
+                        "`{name}` is Verilog, and its parameters were fixed when it was imported: it cannot be given `{given}` here"
+                    ),
+                ));
+            }
+            let key = (name.to_owned(), Vec::new());
+            if let Some(done) = self.done.get(&key) {
+                return Ok(done.clone());
+            }
+            let (modules, top) = crate::verilog::modules(name, imported);
+            self.modules.extend(modules);
+            self.done.insert(key, top.clone());
+            return Ok(top);
+        }
 
         // Parameter values: what the instance gave, or the default, which
         // may use the parameters before it.

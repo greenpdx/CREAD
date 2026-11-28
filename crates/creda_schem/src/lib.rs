@@ -18,6 +18,7 @@ pub mod lower;
 pub mod model;
 pub mod reshape;
 pub mod symbol;
+pub mod verilog;
 pub mod view;
 pub mod workspace;
 

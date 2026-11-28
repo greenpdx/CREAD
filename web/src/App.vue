@@ -37,6 +37,8 @@ interface ModuleEntry {
   name: string;
   top: boolean;
   current: boolean;
+  /// Imported from Verilog: a block to place, with no drawing.
+  verilog: boolean;
 }
 interface PaletteEntry {
   tool: string;
@@ -1064,7 +1066,8 @@ onBeforeUnmount(() => {
             <button type="button" class="name" :title="`Show ${entry.name}`" @click="showModule(entry.name)">{{ entry.name }}</button>
             <span v-if="entry.top" class="top" title="The top module: simulation starts here">top</span>
             <template v-else>
-              <button type="button" class="small" data-act="top" :title="`Make ${entry.name} the top module`" @click="setTop(entry.name)">top</button>
+              <span v-if="entry.verilog" class="top" data-verilog title="A Verilog block, brought in by `creda import`: place it from the palette. It has no drawing">verilog</span>
+              <button v-else type="button" class="small" data-act="top" :title="`Make ${entry.name} the top module`" @click="setTop(entry.name)">top</button>
               <button type="button" class="small" data-act="remove" :title="`Remove ${entry.name}`" @click="removeModule(entry.name)">×</button>
             </template>
           </li>

@@ -322,8 +322,13 @@ impl Workspace {
             // Into the one instance that is selected, if it is of a
             // module; and up one.
             ("Enter", false) if !self.editor().wiring() => {
+                // With an instance selected the key is answered, by
+                // going in or by saying why not.
                 match self.editor().selected_instance().cloned() {
-                    Some(instance) => self.enter_or_say(&instance),
+                    Some(instance) => {
+                        self.enter_or_say(&instance);
+                        true
+                    }
                     None => false,
                 }
             }
@@ -366,7 +371,8 @@ impl Workspace {
         };
         let module = self.editor().module();
         let of = module.instances.iter().find(|each| each.id == instance);
-        match of.is_some_and(|instance| self.editors.contains_key(&instance.of)) {
+        let drawn = |of: &str| self.editors.contains_key(of) && !self.is_verilog(of);
+        match of.is_some_and(|instance| drawn(&instance.of)) {
             true => self.enter_or_say(&instance),
             false => false,
         }
@@ -579,6 +585,11 @@ impl Workspace {
         if !self.editors.contains_key(name) {
             return Err(format!("there is no module `{name}`"));
         }
+        if self.is_verilog(name) {
+            return Err(format!(
+                "`{name}` is a Verilog block: there is no drawing of it to show; place it from the palette"
+            ));
+        }
         self.refresh_parts_only();
         let size = self.size;
         let before = (
@@ -594,6 +605,12 @@ impl Workspace {
             self.show_values(None);
         }
         Ok(())
+    }
+
+    /// True if a module was imported from Verilog, and is not drawn.
+    pub fn is_verilog(&self, name: &str) -> bool {
+        let module = self.editors.get(name).map(Editor::module);
+        module.is_some_and(|module| module.verilog.is_some())
     }
 
     // ---- in and out ----
@@ -647,7 +664,8 @@ impl Workspace {
                 continue;
             };
             for instance in module.instances.iter().rev() {
-                if !self.editors.contains_key(&instance.of) {
+                // What can be gone into: a module that is drawn.
+                if !self.editors.contains_key(&instance.of) || self.is_verilog(&instance.of) {
                     continue;
                 }
                 let mut path: Vec<Id> = path.clone();
@@ -705,6 +723,12 @@ impl Workspace {
         let module = self.editor().module();
         let found = module.instances.iter().find(|each| each.id == instance);
         let found = found.ok_or_else(|| format!("there is no instance `{instance}` here"))?;
+        if self.is_verilog(&found.of) {
+            return Err(format!(
+                "`{}` is a `{}`, a Verilog block: there is nothing drawn inside it to show",
+                found.name, found.of
+            ));
+        }
         if !self.editors.contains_key(&found.of) {
             return Err(match library::block(&found.of) {
                 Some(_) => format!(
@@ -861,6 +885,11 @@ impl Workspace {
         }
         if name == self.top {
             return Ok(());
+        }
+        if self.is_verilog(name) {
+            return Err(format!(
+                "`{name}` is a Verilog block, and the top is a module that is drawn: place it in one"
+            ));
         }
         self.step(vec![Change::Top(name.to_owned())])
     }

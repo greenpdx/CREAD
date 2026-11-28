@@ -204,6 +204,11 @@ pub struct Module {
     pub probes: Vec<Probe>,
     #[serde(default)]
     pub geometry: Geometry,
+    /// What the module is, if it was imported from Verilog and is not a
+    /// drawing. It then has ports and nothing else. Such a module is
+    /// kept in files of its own, not in a module's file.
+    #[serde(skip)]
+    pub verilog: Option<crate::verilog::Imported>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]

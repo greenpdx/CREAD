@@ -39,8 +39,9 @@ export async function allowed(folder: Folder, ask: boolean): Promise<boolean> {
   return ask && folder.requestPermission !== undefined && (await folder.requestPermission(options)) === "granted";
 }
 
-/// The text files of a project's folder: `creda.toml` and what is in
-/// `modules/`, each with its path from the folder.
+/// The text files of a project's folder: `creda.toml`, what is in
+/// `modules/`, and the Verilog blocks of `verilog/`, each with its
+/// path from the folder.
 export async function readFolder(folder: Folder): Promise<{ paths: string[]; texts: string[] }> {
   const paths: string[] = [];
   const texts: string[] = [];
@@ -69,6 +70,22 @@ export async function readFolder(folder: Folder): Promise<{ paths: string[]; tex
   found.sort(([a], [b]) => (a < b ? -1 : 1));
   for (const [name, handle] of found) {
     await read(`modules/${name}`, handle);
+  }
+  // Verilog blocks: for each, the Verilog and the netlist made of it.
+  try {
+    const verilog = await folder.getDirectoryHandle("verilog");
+    const blocks: [string, FileSystemFileHandle][] = [];
+    for await (const [name, handle] of verilog.entries()) {
+      if (handle.kind === "file" && (name.endsWith(".json") || name.endsWith(".v"))) {
+        blocks.push([name, handle]);
+      }
+    }
+    blocks.sort(([a], [b]) => (a < b ? -1 : 1));
+    for (const [name, handle] of blocks) {
+      await read(`verilog/${name}`, handle);
+    }
+  } catch {
+    // A project without any has no such folder.
   }
   return { paths, texts };
 }

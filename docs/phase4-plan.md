@@ -1,6 +1,6 @@
 # CReda Phase 4 Plan: Hierarchy
 
-Agreed Nov 27, 2026. H0 to H6 and H8 are done. H7, Verilog blocks, is not started, and exit criterion 10 with it.
+Agreed Nov 27, 2026. H0 to H8 are done: phase 4 is complete. H7, Verilog blocks, was done last, on Nov 28.
 
 ## Outcome
 
@@ -438,9 +438,88 @@ Deliberate breaks: 19. 17 were caught at first, and a test now holds each of the
 - A joiner's wires are led one way only. Where that way is taken the joiner is put down without them.
 - Which net is the upper bits is decided by where the wires are. It is shown on the joiner and in its properties, and changed by exchanging its two connections by hand.
 
+## Verilog blocks at H7
+
+Done after H8, so the design drawn twice at H8 has no Verilog leaf. The Verilog block has an end to end of its own here: imported, placed twice in a drawn module, and compared with Icarus running the original Verilog.
+
+### Bringing Verilog in
+
+```
+creda import <project> <file.v>... [--top <module>] [--param NAME=value] [--as <name>]
+```
+
+Yosys reads the Verilog, with the passes every test design goes through, and two files are written into the project:
+
+| File | What it is |
+| --- | --- |
+| `verilog/<name>.v` | the Verilog, as given; several files one after another |
+| `verilog/<name>.json` | the netlist Yosys made of it, as Yosys wrote it, with a note put in of what it was made from: a hash of the Verilog, the module, and the parameters given |
+
+The block is named for the Verilog's module unless `--as` names it. A parameter given with `--param` is fixed from then on; another value is another import under another name, and needs `--top` to say whose parameter it is. Importing again writes the same bytes, which `cargo xtask ci` holds it to.
+
+Nothing is written unless the result is something the simulator runs:
+
+| Given | Refused with |
+| --- | --- |
+| Verilog that Yosys does not take: a syntax error, a module that is not there | Yosys's own last lines |
+| A cell the simulator has no model of, as `$display` in clocked code makes | the cell, where in the Verilog it is from, and that only synthesizable Verilog is accepted |
+| A name that is a block of the library's, or a module's that is drawn | which, and to name it with `--as` |
+
+The page never runs Yosys. It reads the netlist, with the reader every test design has come through since phase 1.
+
+### What a Verilog block is in a project
+
+A module, with ports and nothing drawn. So everything that takes a module as a part takes it: it is in the palette, placed and wired like any block, renamed like any module, with its two files following.
+
+| | A Verilog block |
+| --- | --- |
+| Its pins | the ports of the Verilog's module, in the order declared, inputs left and outputs right |
+| Its parameters | none to set: an instance that gives one is not a circuit, and the reason says they were fixed on import |
+| Lowering | the modules of its netlist join the design as they are, once however often it is placed, each named under the block's name. Verilog of several modules, one inside another, is one block |
+| Simulated | as what it is. Its ports are signals of the session by the way to them, with values and history; what is inside it is not shown |
+| Shown or gone into | neither: there is no drawing. The list of modules marks it, and a press on it, or Enter on an instance of it, says so |
+| As the top | refused: the top is a module that is drawn |
+| In the files | its two files, byte for byte as they were read. A project with one is format 3 |
+
+### When the Verilog changes
+
+The netlist has a hash of the Verilog it was made from. If the Verilog kept beside it is another text, `creda check` fails and says to import again, and the page lists the same among its problems. The design still simulates, as the netlist it has. A block whose Verilog is missing simulates too, and is reported the same way.
+
+### Checks
+
+`tests/designs/vblock` is the Verilog: `store`, a memory with a width and an address width, written on the clock and read a cycle late; and `vblock`, which has two of them 8 bits wide, the second given every word inverted. `tests/projects/vblock` is `vblock` drawn by hand, with `store` imported as `creda import ... --top store --param W=8`.
+
+| What | Result |
+| --- | --- |
+| The project against Icarus running the original Verilog | the same on 20 signals at 23 instants: the 7 ports, the inverted word, and the 6 ports of each memory. Powered up as X and as zero, on both engines |
+| Read from its files (`creda_schem/tests/verilog.rs`) | six ports in order, 8 bits where the parameter makes them so; nothing else in the module; format 3 |
+| Lowered | one module for the two instances; 13 cells. A parameter given to an instance, and a net of the wrong width on a pin, are each refused with why |
+| The hash | unchanged for the files kept; changed by one word, by a line added, by the Verilog gone, and by a netlist with no note in it |
+| Not a netlist; a block with the name of a drawn module | refused, naming the file |
+| In the page's wrapper | every file as it was read, and nothing to save; marked in the list and in the palette; not shown, not gone into, not made the top, each with why; renamed, its files go under the new name and it is still a circuit |
+| Simulated through the worker's own code | 0x16 written to word 1 of both and read back: 0x16 and 0xe9. Looking at the second block: its six ports, with the inverted word going in |
+| `cargo xtask import`, in CI | the kept Verilog imported again writes the kept netlist; four that cannot be are refused and nothing is written; Verilog of two modules, one inside the other at two widths, comes in as one block and a module that places it is a circuit; Verilog changed after import fails `creda check` |
+| In a browser (`web/tests/verilog.mjs`) | the kept design simulated: 0x16 and 0xe9. The block placed from the palette in a new module and wired to six ports by hand; simulated: 0xa7 written and read. Saved to a zip, opened in a page loaded afresh: three modules, nothing unsaved; simulated again |
+
+Deliberate breaks: 23, of which 18 against the native tests and 5 against `cargo xtask import`. 22 were caught.
+
+The one that was not took out of `creda import` the check that every cell has a model in the simulator. The Verilog with `$display` in it was refused all the same, a step earlier: flattening the netlist refuses a cell of a kind it does not know. The check is kept, as `creda check` has it, for a cell that is known and has no model; nothing in the tests is one.
+
+### Found on the way
+
+- Enter on an instance that cannot be gone into gave its reason only to tests: the page drew nothing, since the key was reported as not meant. It is now answered, and the reason shown.
+
+### Left for later
+
+- Yosys in the browser, so that the page can import, and give a block another parameter. Phase 7.
+- The signals inside a Verilog block are simulated and not shown. A list of them to put probes on needs no drawing, and can come before phase 7.
+- A Verilog block is read whole each time the project is opened. For a netlist of some megabytes that is noticeable; it is not measured here.
+- Several Verilog files are kept as one, one after another, so the kept file is not any one of the files given.
+- A block's ports are numbered as IDs. If the Verilog's ports are put in another order and it is imported again, an instance's connections are by name and follow; a probe on one of its ports is by ID and does not.
+
 ## End to end at H8
 
-H7 was not done first, so the design drawn here has no imported Verilog block among its leaves. Exit criteria 8 and 9 are met; 10 waits for H7.
+H7 was done after this, so the design drawn here has no imported Verilog block among its leaves. Exit criteria 8 and 9 are met here, and 10 at H7.
 
 ### Drawn in a browser, two ways
 
@@ -493,8 +572,8 @@ The level is on the sheet at the next frame, and its values one frame after: the
 | 7. A bus tapped by a range; wires joined; widths checked | H6 | met |
 | 8. Three levels drawn in the browser both ways, against Icarus at every level | above | met: 38 of 38 from the bottom up; by blocks, 27 by name, the rest the same bits under other names |
 | 9. Going in and out of a large design; the cost of recording every level | above | met |
-| 10. A Verilog module imported, placed, and simulated as its Verilog does | H7 | not started |
-| 11. `cargo xtask ci` runs a browser test of all of the above | `levels.mjs`, `block.mjs`, `taps.mjs`, `hier.mjs` | met for 1 to 9 |
+| 10. A Verilog module imported, placed, and simulated as its Verilog does | H7: against Icarus, and placed and wired in a browser | met |
+| 11. `cargo xtask ci` runs a browser test of all of the above | `levels.mjs`, `block.mjs`, `taps.mjs`, `hier.mjs`, `verilog.mjs` | met |
 
 ### Checks
 
@@ -622,7 +701,7 @@ H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. 
 | H4 | done Nov 27, 2026 |
 | H5 | done Nov 27, 2026 |
 | H6 | done Nov 27, 2026 |
-| H7 | not started |
+| H7 | done Nov 28, 2026 |
 | H8 | done Nov 27, 2026, without the Verilog leaf |
 
 ## Risks

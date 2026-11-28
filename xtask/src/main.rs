@@ -25,6 +25,7 @@ usage: cargo xtask <command>
   check [design]   build the references, then check creda against them
   project [name]   check a schematic project, or all of them
   conform [cell]   check cell kernels against the Yosys models under Icarus
+  import           check `creda import` on the project that has a Verilog block
   fuzz [count]     run random netlists on both engines and under Icarus
   wasm             build for WebAssembly and check it against the native build
   bench [loops]    time every simulator on the PicoRV32 benchmark program
@@ -43,6 +44,7 @@ fn main() -> ExitCode {
         ["check", design] => check(design),
         ["project"] => for_each_in("tests/projects", project),
         ["project", name] => project(name),
+        ["import"] => imports(),
         ["conform"] => conform(None),
         ["conform", cell] => conform(Some(cell)),
         ["wasm"] => wasm(),
@@ -114,10 +116,168 @@ fn ci() -> Result<()> {
     fuzz("1000")?;
     for_each_design(check)?;
     for_each_in("tests/projects", project)?;
+    imports()?;
     wasm()?;
     // A short run: that the simulators agree, not how fast they are.
     bench(400)?;
     web()
+}
+
+/// `creda import`, on a copy of the project that has a Verilog block:
+/// importing the kept Verilog again writes the kept netlist, byte for
+/// byte; what is not something the simulator runs is refused and
+/// nothing written; and Verilog changed after it was imported is
+/// reported.
+fn imports() -> Result<()> {
+    let root = root();
+    let kept = root.join("tests/projects/vblock");
+    let work = root.join("target/import");
+    if work.exists() {
+        fs::remove_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    }
+    let copy = work.join("vblock");
+    for folder in ["modules", "verilog"] {
+        fs::create_dir_all(copy.join(folder)).map_err(|e| format!("{}: {e}", copy.display()))?;
+        for path in read_dir(&kept.join(folder))? {
+            let to = copy.join(folder).join(path.file_name().expect("a file"));
+            fs::copy(&path, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    let toml = copy.join("creda.toml");
+    fs::copy(kept.join("creda.toml"), &toml).map_err(|e| format!("{}: {e}", toml.display()))?;
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+    // Runs `creda import` on the copy with these arguments after it.
+    let import = |args: &[&OsStr]| -> Result<(bool, String)> {
+        let mut all: Vec<&OsStr> = vec!["import".as_ref(), copy.as_os_str()];
+        all.extend(args);
+        let output = creda(&all)?;
+        Ok((output.status.success(), text(&output.stderr)))
+    };
+    let netlist = copy.join("verilog/store.json");
+    let before = read(&netlist)?;
+
+    // The same Verilog, the same module, the same value: the same file.
+    let source = root.join("tests/designs/vblock/store.v");
+    let again = [
+        source.as_os_str(),
+        "--top".as_ref(),
+        "store".as_ref(),
+        "--param".as_ref(),
+        "W=8".as_ref(),
+    ];
+    let (done, said) = import(&again)?;
+    if !done {
+        return Err(format!("import: the kept Verilog should import\n{said}"));
+    }
+    if read(&netlist)? != before {
+        return Err(format!(
+            "import: importing tests/designs/vblock/store.v again does not write the netlist kept in {}",
+            kept.display()
+        ));
+    }
+    println!("import: the kept Verilog imported again writes the kept netlist");
+
+    // Refused, each with its reason, and nothing written.
+    let print = root.join("tests/designs/reject_print/reject_print.v");
+    let missing = work.join("missing.v");
+    fs::write(
+        &missing,
+        "module missing(input a, output y);\n  absent u (.a(a), .y(y));\nendmodule\n",
+    )
+    .map_err(|e| format!("{}: {e}", missing.display()))?;
+    let refusals: [(&str, Vec<&OsStr>, &str); 4] = [
+        (
+            "a cell the simulator has no model of",
+            vec![print.as_os_str()],
+            "has unsupported type `$print`",
+        ),
+        (
+            "a module that is not there",
+            vec![missing.as_os_str()],
+            "Yosys refused it:",
+        ),
+        (
+            "the name of a block of the library",
+            vec![source.as_os_str(), "--as".as_ref(), "add".as_ref()],
+            "`add` is a block of the library",
+        ),
+        (
+            "the name of a module that is drawn",
+            vec![source.as_os_str(), "--as".as_ref(), "vblock".as_ref()],
+            "the project has a module `vblock` drawn already",
+        ),
+    ];
+    for (what, args, reason) in refusals {
+        let (done, said) = import(&args)?;
+        if done || !said.contains(reason) {
+            return Err(format!(
+                "import: {what} should be refused with `{reason}`\n{said}"
+            ));
+        }
+    }
+    let mut left: Vec<String> = read_dir(&copy.join("verilog"))?
+        .iter()
+        .filter_map(|path| Some(path.file_name()?.to_str()?.to_owned()))
+        .collect();
+    left.sort();
+    if left != ["store.json", "store.v"] || read(&netlist)? != before {
+        return Err(format!("import: a refusal wrote something: {left:?}"));
+    }
+    println!("import: four that cannot be are refused, each with why, and nothing is written");
+
+    // Verilog of more than one module, one inside the other at two
+    // widths: all of them come in as the one block, and the project is
+    // still something the simulator runs.
+    let nested = root.join("tests/designs/hier/hier.v");
+    let (done, said) = import(&[nested.as_os_str(), "--top".as_ref(), "hier".as_ref()])?;
+    if !done {
+        return Err(format!(
+            "import: Verilog of several modules should import\n{said}"
+        ));
+    }
+    let checked = creda(&["check".as_ref(), copy.as_os_str()])?;
+    if !checked.status.success() {
+        return Err(format!(
+            "import: the project should still check with a second block in it\n{}",
+            text(&checked.stderr)
+        ));
+    }
+    // And it lowers when placed: a module that holds one, written here.
+    let holder = "Module(\n  name: \"holds\",\n  ports: [\n    Port(id: \"p_clk\", name: \"clk\", dir: In, width: 1),\n    Port(id: \"p_a\", name: \"a\", dir: In, width: 8),\n    Port(id: \"p_b\", name: \"b\", dir: In, width: 8),\n    Port(id: \"p_sub\", name: \"sub\", dir: In, width: 1),\n    Port(id: \"p_r\", name: \"r\", dir: Out, width: 8),\n  ],\n  instances: [\n    Inst(id: \"u_h\", name: \"h\", of: \"hier\", conn: {\"a\": \"p_a\", \"b\": \"p_b\", \"clk\": \"p_clk\", \"r8\": \"p_r\", \"sub\": \"p_sub\"}),\n  ],\n)\n";
+    let path = copy.join("modules/holds.ron");
+    fs::write(&path, holder).map_err(|e| format!("{}: {e}", path.display()))?;
+    let toml =
+        text(&read(&copy.join("creda.toml"))?).replace("top = \"vblock\"", "top = \"holds\"");
+    fs::write(copy.join("creda.toml"), toml).map_err(|e| e.to_string())?;
+    let checked = creda(&["check".as_ref(), copy.as_os_str()])?;
+    let summary = text(&checked.stdout);
+    if !checked.status.success() || !summary.contains("top `holds`") {
+        return Err(format!(
+            "import: a module that places the block of several modules should be a circuit\n{}{summary}",
+            text(&checked.stderr)
+        ));
+    }
+    println!(
+        "import: Verilog of several modules is one block: {}",
+        summary.lines().next().unwrap_or_default()
+    );
+
+    // The Verilog changed under its netlist.
+    let verilog = copy.join("verilog/store.v");
+    let changed = text(&read(&verilog)?).replace("rdata <= mem[raddr];", "rdata <= ~mem[raddr];");
+    fs::write(&verilog, changed).map_err(|e| format!("{}: {e}", verilog.display()))?;
+    let checked = creda(&["check".as_ref(), copy.as_os_str()])?;
+    let said = text(&checked.stderr);
+    if checked.status.success()
+        || !said.contains("is not the Verilog that verilog/store.json was made from")
+    {
+        return Err(format!(
+            "import: Verilog changed after it was imported should fail `creda check`\n{said}"
+        ));
+    }
+    println!("import: Verilog changed after it was imported is reported by `creda check`");
+    Ok(())
 }
 
 /// Runs the cell conformance tests, which need Icarus Verilog and so are
@@ -305,6 +465,10 @@ fn web() -> Result<()> {
         .current_dir(&app))?;
     println!("web: taps and joins in a browser");
     run(Command::new("node").arg("tests/taps.mjs").current_dir(&app))?;
+    println!("web: a Verilog block in a browser");
+    run(Command::new("node")
+        .arg("tests/verilog.mjs")
+        .current_dir(&app))?;
     // What is drawn is what is simulated: the browser draws two designs
     // and saves them, and each must then behave as its Verilog does.
     let drawn = root.join("target/drawn");

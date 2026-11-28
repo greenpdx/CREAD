@@ -32,12 +32,13 @@ pub const FORMAT: u32 = 3;
 /// The format a project is written in: the lowest that holds what it
 /// has, so that a project without what a later format added is still
 /// read by earlier versions, and its files do not change. Format 2
-/// added probes. Format 3 added the side of a port, and probes on what
-/// is inside an instance.
+/// added probes. Format 3 added the side of a port, probes on what is
+/// inside an instance, and Verilog blocks.
 pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
     let needs = |module: &Module| {
         let sided = module.ports.iter().any(|port| port.side != Side::Auto);
-        if sided || module.probes.iter().any(|probe| !probe.is_own()) {
+        let inside = module.probes.iter().any(|probe| !probe.is_own());
+        if sided || inside || module.verilog.is_some() {
             3
         } else if !module.probes.is_empty() {
             2
@@ -310,6 +311,36 @@ pub fn read_project_file(text: &str) -> Result<ProjectFile, String> {
 /// module its name says, so a module is found by name without reading
 /// every file.
 pub fn read_project(project_file: &str, modules: &[(String, String)]) -> Result<Project, String> {
+    read_project_with(project_file, modules, &[])
+}
+
+/// The same for a project with Verilog blocks: for each, its name and
+/// the text of its two files in `verilog/`, the Verilog and the
+/// netlist made of it.
+pub fn read_project_with(
+    project_file: &str,
+    modules: &[(String, String)],
+    verilog: &[(String, String, String)],
+) -> Result<Project, String> {
+    let mut project = read_drawn(project_file, modules)?;
+    for (name, source, netlist) in verilog {
+        let at = |error: String| format!("verilog/{name}.json: {error}");
+        if project.modules.contains_key(name) {
+            return Err(at(format!("there is a module `{name}` drawn as well")));
+        }
+        let module = crate::verilog::read(name, source, netlist).map_err(at)?;
+        project.modules.insert(name.clone(), module);
+    }
+    if !project.modules.contains_key(&project.top) {
+        return Err(format!(
+            "creda.toml: the top module `{}` has no file in modules/",
+            project.top
+        ));
+    }
+    Ok(project)
+}
+
+fn read_drawn(project_file: &str, modules: &[(String, String)]) -> Result<Project, String> {
     let file = read_project_file(project_file).map_err(|error| format!("creda.toml: {error}"))?;
     let mut project = Project {
         name: file.name,
@@ -329,12 +360,6 @@ pub fn read_project(project_file: &str, modules: &[(String, String)]) -> Result<
             )));
         }
         project.modules.insert(module.name.clone(), module);
-    }
-    if !project.modules.contains_key(&project.top) {
-        return Err(format!(
-            "creda.toml: the top module `{}` has no file in modules/",
-            project.top
-        ));
     }
     Ok(project)
 }
