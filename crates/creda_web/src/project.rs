@@ -390,6 +390,23 @@ impl Project {
             .expect("made registers are a sound project")
     }
 
+    /// The same 2,000 blocks in three levels, for seeing how a
+    /// hierarchy does: `groups` instances of a module that holds `each`
+    /// instances of a hundred blocks with registers.
+    pub fn nested(groups: i32, each: i32, width: f64, height: f64, seed: f64) -> Project {
+        let modules =
+            creda_schem::generate::nested("deep", groups.clamp(1, 50), each.clamp(1, 50), 10, 10);
+        let mut files = vec![(
+            "creda.toml".to_owned(),
+            "name = \"deep\"\ntop = \"deep\"\nformat = 1\n".to_owned(),
+        )];
+        for module in &modules {
+            files.push((format!("modules/{}.ron", module.name), write_module(module)));
+        }
+        Project::load(&files, width, height, seed as u64)
+            .expect("a made hierarchy is a sound project")
+    }
+
     /// A new project of one empty module.
     pub fn empty(name: &str, width: f64, height: f64, seed: f64) -> Result<Project, JsError> {
         Project::blank(name, width, height, seed as u64).map_err(|error| JsError::new(&error))

@@ -75,7 +75,8 @@ on the sheet its upper bits.
 
 `?grid=50x40` after the address opens a schematic of 2,000 gates made by
 rule, and `?registers=50x40` one with registers in which every net changes
-every cycle (to be run powered up as 0), for seeing how a large one does.
+every cycle (to be run powered up as 0), for seeing how a large one does. `?nested=4x5` is the
+same 2,000 blocks in three levels.
 
 A project is kept in a folder, as
 `creda.toml` and `modules/*.ron`, which Open and Save read and write in

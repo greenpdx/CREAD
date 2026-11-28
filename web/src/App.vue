@@ -234,7 +234,9 @@ function resize() {
     // `?registers=50x40` is the same with registers among them, every
     // net changing every cycle, to see how a large one simulates.
     const made = (name: string) => /^(\d+)x(\d+)$/.exec(new URLSearchParams(location.search).get(name) ?? "");
-    const [grid, registers] = [made("grid"), made("registers")];
+    // `?nested=4x5` is 2,000 blocks in three levels: that many groups
+    // of that many leaves of a hundred.
+    const [grid, registers, nested] = [made("grid"), made("registers"), made("nested")];
     // `?project=levels` opens a project kept with the application: a
     // design of three levels.
     const kept = new URLSearchParams(location.search).get("project");
@@ -242,8 +244,10 @@ function resize() {
       ? Project.grid(Number(grid[1]), Number(grid[2]), width, height, Date.now())
       : registers
         ? Project.registers(Number(registers[1]), Number(registers[2]), width, height, Date.now())
-        : kept
-          ? Project.kept(kept, width, height, Date.now())
+        : nested
+          ? Project.nested(Number(nested[1]), Number(nested[2]), width, height, Date.now())
+          : kept
+            ? Project.kept(kept, width, height, Date.now())
           : Project.sample(width, height, Date.now());
   }
   repaint();
@@ -1161,7 +1165,7 @@ onBeforeUnmount(() => {
           <input v-else :value="field.value" :placeholder="field.hint" spellcheck="false" @change="setField(field, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
         </label>
       </section>
-      <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate" :data-history="sim?.history" :data-memory="sim?.memory">
+      <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate" :data-history="sim?.history" :data-memory="sim?.memory" :data-look="sim?.look">
         <h2>
           Simulation <span v-if="sim" class="count">time {{ sim.time }}</span>
           <span v-if="running" id="sim-rate" class="count"> · {{ Math.round(simRate).toLocaleString("en") }} cycles/s</span>

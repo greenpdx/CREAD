@@ -316,6 +316,36 @@ fn web() -> Result<()> {
     for name in ["counter", "mini_alu"] {
         project_in(&drawn.join(name), name)?;
     }
+    // A hierarchy drawn two ways: from the bottom up, and flat and then
+    // made into blocks. Each must behave as the Verilog of `levels`
+    // does; and the first, whose names are the Verilog's at every
+    // level, must match on every signal of every instance.
+    println!("web: draw a design of three levels in a browser, two ways, and measure");
+    run(Command::new("node")
+        .arg("tests/hier.mjs")
+        .arg(&drawn)
+        .current_dir(&app))?;
+    for name in ["levels_up", "levels_blocks"] {
+        project_in(&drawn.join(name), "levels")?;
+    }
+    let up = drawn.join("levels_up");
+    let reference = root.join("target/ref/levels/ref.vcd");
+    let compared = creda(&[
+        "compare".as_ref(),
+        up.as_os_str(),
+        "--ref".as_ref(),
+        reference.as_os_str(),
+    ])?;
+    let summary = String::from_utf8_lossy(&compared.stdout).into_owned();
+    if !summary.starts_with("match: 38 signals ") {
+        return Err(format!(
+            "levels drawn from the bottom up: every one of its 38 signals should match, at all three levels\n{summary}"
+        ));
+    }
+    println!(
+        "drawn levels_up: every signal of every instance: {}",
+        summary.lines().next().unwrap_or_default()
+    );
     driven()
 }
 

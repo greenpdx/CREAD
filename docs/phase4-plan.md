@@ -1,6 +1,6 @@
 # CReda Phase 4 Plan: Hierarchy
 
-Agreed Nov 27, 2026. H0 to H6 are done.
+Agreed Nov 27, 2026. H0 to H6 and H8 are done. H7, Verilog blocks, is not started, and exit criterion 10 with it.
 
 ## Outcome
 
@@ -438,6 +438,76 @@ Deliberate breaks: 19. 17 were caught at first, and a test now holds each of the
 - A joiner's wires are led one way only. Where that way is taken the joiner is put down without them.
 - Which net is the upper bits is decided by where the wires are. It is shown on the joiner and in its properties, and changed by exchanging its two connections by hand.
 
+## End to end at H8
+
+H7 was not done first, so the design drawn here has no imported Verilog block among its leaves. Exit criteria 8 and 9 are met; 10 waits for H7.
+
+### Drawn in a browser, two ways
+
+`web/tests/hier.mjs` draws the design of `tests/designs/levels` with the mouse and keyboard, twice, and saves each from the page. `cargo xtask ci` then checks each against Icarus Verilog as it checks any project: that it is written as creda writes, that it is a circuit, and that it matches the reference at both power-ups on both engines.
+
+| | From the bottom up | Flat, then made into blocks |
+| --- | --- | --- |
+| How | `step` is drawn, then `acc` with a `step` placed in it, then `levels` with two of `acc`, one given `W` of 8 | everything is drawn in one module, 14 blocks and 30 wires. The six blocks of each accumulator are selected and made a block, and inside each of those the three of its step are made a block again. Instances and nets are then given the names the Verilog has |
+| Modules | 3: `step` and `acc` each used twice, with a width | 5: `acc8`, `acc4`, `step8`, `step4`, and the top. A block is made of what is selected, so two selections are two modules |
+| Against Icarus | the same on all 38 signals, every port and net of every instance, at 29 instants. CI fails if it is fewer than 38 | the same on 27 signals at 29 instants. The other 11 are ports of the made blocks, which take the names of the nets they were made from and not the names the Verilog's ports have: `big.wide` where the Verilog has `big.q`. Each is the same bits as a signal that was compared |
+| Drawing left to finish | none | at the top, 3 nets are not wholly drawn and 4 wire ends are loose: the clock, the reset and `d` each ran to both groups, and what could not be led to the two new instances plainly is left for a hand. Inside the four blocks nothing is |
+
+A drawing with its tap moved by two bits fails the comparison at the first instant it matters, naming `little.calc.b`.
+
+### Every level recorded: what it costs
+
+Natively, in release (`cargo run --release -p creda_live --example perf`), 10,000 cycles with every net changing every cycle:
+
+| Design | Names | Histories | Cycles a second | History |
+| --- | --- | --- | --- | --- |
+| 2,000 blocks with registers, in one module | 2,001 | 2,001 | 19,400 | 95.4 MB |
+| The same 2,000 blocks in three levels: 4 groups of 5 leaves of 100 | 2,030 | 2,001 | 20,100 | 95.4 MB |
+
+Nothing. The 29 names more are the clock and one output at each of the 24 instances and the top, and each is the same bits as a name there already was, so it has no history of its own and is not looked at again. What a design costs to record is what changes in it, whatever the levels.
+
+Against recording the top alone, the difference is the design: the top of the nested one has two signals. Keeping only those would lose the rule that a probe added later shows the whole run, to save what the flat design spends anyway.
+
+### Going in and out
+
+In a browser, the nested design (`?nested=4x5` after the address), simulating. 60 moves by the tree, a frame apart: down into a leaf, across to a leaf of another group, up to its group, up to the top.
+
+| | Median | Longest |
+| --- | --- | --- |
+| From the press to the frame that shows the level | 15.8 ms | 16.2 ms |
+| From the press to that level's values on its wires | 34.2 ms | 35.0 ms |
+| Drawing a level | 0.31 ms | 1.87 ms |
+
+The level is on the sheet at the next frame, and its values one frame after: the worker is asked when the level is shown, and its answer is drawn on the frame that follows. CI fails if the first is over 25 ms, the second over 100 ms, or a drawing over 8 ms.
+
+### The exit criteria
+
+| Criterion | Held by | State |
+| --- | --- | --- |
+| 1. A module renamed; ports reordered | H1, and `levels.mjs` | met |
+| 2. An instance entered and left; an edit inside shows in every instance | H3 | met |
+| 3. Two instances of one module show different values | H3, read from pixels | met |
+| 4. One module at two widths, right at both | H0 against Icarus; H3 for the widths shown | met |
+| 5. A probe inside an instance: named by path, the whole run, saved and found again | H4 | met |
+| 6. A selection made a block: same circuit, one undo | H5: 195 random selections, and the counter in a browser | met |
+| 7. A bus tapped by a range; wires joined; widths checked | H6 | met |
+| 8. Three levels drawn in the browser both ways, against Icarus at every level | above | met: 38 of 38 from the bottom up; by blocks, 27 by name, the rest the same bits under other names |
+| 9. Going in and out of a large design; the cost of recording every level | above | met |
+| 10. A Verilog module imported, placed, and simulated as its Verilog does | H7 | not started |
+| 11. `cargo xtask ci` runs a browser test of all of the above | `levels.mjs`, `block.mjs`, `taps.mjs`, `hier.mjs` | met for 1 to 9 |
+
+### Checks
+
+- The made hierarchy is sound, drawn whole, and a circuit of 2,000 cells (`generate.rs`).
+- Deliberate breaks: the page no longer asked for a level's values when the level changed, and `hier.mjs` failed on the time to values, 2,000 ms where 35 is usual. A drawing with a wrong tap failed the comparison with Icarus.
+
+### Left for later
+
+- Making a block of logic that many nets run past leaves the module it was in to tidy by hand, as the second drawing shows. Routing is phase 6.
+- Two selections that are the same logic make two modules. Finding that a new block is one that exists already, with or without a parameter between them, is not attempted.
+- A made block's ports have the names of the nets, which is right for the design it came from and may not be for a library.
+- Frames were measured in a headless browser, as in phase 3.
+
 ## Decisions this plan makes
 
 Each is a suggestion until the plan is agreed.
@@ -553,7 +623,7 @@ H1 and H2 do not depend on each other. H3 needs both. H4 needs H3. H5 needs H1. 
 | H5 | done Nov 27, 2026 |
 | H6 | done Nov 27, 2026 |
 | H7 | not started |
-| H8 | not started |
+| H8 | done Nov 27, 2026, without the Verilog leaf |
 
 ## Risks
 

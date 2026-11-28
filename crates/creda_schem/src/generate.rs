@@ -277,6 +277,88 @@ pub fn registers(name: &str, columns: i32, rows: i32) -> Module {
     module
 }
 
+/// A module that holds `count` instances of `of`, a module whose first
+/// port is the clock `clk` and whose other ports are outputs: one above
+/// another, the clock drawn to each, the first output of the first led
+/// out as `out` and the rest left open. The instances are named
+/// `stem0`, `stem1` and so on. `outputs` is how many outputs `of` has.
+fn holder(name: &str, of: &str, stem: &str, count: i32, outputs: i32, first: &str) -> Module {
+    let mut module = Module {
+        name: name.to_owned(),
+        note: format!("{count} of `{of}`, made by rule"),
+        ..Module::default()
+    };
+    let one = || Expr::Int(1);
+    let (clock, out) = ("p_clk".to_owned(), "p_out".to_owned());
+    for (id, name, dir) in [(&clock, "clk", Dir::In), (&out, "out", Dir::Out)] {
+        module.ports.push(Port {
+            id: id.clone(),
+            name: name.to_owned(),
+            dir,
+            width: one(),
+            side: Default::default(),
+        });
+    }
+    // A symbol is as tall as its longer side and one more.
+    let tall = outputs.max(1) + 2;
+    let mut places = vec![(clock.clone(), -6, 1), (out.clone(), 12, 1)];
+    let mut wire = |id: String, net: &str, path: Vec<(i32, i32)>| {
+        module.geometry.wires.push(Wire {
+            id,
+            net: net.to_owned(),
+            path,
+            hand: false,
+        });
+    };
+    for number in 0..count {
+        let y = number * tall;
+        let id = format!("u_{number}");
+        let mut conn = BTreeMap::from([("clk".to_owned(), clock.clone())]);
+        if number == 0 {
+            conn.insert(first.to_owned(), out.clone());
+            wire("w_clk".into(), &clock, vec![(-6, 1), (0, 1)]);
+            wire("w_out".into(), &out, vec![(4, 1), (12, 1)]);
+        } else {
+            // Down from the clock of the one above.
+            wire(
+                format!("w_c{number}"),
+                &clock,
+                vec![(-2, y - tall + 1), (-2, y + 1), (0, y + 1)],
+            );
+        }
+        module.instances.push(Instance {
+            id: id.clone(),
+            name: format!("{stem}{number}"),
+            of: of.to_owned(),
+            params: BTreeMap::new(),
+            conn,
+            note: String::new(),
+        });
+        places.push((id, 0, y));
+    }
+    module.geometry.places = places
+        .into_iter()
+        .map(|(of, x, y)| Place { of, x, y, rot: 0 })
+        .collect();
+    module.normalize();
+    module
+}
+
+/// A design three levels deep, for measuring a hierarchy: `name` holds
+/// `groups` instances of `name_mid`, each of which holds `each`
+/// instances of `name_leaf`, which is [`registers`] of `columns` by
+/// `rows`. Four by five by ten by ten is 2,000 blocks. One clock goes
+/// to all of them, and every net of every leaf changes on every cycle.
+/// The modules, the top last.
+pub fn nested(name: &str, groups: i32, each: i32, columns: i32, rows: i32) -> Vec<Module> {
+    let (mid, leaf) = (format!("{name}_mid"), format!("{name}_leaf"));
+    vec![
+        registers(&leaf, columns, rows),
+        holder(&mid, &leaf, "leaf", each, rows, "out0"),
+        holder(name, &mid, "group", groups, 1, "out"),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +408,35 @@ mod tests {
             };
             crate::lower(&project).unwrap();
         }
+    }
+
+    #[test]
+    fn a_made_hierarchy_is_sound_drawn_whole_and_a_circuit() {
+        let modules = nested("deep", 4, 5, 10, 10);
+        let project = Project {
+            name: "deep".into(),
+            top: "deep".into(),
+            modules: modules
+                .into_iter()
+                .map(|module| (module.name.clone(), module))
+                .collect(),
+        };
+        assert_eq!(
+            project.modules.keys().collect::<Vec<_>>(),
+            ["deep", "deep_leaf", "deep_mid"]
+        );
+        assert_eq!(project.modules["deep"].instances.len(), 4);
+        assert_eq!(project.modules["deep_mid"].instances.len(), 5);
+        assert_eq!(project.modules["deep_leaf"].instances.len(), 100);
+        for module in project.modules.values() {
+            assert_eq!(module.problems(), Vec::<String>::new(), "{}", module.name);
+            assert_eq!(disagreements(module, &project), Vec::<String>::new());
+            assert_eq!(dangling_ends(module, &project), []);
+            assert_eq!(unrouted(module, &project), []);
+        }
+        // 4 by 5 by 100 cells, and nothing else.
+        let design = crate::lower(&project).unwrap();
+        let netlist = creda_core::elab::elaborate(&design).unwrap();
+        assert_eq!(netlist.cells.len(), 2000);
     }
 }
