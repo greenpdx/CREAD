@@ -1506,13 +1506,13 @@ impl Frame {
     }
 }
 
-const CAN_PINS: [&str; 19] = [
+const CAN_PINS: [&str; 20] = [
     "clk", "rst", "rx", "send", "tx_id", "tx_ext", "tx_rtr", "tx_dlc", "tx_data", "tx", "busy",
-    "tx_done", "acked", "rx_valid", "rx_id", "rx_ext", "rx_rtr", "rx_dlc", "rx_data",
+    "tx_done", "acked", "lost", "rx_valid", "rx_id", "rx_ext", "rx_rtr", "rx_dlc", "rx_data",
 ];
 
 /// Controllers on one bus, the AND of what they send, each with a send
-/// of its own and the frame's fields in common; each one's outputs as
+/// and a frame of its own; each one's inputs and outputs as
 /// `<pin>_<name>`.
 fn can_bus_top(
     name: &'static str,
@@ -1522,25 +1522,27 @@ fn can_bus_top(
     let named = |pin: &str, node: &str| -> &'static str {
         Box::leak(format!("{pin}_{node}").into_boxed_str())
     };
-    let mut inputs = vec![
-        ("clk", 1),
-        ("rst", 1),
-        ("tx_id", 29),
-        ("tx_ext", 1),
-        ("tx_rtr", 1),
-        ("tx_dlc", 4),
-        ("tx_data", 64),
-    ];
+    let mut inputs = vec![("clk", 1), ("rst", 1)];
     let mut outputs = vec![("bus", 1)];
     let mut instances: Vec<Placed> = Vec::new();
     let mut verilog = String::new();
     for node in nodes {
-        inputs.push((named("send", node), 1));
+        for (pin, width) in [
+            ("send", 1),
+            ("tx_id", 29),
+            ("tx_ext", 1),
+            ("tx_rtr", 1),
+            ("tx_dlc", 4),
+            ("tx_data", 64),
+        ] {
+            inputs.push((named(pin, node), width));
+        }
         for (pin, width) in [
             ("tx", 1),
             ("busy", 1),
             ("tx_done", 1),
             ("acked", 1),
+            ("lost", 1),
             ("rx_valid", 1),
             ("rx_id", 29),
             ("rx_ext", 1),
@@ -1552,7 +1554,7 @@ fn can_bus_top(
         }
         let on = |pin: &'static str| -> &'static str {
             match pin {
-                "clk" | "rst" | "tx_id" | "tx_ext" | "tx_rtr" | "tx_dlc" | "tx_data" => pin,
+                "clk" | "rst" => pin,
                 "rx" => "bus",
                 _ => named(pin, node),
             }
@@ -1594,24 +1596,43 @@ fn can_frames_stimulus(
     frames: &[(&'static str, Frame)],
     bit: usize,
 ) -> Vec<Vec<(&'static str, u64)>> {
+    let groups: Vec<Vec<(&'static str, Frame)>> = frames.iter().map(|each| vec![*each]).collect();
+    can_groups_stimulus(&groups, bit)
+}
+
+/// Groups of frames, those of a group sent at once, each by its node,
+/// each group given time for all of its frames to end.
+fn can_groups_stimulus(
+    groups: &[Vec<(&'static str, Frame)>],
+    bit: usize,
+) -> Vec<Vec<(&'static str, u64)>> {
+    let named = |pin: &str, node: &str| -> &'static str {
+        Box::leak(format!("{pin}_{node}").into_boxed_str())
+    };
     let mut steps: Vec<Vec<(&'static str, u64)>> = vec![vec![("rst", 1)]; 4];
     steps.push(vec![("rst", 0)]);
     steps.extend(std::iter::repeat_with(Vec::new).take(20 * bit));
-    for (node, frame) in frames {
-        let send: &'static str = Box::leak(format!("send_{node}").into_boxed_str());
-        steps.push(vec![
-            ("tx_id", u64::from(frame.id)),
-            ("tx_ext", u64::from(frame.ext)),
-            ("tx_rtr", u64::from(frame.rtr)),
-            ("tx_dlc", u64::from(frame.dlc)),
-            ("tx_data", frame.data),
-            (send, 1),
-        ]);
-        steps.push(vec![(send, 0)]);
-        // Time for the frame: its bits, a stuff bit in four at most, and
-        // a few more.
-        let bits = 44 + 20 * usize::from(frame.ext) + 8 * frame.length() as usize;
-        steps.extend(std::iter::repeat_with(Vec::new).take((bits * 5 / 4 + 6) * bit));
+    for group in groups {
+        let mut step = Vec::new();
+        let mut off = Vec::new();
+        let mut bits = 0;
+        for (node, frame) in group {
+            step.extend([
+                (named("tx_id", node), u64::from(frame.id)),
+                (named("tx_ext", node), u64::from(frame.ext)),
+                (named("tx_rtr", node), u64::from(frame.rtr)),
+                (named("tx_dlc", node), u64::from(frame.dlc)),
+                (named("tx_data", node), frame.data),
+                (named("send", node), 1),
+            ]);
+            off.push((named("send", node), 0));
+            // Time for the frame: its bits, a stuff bit in four at most,
+            // and a few more.
+            bits += (44 + 20 * usize::from(frame.ext) + 8 * frame.length() as usize) * 5 / 4 + 6;
+        }
+        steps.push(step);
+        steps.push(off);
+        steps.extend(std::iter::repeat_with(Vec::new).take(bits * bit));
     }
     steps
 }
@@ -1887,5 +1908,182 @@ fn can_frame_hit_on_the_bus_is_not_acknowledged() {
     assert_eq!(done, [0], "a done, not acknowledged");
     println!(
         "can frames: one hit on the bus, its CRC wrong at both receivers, not acknowledged nor taken, the same as Verilog under Icarus"
+    );
+}
+
+// ---- P4c: arbitration ----
+
+impl Frame {
+    /// The bits it is arbitrated by, in order: the identifier, RTR and IDE
+    /// standard; the base identifier, SRR, IDE, the rest and RTR extended.
+    /// The least, as a sequence, wins: dominant is 0.
+    fn arbitration(&self) -> Vec<u64> {
+        let bits =
+            |value: u32, count: u32| (0..count).rev().map(move |at| u64::from(value >> at & 1));
+        if self.ext {
+            let id = self.id & 0x1fff_ffff;
+            bits(id >> 18, 11)
+                .chain([1, 1])
+                .chain(bits(id & 0x3_ffff, 18))
+                .chain([u64::from(self.rtr)])
+                .collect()
+        } else {
+            bits(self.id & 0x7ff, 11)
+                .chain([u64::from(self.rtr), 0])
+                .collect()
+        }
+    }
+}
+
+/// Sends groups of frames, each group at once, and checks: the frames of
+/// a group on the bus in the order of their arbitration; at each node the
+/// frames of the others received, in that order; each sender done once a
+/// frame, acknowledged, having lost once to each frame of its group before
+/// its own.
+fn can_groups_check(
+    name: &'static str,
+    nodes: &[&'static str],
+    setting: [u64; 4],
+    groups: &[Vec<(&'static str, Frame)>],
+) -> usize {
+    let [brp, seg1, seg2, _] = setting;
+    let bit = (brp * (1 + seg1 + seg2)) as usize;
+    let values = run(
+        &can_bus_top(name, nodes, setting),
+        &can_groups_stimulus(groups, bit),
+    );
+    let mut order: Vec<(&'static str, Frame)> = Vec::new();
+    let mut losses: BTreeMap<&str, usize> = BTreeMap::new();
+    for group in groups {
+        let mut sorted = group.clone();
+        sorted.sort_by_key(|(_, frame)| frame.arbitration());
+        for (rank, (node, _)) in sorted.iter().enumerate() {
+            *losses.entry(node).or_default() += rank;
+        }
+        order.extend(sorted);
+    }
+    let on_bus: Vec<Frame> = order.iter().map(|(_, frame)| frame.received()).collect();
+    assert_eq!(
+        can_on_the_wires(&values, bit),
+        on_bus,
+        "{name}: on the wires, in the order of arbitration"
+    );
+    for node in nodes {
+        let pin = |pin: &str| -> String { format!("{pin}_{node}") };
+        let received: Vec<Frame> = values
+            .iter()
+            .filter(|each| each[pin("rx_valid").as_str()] == 1)
+            .map(|each| Frame {
+                id: each[pin("rx_id").as_str()] as u32,
+                ext: each[pin("rx_ext").as_str()] == 1,
+                rtr: each[pin("rx_rtr").as_str()] == 1,
+                dlc: each[pin("rx_dlc").as_str()] as u8,
+                data: each[pin("rx_data").as_str()],
+            })
+            .collect();
+        let others: Vec<Frame> = order
+            .iter()
+            .filter(|(by, _)| by != node)
+            .map(|(_, frame)| frame.received())
+            .collect();
+        assert_eq!(received, others, "{name}: received at {node}");
+        let done: Vec<u64> = values
+            .iter()
+            .filter(|each| each[pin("tx_done").as_str()] == 1)
+            .map(|each| each[pin("acked").as_str()])
+            .collect();
+        let sent = order.iter().filter(|(by, _)| by == node).count();
+        assert_eq!(
+            done,
+            vec![1; sent],
+            "{name}: {node} done, acknowledged, once a frame"
+        );
+        let lost = values
+            .iter()
+            .filter(|each| each[pin("lost").as_str()] == 1)
+            .count();
+        assert_eq!(
+            lost,
+            losses.get(node).copied().unwrap_or(0),
+            "{name}: {node} lost once to each frame before its own"
+        );
+    }
+    order.len()
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_arbitration_won_and_lost() {
+    let frame = |id: u32, ext: bool, rtr: bool| Frame {
+        id,
+        ext,
+        rtr,
+        dlc: 2,
+        data: 0xa55a_0000_0000_0000 ^ u64::from(id) << 32,
+    };
+    let mut groups: Vec<Vec<(&'static str, Frame)>> = vec![
+        // Identifiers apart at the first bit, and at the last.
+        vec![
+            ("a", frame(0x400, false, false)),
+            ("b", frame(0x000, false, false)),
+        ],
+        vec![
+            ("a", frame(0x123, false, false)),
+            ("b", frame(0x122, false, false)),
+        ],
+        // Three at once.
+        vec![
+            ("a", frame(0x300, false, false)),
+            ("b", frame(0x100, false, false)),
+            ("c", frame(0x200, false, false)),
+        ],
+        // The same identifier: data before remote.
+        vec![
+            ("a", frame(0x2aa, false, true)),
+            ("b", frame(0x2aa, false, false)),
+        ],
+        // Standard before extended with its base: RTR dominant before SRR.
+        vec![
+            ("a", frame(0x155 << 18 | 0x1234, true, false)),
+            ("b", frame(0x155, false, false)),
+        ],
+        // And remote standard before extended: IDE dominant.
+        vec![
+            ("a", frame(0x155 << 18, true, false)),
+            ("b", frame(0x155, false, true)),
+        ],
+        // Extended, apart in the last 18 bits, and at RTR.
+        vec![
+            ("a", frame(0x0ab_cdef, true, false)),
+            ("b", frame(0x0ab_cdee, true, false)),
+        ],
+        vec![
+            ("a", frame(0x1555_5555, true, false)),
+            ("b", frame(0x1555_5555, true, true)),
+        ],
+    ];
+    // And groups of three at random.
+    let mut rng = Rng(14);
+    for _ in 0..6 {
+        let pick = |rng: &mut Rng| {
+            let ext = rng.next() & 1 == 1;
+            Frame {
+                id: rng.next() as u32 & 0x1fff_ffff,
+                ext,
+                rtr: rng.next() & 3 == 0,
+                dlc: (rng.next() % 9) as u8,
+                data: rng.next(),
+            }
+        };
+        groups.push(vec![
+            ("a", pick(&mut rng)),
+            ("b", pick(&mut rng)),
+            ("c", pick(&mut rng)),
+        ]);
+    }
+    let count = can_groups_check("can_arbitration", &["a", "b", "c"], [1, 5, 2, 1], &groups);
+    println!(
+        "can arbitration: {count} frames in {} groups sent at once, on the bus in the order of their arbitration, each loser receiving the winner's and sending its own after, the same as Verilog under Icarus",
+        groups.len()
     );
 }

@@ -14,8 +14,8 @@ module tb;
   reg uart_start = 0, uart_glitch = 0, uart_read = 0;
   reg [7:0] uart_byte = 0;
   reg spi_start = 0, spi_last = 0;
-  reg can_rx = 1, can_tx_bit = 1, can_hard = 1, can_send = 0, can_ext = 0, can_rtr = 0;
-  reg [28:0] can_id = 0;
+  reg can_rx = 1, can_tx_bit = 1, can_hard = 1, can_send = 0, can_send_b = 0, can_ext = 0, can_rtr = 0;
+  reg [28:0] can_id = 0, can_id_b = 0;
   reg [3:0] can_dlc = 0;
   reg [63:0] can_data = 0;
   reg i2c_go = 0, i2c_cmd_start = 0, i2c_cmd_write = 0, i2c_cmd_read = 0, i2c_cmd_stop = 0, i2c_nack_in = 0;
@@ -27,7 +27,7 @@ module tb;
   wire uart_line, uart_busy, uart_done, uart_avail, uart_ready, uart_frame_err, uart_parity_err, uart_overrun;
   wire scl, sda, i2c_busy, i2c_done, i2c_nack;
   wire [7:0] i2c_data_out;
-  wire can_tx, can_value, can_sample, can_bit_start, can_bus, can_busy, can_tx_done, can_acked, can_rx_valid;
+  wire can_tx, can_value, can_sample, can_bit_start, can_bus, can_busy, can_tx_done, can_acked, can_lost, can_rx_valid;
   wire can_rx_ext, can_rx_rtr;
   wire [28:0] can_rx_id;
   wire [3:0] can_rx_dlc;
@@ -46,7 +46,7 @@ module tb;
       .rx_dv(rx_dv), .rxd(rxd), .uart_start(uart_start), .uart_byte(uart_byte), .uart_glitch(uart_glitch), .uart_read(uart_read), .spi_start(spi_start), .spi_last(spi_last), .spi_data(spi_data), .spi_reply(spi_reply),
       .i2c_go(i2c_go), .i2c_cmd_start(i2c_cmd_start), .i2c_cmd_write(i2c_cmd_write), .i2c_cmd_read(i2c_cmd_read),
       .i2c_cmd_stop(i2c_cmd_stop), .i2c_nack_in(i2c_nack_in), .i2c_data(i2c_data), .can_rx(can_rx), .can_tx_bit(can_tx_bit), .can_hard(can_hard),
-      .can_send(can_send), .can_id(can_id), .can_ext(can_ext), .can_rtr(can_rtr), .can_dlc(can_dlc), .can_data(can_data),
+      .can_send(can_send), .can_send_b(can_send_b), .can_id_b(can_id_b), .can_id(can_id), .can_ext(can_ext), .can_rtr(can_rtr), .can_dlc(can_dlc), .can_data(can_data),
       .tl_red(tl_red), .tl_yellow(tl_yellow), .tl_green(tl_green), .tl_cross(tl_cross), .found(found), .stuff(stuff),
       .pc_write(pc_write), .ir_write(ir_write), .mem_read(mem_read), .mem_write(mem_write), .reg_write(reg_write),
       .mem_to_reg(mem_to_reg), .alu_from_imm(alu_from_imm), .branch(branch), .in_ready(in_ready), .out_valid(out_valid),
@@ -58,7 +58,7 @@ module tb;
       .miso(miso), .spi_slave_done(spi_slave_done), .spi_slave_data(spi_slave_data),
       .scl(scl), .sda(sda), .i2c_busy(i2c_busy), .i2c_done(i2c_done), .i2c_nack(i2c_nack), .i2c_data_out(i2c_data_out),
       .can_tx(can_tx), .can_value(can_value), .can_sample(can_sample), .can_bit_start(can_bit_start),
-      .can_bus(can_bus), .can_busy(can_busy), .can_tx_done(can_tx_done), .can_acked(can_acked), .can_rx_valid(can_rx_valid),
+      .can_bus(can_bus), .can_busy(can_busy), .can_tx_done(can_tx_done), .can_acked(can_acked), .can_lost(can_lost), .can_rx_valid(can_rx_valid),
       .can_rx_id(can_rx_id), .can_rx_ext(can_rx_ext), .can_rx_rtr(can_rx_rtr), .can_rx_dlc(can_rx_dlc), .can_rx_data(can_rx_data));
 
   integer i, seed, more = 11, pick;
@@ -121,6 +121,8 @@ module tb;
       if (($random(more) & 63) == 0) can_hard = $random(more);
       // A frame now and then, of any kind.
       can_send = ($random(more) & 63) == 0;
+      can_send_b = ($random(more) & 63) == 0;
+      if (($random(more) & 7) == 0) can_id_b = $random(more);
       if (!can_busy) begin
         can_id = $random(more); can_ext = $random(more); can_rtr = ($random(more) & 3) == 0;
         can_dlc = $random(more); can_data = {$random(more), $random(more)};
@@ -134,12 +136,12 @@ module tb;
                  i, count_q, count_wrap, ud_q, mod_q, mod_wrap, tick, shl_q, shr_q, rose, synced, steady,
                  t_q, jk_q, sr_q, carry_out, sum, segments, bcd_q, bcd_carry, rdata1, rdata2, count_cout, ud_cout);
       if (i % 50 == 49)
-        $display("    machines: light %b%b%b%b found %b stuff %b cpu %b%b%b%b%b%b%b%b skid %b%b%b%b%b eth %b%b%b%b uart %b%b%b %h %b%b%b%b%b spi %b%b%b%b%b %h %b%b %h i2c %b%b%b%b%b %h can %b%b%b%b %b%b%b%b %b %h %b%b %h %h",
+        $display("    machines: light %b%b%b%b found %b stuff %b cpu %b%b%b%b%b%b%b%b skid %b%b%b%b%b eth %b%b%b%b uart %b%b%b %h %b%b%b%b%b spi %b%b%b%b%b %h %b%b %h i2c %b%b%b%b%b %h can %b%b%b%b %b%b%b%b%b %b %h %b%b %h %h",
                  tl_red, tl_yellow, tl_green, tl_cross, found, stuff, pc_write, ir_write, mem_read, mem_write,
                  reg_write, mem_to_reg, alu_from_imm, branch, in_ready, out_valid, load_main, load_skid, from_skid,
                  data_valid, sof, eof, eth_error, uart_line, uart_busy, uart_done, uart_data, uart_avail, uart_ready, uart_frame_err, uart_parity_err, uart_overrun, sclk, mosi, cs_n, spi_busy,
                  spi_done, spi_data_out, miso, spi_slave_done, spi_slave_data, scl, sda, i2c_busy, i2c_done, i2c_nack, i2c_data_out, can_tx, can_value, can_sample, can_bit_start,
-                 can_bus, can_busy, can_tx_done, can_acked, can_rx_valid, can_rx_id, can_rx_ext, can_rx_rtr, can_rx_dlc, can_rx_data);
+                 can_bus, can_busy, can_tx_done, can_acked, can_lost, can_rx_valid, can_rx_id, can_rx_ext, can_rx_rtr, can_rx_dlc, can_rx_data);
     end
     $finish;
   end

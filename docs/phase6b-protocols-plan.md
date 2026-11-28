@@ -12,7 +12,7 @@ and is checked against it under Icarus on every port. And each is checked talkin
 itself: a UART's sender to its receiver, an SPI master to a slave, an I2C master to a
 slave, CAN controllers to each other on one bus.
 
-Status: P1 to P3 done; of P4, P4a and P4b done.
+Status: P1 to P3 done; of P4, P4a to P4c done.
 
 ## A line that is shared
 
@@ -211,3 +211,19 @@ from the DLC's last bit.
 
 Deliberate breaks: 16, fifteen caught at once. Acknowledging a frame whatever its CRC was
 missed, as every frame came whole; the frame hit on the bus was added for it.
+
+## P4c: done, arbitration
+
+While it sends the identifier, RTR, SRR or IDE, a node that sends recessive and reads
+dominant has lost to a frame before its own: it sends no more (`lost` for a cycle) and
+takes the rest of the frame as any receiver does, acknowledging it and giving it with
+`rx_valid`. Its own frame stays to send, and goes when the bus is idle again. Nodes that
+start together start in step: one that sees another's start of frame while idle
+synchronises to it, and starts its own there.
+
+| Check | Where |
+| --- | --- |
+| Against their Verilog through the library's top: two controllers sending at random, of their own identifiers | `cargo xtask library`: 650 signals |
+| Groups of frames sent at once by two or three nodes: identifiers apart at the first bit and at the last; three at once; data before remote of the same identifier; standard before extended of the same base (RTR before SRR, and IDE); extended apart in the last 18 bits and at RTR; groups of three at random: 35 frames in 14 groups, on the bus in the order of their arbitration bits (worked out by the test), each node receiving the others' in that order, each sender done once a frame and acknowledged, having lost once to each frame of its group before its own, every cycle the same as the Verilog under Icarus | `creda_live/tests/protocols.rs`, in `cargo xtask blocks` |
+
+Deliberate breaks: 8, each caught.

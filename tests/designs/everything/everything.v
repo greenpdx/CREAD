@@ -221,12 +221,15 @@ endmodule
 // first byte in bits 63 to 56; it goes as the bus is idle, busy until
 // tx_done. A frame received whole, its CRC right, is acknowledged, and
 // given with rx_valid: rx_id, rx_ext, rx_rtr, rx_dlc and rx_data, the
-// first byte in bits 63 to 56. A bit is acted on the cycle after its
+// first byte in bits 63 to 56. Sending the identifier, RTR, SRR or IDE,
+// a node that sends recessive and reads dominant has lost to a frame
+// before its own (lost): it receives that frame, and sends its own
+// again when the bus is idle. A bit is acted on the cycle after its
 // sample, so SEG2 is to be two cycles or more.
 module can_controller #(parameter BRP = 1, parameter SEG1 = 5, parameter SEG2 = 2, parameter SJW = 1) (
     input clk, input rst, input rx, input send, input [28:0] tx_id, input tx_ext, input tx_rtr,
     input [3:0] tx_dlc, input [63:0] tx_data,
-    output tx, output busy, output reg tx_done, output reg acked, output reg rx_valid,
+    output tx, output busy, output reg tx_done, output reg acked, output reg lost, output reg rx_valid,
     output reg [28:0] rx_id, output reg rx_ext, output reg rx_rtr, output reg [3:0] rx_dlc,
     output [63:0] rx_data);
   localparam IDLE = 0, ID_A = 1, RTR_A = 2, IDE = 3, ID_B = 4, RTR_B = 5, RES = 6, DLC = 7, DATA = 8,
@@ -271,32 +274,32 @@ module can_controller #(parameter BRP = 1, parameter SEG1 = 5, parameter SEG2 = 
   assign rx_data = {lane0, lane1, lane2, lane3, lane4, lane5, lane6, lane7};
   // What the state does, as a bit is sampled.
   reg count, clear, shift, begin_tx, frame_clear, id_shift, rtr_take, ide_take, dlc_shift, data_shift,
-      store, check, ack_take, done_tx, valid_rx;
+      store, check, ack_take, done_tx, valid_rx, lose;
   wire s = sample && !stuff;
   wire txb = !sending || (stuff && !last) || (!stuff && top);
   always @* begin
     next = state; tx_bit = 1;
     {count, clear, shift, begin_tx, frame_clear, id_shift, rtr_take, ide_take, dlc_shift, data_shift,
-     store, check, ack_take, done_tx, valid_rx, crc_clear, crc_en} = 0;
+     store, check, ack_take, done_tx, valid_rx, crc_clear, crc_en, lose} = 0;
     case (state)
       IDLE: begin
         tx_bit = !pending; crc_clear = 1; begin_tx = bit_start && pending;
         if (sample && !value) begin next = ID_A; frame_clear = 1; shift = 1; clear = 1; end
       end
       ID_A: begin
-        tx_bit = txb;
+        tx_bit = txb; lose = s && sending && tx && !value;
         if (s) begin shift = 1; crc_en = 1; id_shift = 1; if (n == 10) begin next = RTR_A; clear = 1; end else count = 1; end
       end
-      RTR_A: begin tx_bit = txb; if (s) begin next = IDE; shift = 1; crc_en = 1; rtr_take = 1; end end
+      RTR_A: begin tx_bit = txb; lose = s && sending && tx && !value; if (s) begin next = IDE; shift = 1; crc_en = 1; rtr_take = 1; end end
       IDE: begin
-        tx_bit = txb;
+        tx_bit = txb; lose = s && sending && tx && !value;
         if (s) begin next = value ? ID_B : RES; shift = 1; crc_en = 1; ide_take = 1; clear = 1; end
       end
       ID_B: begin
-        tx_bit = txb;
+        tx_bit = txb; lose = s && sending && tx && !value;
         if (s) begin shift = 1; crc_en = 1; id_shift = 1; if (n == 17) begin next = RTR_B; clear = 1; end else count = 1; end
       end
-      RTR_B: begin tx_bit = txb; if (s) begin next = RES; shift = 1; crc_en = 1; rtr_take = 1; clear = 1; end end
+      RTR_B: begin tx_bit = txb; lose = s && sending && tx && !value; if (s) begin next = RES; shift = 1; crc_en = 1; rtr_take = 1; clear = 1; end end
       RES: begin
         tx_bit = txb;
         if (s) begin shift = 1; crc_en = 1; if (!rx_ext || n == 1) begin next = DLC; clear = 1; end else count = 1; end
@@ -341,7 +344,7 @@ module can_controller #(parameter BRP = 1, parameter SEG1 = 5, parameter SEG2 = 
     if (rst) pending <= 0; else if (take || done_tx) pending <= take;
     if (rst) image <= 0; else if (take) image <= image_in;
     if (rst) shifter <= 0; else if (begin_tx) shifter <= image; else if (shift) shifter <= {shifter[101:0], 1'b0};
-    if (rst) sending <= 0; else if (begin_tx || done_tx) sending <= begin_tx;
+    if (rst) sending <= 0; else if (begin_tx || done_tx || lose) sending <= begin_tx;
     if (rst) ok <= 0; else if (check) ok <= crc_zero;
     if (rst) acked <= 0; else if (ack_take) acked <= !value;
     if (rst || frame_clear) begin rx_id <= 0; rx_ext <= 0; rx_rtr <= 0; rx_dlc <= 0; end
@@ -364,7 +367,8 @@ module can_controller #(parameter BRP = 1, parameter SEG1 = 5, parameter SEG2 = 
         6: lane6 <= {byte_in[6:0], value};
         7: lane7 <= {byte_in[6:0], value};
       endcase
-    if (rst) begin tx_done <= 0; rx_valid <= 0; end else begin tx_done <= done_tx; rx_valid <= valid_rx; end
+    if (rst) begin tx_done <= 0; rx_valid <= 0; lost <= 0; end
+    else begin tx_done <= done_tx; rx_valid <= valid_rx; lost <= lose; end
   end
 endmodule
 
@@ -841,7 +845,7 @@ module everything (
     input rx_dv, input [7:0] rxd, input uart_start, input [7:0] uart_byte, input uart_glitch, input uart_read, input spi_start, input spi_last, input [7:0] spi_data, input [7:0] spi_reply,
     input i2c_go, input i2c_cmd_start, input i2c_cmd_write, input i2c_cmd_read, input i2c_cmd_stop, input i2c_nack_in,
     input [7:0] i2c_data, input can_rx, input can_tx_bit, input can_hard,
-    input can_send, input [28:0] can_id, input can_ext, input can_rtr, input [3:0] can_dlc, input [63:0] can_data,
+    input can_send, input can_send_b, input [28:0] can_id_b, input [28:0] can_id, input can_ext, input can_rtr, input [3:0] can_dlc, input [63:0] can_data,
     output tl_red, output tl_yellow, output tl_green, output tl_cross, output found, output stuff,
     output pc_write, output ir_write, output mem_read, output mem_write, output reg_write, output mem_to_reg,
     output alu_from_imm, output branch, output in_ready, output out_valid, output load_main, output load_skid,
@@ -852,7 +856,7 @@ module everything (
     output miso, output spi_slave_done, output [7:0] spi_slave_data,
     output scl, output sda, output i2c_busy, output i2c_done, output i2c_nack, output [7:0] i2c_data_out,
     output can_tx, output can_value, output can_sample, output can_bit_start,
-    output can_bus, output can_busy, output can_tx_done, output can_acked, output can_rx_valid,
+    output can_bus, output can_busy, output can_tx_done, output can_acked, output can_lost, output can_rx_valid,
     output [28:0] can_rx_id, output can_rx_ext, output can_rx_rtr, output [3:0] can_rx_dlc, output [63:0] can_rx_data
 );
   counter #(.WIDTH(4)) u_counter (.clk(clk), .en(en), .rst(rst), .q(count_q), .wrap(count_wrap), .cout(count_cout));
@@ -904,23 +908,22 @@ module everything (
   can_timing #(.BRP(2), .SEG1(4), .SEG2(3), .SJW(2)) u_can_timing (.clk(clk), .rst(rst), .rx(can_rx),
       .tx_bit(can_tx_bit), .hard(can_hard), .tx(can_tx), .value(can_value), .sample(can_sample),
       .bit_start(can_bit_start));
-  // Two CAN controllers on one bus, the AND of what they send: a sends,
-  // b receives.
+  // Two CAN controllers on one bus, the AND of what they send: each
+  // sends, b with an identifier of its own, and b receives.
   wire can_tx_a, can_tx_b;
-  wire can_quiet = 0;
   // What each leaves unused.
-  wire a_valid, a_ext, a_rtr, b_busy, b_done, b_acked;
+  wire a_valid, a_ext, a_rtr, b_busy, b_done, b_acked, b_lost;
   wire [28:0] a_id;
   wire [3:0] a_dlc;
   wire [63:0] a_data;
   assign can_bus = can_tx_a & can_tx_b;
   can_controller #(.BRP(1), .SEG1(4), .SEG2(2), .SJW(1)) u_can_a (.clk(clk), .rst(rst), .rx(can_bus),
       .send(can_send), .tx_id(can_id), .tx_ext(can_ext), .tx_rtr(can_rtr), .tx_dlc(can_dlc), .tx_data(can_data),
-      .tx(can_tx_a), .busy(can_busy), .tx_done(can_tx_done), .acked(can_acked), .rx_valid(a_valid), .rx_id(a_id),
+      .tx(can_tx_a), .busy(can_busy), .tx_done(can_tx_done), .acked(can_acked), .lost(can_lost), .rx_valid(a_valid), .rx_id(a_id),
       .rx_ext(a_ext), .rx_rtr(a_rtr), .rx_dlc(a_dlc), .rx_data(a_data));
   can_controller #(.BRP(1), .SEG1(4), .SEG2(2), .SJW(1)) u_can_b (.clk(clk), .rst(rst), .rx(can_bus),
-      .send(can_quiet), .tx_id(can_id), .tx_ext(can_ext), .tx_rtr(can_rtr), .tx_dlc(can_dlc), .tx_data(can_data),
-      .tx(can_tx_b), .busy(b_busy), .tx_done(b_done), .acked(b_acked), .rx_valid(can_rx_valid), .rx_id(can_rx_id), .rx_ext(can_rx_ext),
+      .send(can_send_b), .tx_id(can_id_b), .tx_ext(can_ext), .tx_rtr(can_rtr), .tx_dlc(can_dlc), .tx_data(can_data),
+      .tx(can_tx_b), .busy(b_busy), .tx_done(b_done), .acked(b_acked), .lost(b_lost), .rx_valid(can_rx_valid), .rx_id(can_rx_id), .rx_ext(can_rx_ext),
       .rx_rtr(can_rx_rtr), .rx_dlc(can_rx_dlc), .rx_data(can_rx_data));
   i2c_slave #(.ADDRESS(66), .STRETCH(5)) u_i2c_slave (.clk(clk), .rst(rst), .scl_in(scl), .sda_in(sda),
       .scl_low(s_scl_low), .sda_low(s_sda_low));
