@@ -1179,6 +1179,7 @@ onBeforeUnmount(() => {
               <option>binary</option>
               <option>decimal</option>
               <option>signed</option>
+              <option title="The name of an ALU's operation for the code">operation</option>
             </select>
             <button id="wave-remove" type="button" title="Take the probe away (Delete)" @click="removeProbe">Remove</button>
           </template>

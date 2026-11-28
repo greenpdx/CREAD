@@ -561,6 +561,62 @@ line pin-open 80,160 100,160
 text pin-name 106,160 start 18 "B"
 line pin-open 240,120 220,120
 text pin-name 214,120 end 18 "Y"
+== alu at 2 pixels a unit
+grid 0,0 every 16
+rect body 5,4.5 6x11
+== alu at 8 pixels a unit
+grid 0,0 every 8
+rect body 20,18 24x44
+line pin-open 16,24 20,24
+line pin-open 16,32 20,32
+line pin-open 16,40 20,40
+line pin-open 48,24 44,24
+line pin-open 48,32 44,32
+line pin-open 48,40 44,40
+line pin-open 48,48 44,48
+line pin-open 48,56 44,56
+== alu at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x88
+text name 64,28 center 11.2 "u1"
+text kind 64,130.4 center 7.2 "alu"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "OP"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+line pin-open 96,64 88,64
+text pin-name 85.6,64 end 7.2 "ZERO"
+line pin-open 96,80 88,80
+text pin-name 85.6,80 end 7.2 "NEG"
+line pin-open 96,96 88,96
+text pin-name 85.6,96 end 7.2 "CARRY"
+line pin-open 96,112 88,112
+text pin-name 85.6,112 end 7.2 "OVERFLOW"
+== alu at 40 pixels a unit
+grid 0,0 every 40
+rect body 100,90 120x220
+text name 160,70 center 28 "u1"
+text kind 160,326 center 18 "alu"
+line pin-open 80,120 100,120
+text pin-name 106,120 start 18 "A"
+line pin-open 80,160 100,160
+text pin-name 106,160 start 18 "B"
+line pin-open 80,200 100,200
+text pin-name 106,200 start 18 "OP"
+line pin-open 240,120 220,120
+text pin-name 214,120 end 18 "Y"
+line pin-open 240,160 220,160
+text pin-name 214,160 end 18 "ZERO"
+line pin-open 240,200 220,200
+text pin-name 214,200 end 18 "NEG"
+line pin-open 240,240 220,240
+text pin-name 214,240 end 18 "CARRY"
+line pin-open 240,280 220,280
+text pin-name 214,280 end 18 "OVERFLOW"
 == eq at 2 pixels a unit
 grid 0,0 every 16
 rect body 5,4.5 6x5

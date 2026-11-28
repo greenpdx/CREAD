@@ -53,12 +53,13 @@ pub enum Tool {
 
 /// The ways a probe's value is written, by the name the page uses, and
 /// `none` for no probe.
-pub const RADIXES: [(&str, Option<Radix>); 5] = [
+pub const RADIXES: [(&str, Option<Radix>); 6] = [
     ("none", None),
     ("hex", Some(Radix::Hex)),
     ("binary", Some(Radix::Bin)),
     ("decimal", Some(Radix::Dec)),
     ("signed", Some(Radix::Signed)),
+    ("operation", Some(Radix::Op)),
 ];
 
 pub fn radix_name(radix: Radix) -> &'static str {
@@ -2057,7 +2058,18 @@ impl Editor {
             .fields
             .iter()
             .any(|field| field.key == "probe" && field.value != "none");
-        self.set(&signal, "probe", if on { "none" } else { "hex" });
+        let radix = self.first_radix(&signal);
+        self.set(&signal, "probe", if on { "none" } else { radix });
+    }
+
+    /// How a new probe of a port or net writes its value: the name of
+    /// the operation, for what chooses an `alu`'s; hex for the rest.
+    pub fn first_radix(&self, signal: &str) -> &'static str {
+        let instances = &self.document.module().instances;
+        let chooses = instances.iter().any(|instance| {
+            instance.of == "alu" && instance.conn.get("OP").is_some_and(|on| on == signal)
+        });
+        if chooses { "operation" } else { "hex" }
     }
 
     /// Applies commands from outside as one step: the waveform moves,
@@ -2140,8 +2152,18 @@ impl Editor {
         let probe_field = |id: &str| {
             let own = module.probes.iter().filter(|probe| probe.is_own());
             let probe = { own }.find(|probe| probe.of == id);
+            // An ALU's operation is a choice for four bits, or for a probe
+            // that is that already.
+            let width = module
+                .signal_width(id)
+                .and_then(|width| width.eval(&module.default_params()).ok());
+            let operation = width == Some(4) || probe.is_some_and(|probe| probe.radix == Radix::Op);
             Field {
-                choices: RADIXES.iter().map(|(name, _)| (*name).to_owned()).collect(),
+                choices: RADIXES
+                    .iter()
+                    .filter(|(_, radix)| *radix != Some(Radix::Op) || operation)
+                    .map(|(name, _)| (*name).to_owned())
+                    .collect(),
                 ..text(
                     "probe",
                     "probe",

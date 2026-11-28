@@ -385,7 +385,8 @@ impl Workspace {
                 match self.editor().selected_signal() {
                     Some(signal) => {
                         let on = self.probe_here(&signal).is_some();
-                        self.set_probe(&signal, if on { "none" } else { "hex" })
+                        let radix = self.editor().first_radix(&signal);
+                        self.set_probe(&signal, if on { "none" } else { radix })
                     }
                     None => {
                         self.message = Some("select a wire or a port to probe".to_owned());

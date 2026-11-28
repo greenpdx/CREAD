@@ -57,6 +57,30 @@ pub const JOIN_WIDTHS: [&str; 8] = [
     "A_WIDTH", "B_WIDTH", "C_WIDTH", "D_WIDTH", "E_WIDTH", "F_WIDTH", "G_WIDTH", "H_WIDTH",
 ];
 
+/// The operations of an `alu`, as RISC-V writes them, with the code that
+/// chooses each: bit 30 of the instruction above its `funct3`. Bit `i`
+/// of `OPS` keeps the `i`th of them.
+pub const ALU_OPS: [(&str, u64); 10] = [
+    ("ADD", 0),
+    ("SLL", 1),
+    ("SLT", 2),
+    ("SLTU", 3),
+    ("XOR", 4),
+    ("SRL", 5),
+    ("OR", 6),
+    ("AND", 7),
+    ("SUB", 8),
+    ("SRA", 13),
+];
+
+/// The name of the operation an `alu` does for this code, if it does one.
+pub fn alu_op_name(code: u64) -> Option<&'static str> {
+    ALU_OPS
+        .iter()
+        .find(|(_, each)| *each == code)
+        .map(|(name, _)| *name)
+}
+
 /// The gates that have as many inputs as they are given.
 pub const GATES: [&str; 6] = ["and", "or", "xor", "nand", "nor", "xnor"];
 
@@ -391,6 +415,23 @@ fn make() -> Vec<Block> {
             "A shifted right by B places; SIGNED keeps the sign",
             signed(),
         ),
+        Block {
+            name: "alu",
+            group: "Arithmetic",
+            summary: "the ALU of RISC-V: A and B, and OP chooses ADD, SUB, shifts, compares and logic; Y with ZERO, NEG, CARRY and OVERFLOW",
+            params: vec![("WIDTH", 32), ("OPS", 1023)],
+            pins: vec![
+                input("A", "WIDTH"),
+                input("B", "WIDTH"),
+                input("OP", "4"),
+                output("Y", "WIDTH"),
+                output("ZERO", "1"),
+                output("NEG", "1"),
+                output("CARRY", "1"),
+                output("OVERFLOW", "1"),
+            ],
+            ..Block::default()
+        },
         test("eq", "1 if A equals B", word()),
         test("ne", "1 if A differs from B", word()),
         test("lt", "1 if A is less than B", signed()),

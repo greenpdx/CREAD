@@ -190,6 +190,9 @@ pub enum Radix {
     Dec,
     /// Two's complement decimal.
     Signed,
+    /// The name of the operation an `alu` does for the code: `ADD`, `SUB`.
+    /// A probe of this is in format 4.
+    Op,
 }
 
 /// A signal chosen to be shown in the waveform. The module's probes are

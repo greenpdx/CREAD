@@ -101,6 +101,10 @@ switch is pressed on the sheet, a button is held down, a clock runs from the
 start, and lamps and digits show their values. In files and in Verilog it is
 a port like any other.
 
+The `alu` block is RISC-V's: `OP` is the code an instruction gives (ADD 0,
+SUB 8, SRA 13 and so on), with ZERO, NEG, CARRY and OVERFLOW. A probe on its
+`OP` shows the operation by name in the waveform.
+
 A component written in Verilog is brought into a project from the command
 line, with `creda import`, and is then in the palette like any block. Only
 synthesizable Verilog comes through. `?project=vblock` opens a design that

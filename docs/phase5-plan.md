@@ -315,6 +315,49 @@ Deliberate breaks: 14. A switch offered for an input of any width, how a port is
 - A clock shown on the sheet has the page's period, 10. Its period is set in the panel, as before.
 - A digit of a wide bus is a long box.
 
+## The ALU at L7
+
+### The block
+
+`alu`, in Arithmetic: `A` and `B` of `WIDTH` bits, default 32, and `OP` of four; `Y`, and `ZERO`, `NEG`, `CARRY` and `OVERFLOW`. `OP` is the code RISC-V decodes from an instruction, bit 30 above `funct3`, so a decoder's bits go straight in:
+
+| Code | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 13 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Operation | ADD | SLL | SLT | SLTU | XOR | SRL | OR | AND | SUB | SRA |
+
+Any other code gives 0. `OPS`, a number whose bit `i` keeps the `i`th of these, leaves operations out of an instance; one left out gives 0 for its code, and is not made. A shift is by as many low bits of `B` as count the bits of a word, five of 32, as RISC-V shifts. `ZERO` and `NEG` are of `Y`. `CARRY` is out of the top of ADD; for SUB it is that of `A + ~B + 1`, 1 when nothing is borrowed. `OVERFLOW` is a signed result with the wrong sign, for ADD and SUB. Both are 0 for the rest.
+
+It is lowered to a cell for each operation kept, a compare of `OP` with each code, and a `$pmux` that takes the one chosen; the flags are a few gates more.
+
+### The fast model, measured
+
+`creda_sim::alu` is the ALU as a function of numbers, for words of up to 64 bits. The cells are held to it.
+
+Whether to give the simulator a fast model of the block, one evaluation in place of its cells, was to be measured first. A register of 32 bits that each clock takes what an ALU makes of it and a count runs at 2.1 million cycles a second; with an `add` in the ALU's place, 3.7 million. The ALU's cells cost 209 ns a cycle more than an add. The function does the same work in 2.7 ns. So a fast model would take that design from 2.1 million cycles a second to nearly 3.7, and a design where the ALU is one part of many, a processor, by less.
+
+It is not built into the simulator. It would be a kind of cell of its own, in each engine and in the Verilog written of a design, a second thing to keep right; and two million cycles a second is already more than a person watching a page can use. The function stays as what the cells are held to, and is the model to build in if a design ever wants it.
+
+### Its operation by name
+
+A probe can write its value as `operation`: the name of the operation for the code, `ADD`, `SUB`, and hex for a code of none or one not known. It is offered for signals of four bits. A probe put on what drives an `alu`'s `OP`, with P, is that from the start. It is kept in the file as `radix: Op`, format 4.
+
+### Checks at L7
+
+| What | Result |
+| --- | --- |
+| By hand | ADD and SUB with and without carry and overflow, the shifts, the compares, a code of none, an operation left out, a shift of 32 bits by five bits of `B`, a 64 bit arithmetic shift |
+| The cells against the function | 3,072: every code, at widths 1, 2, 3, 5, 8, 13, 16, 31, 32, 33, 63 and 64, with every operation, with ADD and SRA alone, with the others alone, and with none; words random, all ones, the top bit alone, or equal |
+| The cells against Verilog under Icarus | 9 blocks: 8, 16 and 32 bits, with all, with ADD and SRA alone, and with half; 1,800 sets of inputs of every code, each the same. The Verilog written from RISC-V's definitions, not from the cells |
+| Names | every code by name, a code of none, an unknown, and another width in hex; a probe of `OP` is `operation` at once, written `radix: Op` in format 4; offered for four bits and not eight |
+| In a browser (`web/tests/alu.mjs`) | an `alu` of 8 bits placed in a new project, its pins on ports by name. Simulated: 5 + 3 is 08, 5 - 3 is 02. A probe on `op`, by P, is `operation` in the properties and in the waveform's own choice; the row reads ADD in the first cycle and SUB in the next |
+
+Deliberate breaks: 16, all caught the first time. A shift by every bit of `B`, SLT unsigned, SUB's carry 0 when `A` equals `B`, ADD's carry from the wrong bit, ADD's overflow on signs that differ, an operation left out still made, SRA's code, the function's carry for SUB; the name of an operation in small letters, a probe of `OP` begun in hex, `Op` written as `Hex`, the operation offered for any width; and the waveform's own choice without it. Three of the lowering's were tried against Icarus as well as against the function, and caught by both.
+
+### Left for later
+
+- The ALU's flags are four pins; a design that wants them as one bus joins them.
+- No preset by width, `alu8`, yet.
+
 ## Decisions this plan makes
 
 Each was a suggestion until the plan was agreed, and stands as changed above.
@@ -527,7 +570,7 @@ L1 comes first: everything with `INPUTS` rests on it. L2, L3 and L4 follow in an
 | L4 | done Nov 28, 2026 |
 | L5 | done Nov 28, 2026 |
 | L6 | done Nov 28, 2026 |
-| L7 | not started |
+| L7 | done Nov 28, 2026 |
 | L8 | not started |
 
 ## ChipInventor's blocks, and what does their work

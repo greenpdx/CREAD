@@ -841,3 +841,93 @@ fn storage() {
         cases.len()
     );
 }
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn alu() {
+    let ops: [(&str, u64); 10] = [
+        ("ADD", 0),
+        ("SLL", 1),
+        ("SLT", 2),
+        ("SLTU", 3),
+        ("XOR", 4),
+        ("SRL", 5),
+        ("OR", 6),
+        ("AND", 7),
+        ("SUB", 8),
+        ("SRA", 13),
+    ];
+    let mut cases = Vec::new();
+    for width in [8u32, 16, 32] {
+        for kept in [1023u64, 0b10_0000_0001, 0b01_0101_0110] {
+            let w = width - 1;
+            let bits = clog2(width as usize).max(1);
+            let shift = format!("b[{}:0]", bits - 1);
+            let has = |name: &str| {
+                let index = ops.iter().position(|(each, _)| *each == name).unwrap();
+                kept >> index & 1 == 1
+            };
+            let result = |name: &str| -> String {
+                match name {
+                    "ADD" => "sum[W:0]".to_owned(),
+                    "SUB" => "difference".to_owned(),
+                    "SLL" => format!("a << {shift}"),
+                    "SRL" => format!("a >> {shift}"),
+                    "SRA" => format!("$signed(a) >>> {shift}"),
+                    "SLT" => "{{W{1'b0}}, $signed(a) < $signed(b)}".to_owned(),
+                    "SLTU" => "{{W{1'b0}}, a < b}".to_owned(),
+                    "XOR" => "a ^ b".to_owned(),
+                    "OR" => "a | b".to_owned(),
+                    _ => "a & b".to_owned(),
+                }
+            };
+            let arms: Vec<String> = ops
+                .iter()
+                .filter(|(name, _)| has(name))
+                .map(|(name, code)| format!("      4'd{code}: r = {};", result(name)))
+                .collect();
+            let carry_add = if has("ADD") {
+                "op == 4'd0 ? sum[W + 1] :"
+            } else {
+                ""
+            };
+            let carry_sub = if has("SUB") {
+                "op == 4'd8 ? a >= b :"
+            } else {
+                ""
+            };
+            let over_add = if has("ADD") {
+                "op == 4'd0 ? (a[W] == b[W]) && (sum[W] != a[W]) :"
+            } else {
+                ""
+            };
+            let over_sub = if has("SUB") {
+                "op == 4'd8 ? (a[W] != b[W]) && (difference[W] != a[W]) :"
+            } else {
+                ""
+            };
+            let verilog = format!(
+                "localparam W = {w};\nwire [W + 1:0] sum = {{1'b0, a}} + {{1'b0, b}};\nwire [W:0] difference = a - b;\nreg [W:0] r;\nalways @* begin\n  case (op)\n{}\n      default: r = 0;\n  endcase\nend\nassign y = r;\nassign zero = r == 0;\nassign neg = r[W];\nassign carry = {carry_add} {carry_sub} 1'b0;\nassign overflow = {over_add} {over_sub} 1'b0;",
+                arms.join("\n")
+            );
+            cases.push(Case::new(
+                "alu",
+                &[("WIDTH", u64::from(width)), ("OPS", kept)],
+                &[("A", width), ("B", width), ("OP", 4)],
+                &[
+                    ("Y", width),
+                    ("ZERO", 1),
+                    ("NEG", 1),
+                    ("CARRY", 1),
+                    ("OVERFLOW", 1),
+                ],
+                verilog,
+            ));
+        }
+    }
+    let compared = check("alu", &cases, 200);
+    println!(
+        "alu: {} blocks as drawn, {compared} sets of inputs, the same as Verilog under Icarus",
+        cases.len()
+    );
+}

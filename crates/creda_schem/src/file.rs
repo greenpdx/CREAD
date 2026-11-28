@@ -34,12 +34,14 @@ pub const FORMAT: u32 = 4;
 /// read by earlier versions, and its files do not change. Format 2
 /// added probes. Format 3 added the side of a port, probes on what is
 /// inside an instance, and Verilog blocks. Format 4 added ports shown
-/// as switches, buttons, clocks, lamps and digits.
+/// as switches, buttons, clocks, lamps and digits, and probes that show
+/// an ALU's operation by name.
 pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
     let needs = |module: &Module| {
         let sided = module.ports.iter().any(|port| port.side != Side::Auto);
         let inside = module.probes.iter().any(|probe| !probe.is_own());
-        let shown = module.ports.iter().any(|port| port.show != Show::Plain);
+        let shown = module.ports.iter().any(|port| port.show != Show::Plain)
+            || module.probes.iter().any(|probe| probe.radix == Radix::Op);
         if shown {
             4
         } else if sided || inside || module.verilog.is_some() {
@@ -259,6 +261,7 @@ pub fn write_module(module: &Module) -> String {
                 Radix::Bin => "Bin",
                 Radix::Dec => "Dec",
                 Radix::Signed => "Signed",
+                Radix::Op => "Op",
             };
             // The way to it, where it is inside an instance.
             let via = match probe.via.is_empty() {

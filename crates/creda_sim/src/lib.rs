@@ -7,6 +7,7 @@
 //! favor being obviously the same as the Yosys models over speed; fast
 //! paths are added beside them and checked against them.
 
+pub mod alu;
 pub mod bench;
 mod big;
 pub mod comb;

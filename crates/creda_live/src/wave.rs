@@ -143,6 +143,13 @@ pub fn shown(bits: &str, radix: Radix) -> String {
     match radix {
         Radix::Bin => bits.to_owned(),
         Radix::Dec if known && !bits.is_empty() => number().to_string(),
+        Radix::Op if known && bits.len() == 4 => {
+            let code = u64::from_str_radix(bits, 2).unwrap_or(0);
+            match creda_schem::library::alu_op_name(code) {
+                Some(name) => name.to_owned(),
+                None => written(bits),
+            }
+        }
         Radix::Signed if known && !bits.is_empty() => {
             let negative = bits.starts_with('1');
             match (negative, bits.len()) {

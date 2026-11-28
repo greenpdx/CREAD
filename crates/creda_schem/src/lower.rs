@@ -631,6 +631,18 @@ fn block_cells(
         _ => {}
     }
 
+    if block.name == "alu" {
+        return alu_cells(
+            name,
+            params,
+            pin("A"),
+            pin("B"),
+            pin("OP"),
+            alu_outputs(&mut pin),
+            fresh,
+        );
+    }
+
     let one = match block.name {
         "buf" => unary("$pos", pin("A"), pin("Y")),
         "reduce_xor" => unary("$reduce_xor", pin("A"), pin("Y")),
@@ -964,4 +976,289 @@ fn block_cells(
         other => return Err(format!("the block `{other}` has no lowering")),
     };
     Ok(vec![one])
+}
+
+/// The outputs of an `alu`: `Y`, then its four flags.
+fn alu_outputs(pin: &mut dyn FnMut(&str) -> Vec<BitRef>) -> [Vec<BitRef>; 5] {
+    ["Y", "ZERO", "NEG", "CARRY", "OVERFLOW"].map(pin)
+}
+
+/// An `alu` as cells: each operation it keeps by its own cell, one of
+/// them chosen by a one-hot select from a compare of `OP` with each code.
+/// `CARRY` and `OVERFLOW` are of ADD and SUB, and 0 for the rest.
+fn alu_cells(
+    name: &str,
+    params: &BTreeMap<String, u64>,
+    a: Vec<BitRef>,
+    b: Vec<BitRef>,
+    op: Vec<BitRef>,
+    [y, zero, neg, carry, overflow]: [Vec<BitRef>; 5],
+    fresh: &mut dyn FnMut(usize) -> Vec<BitRef>,
+) -> Result<Vec<ir::Instance>, String> {
+    use creda_core::Bit;
+    use ir::Dir::{In, Out};
+    let width = a.len();
+    let kept = params["OPS"];
+    let mut cells = Vec::new();
+    let mut count = 0;
+    let mut next = || {
+        count += 1;
+        format!("{name}${count}")
+    };
+    let constant = |value: u64, width: usize| -> Vec<BitRef> {
+        Value::from_u64(width as u32, value)
+            .bits()
+            .map(BitRef::Const)
+            .collect()
+    };
+    // A cell of two inputs, signed or not, whose output is new wires.
+    let two = |cells: &mut Vec<ir::Instance>,
+               kind: &str,
+               signed: bool,
+               a: &[BitRef],
+               b: &[BitRef],
+               out: usize,
+               fresh: &mut dyn FnMut(usize) -> Vec<BitRef>,
+               name: String| {
+        let y = fresh(out);
+        let params = [
+            ("A_SIGNED", number(u64::from(signed))),
+            ("B_SIGNED", number(u64::from(signed))),
+            ("A_WIDTH", number(a.len() as u64)),
+            ("B_WIDTH", number(b.len() as u64)),
+            ("Y_WIDTH", number(out as u64)),
+        ];
+        let conns = vec![
+            ("A", In, a.to_vec()),
+            ("B", In, b.to_vec()),
+            ("Y", Out, y.clone()),
+        ];
+        cells.push(cell(&name, kind, &params, conns));
+        y
+    };
+    let one_bit =
+        |cells: &mut Vec<ir::Instance>, kind: &str, a: &[BitRef], y: Vec<BitRef>, name: String| {
+            let params = [
+                ("A_SIGNED", number(0)),
+                ("A_WIDTH", number(a.len() as u64)),
+                ("Y_WIDTH", number(y.len() as u64)),
+            ];
+            cells.push(cell(
+                &name,
+                kind,
+                &params,
+                vec![("A", In, a.to_vec()), ("Y", Out, y)],
+            ));
+        };
+
+    // The amount of a shift: as many low bits of B as it takes to count
+    // the bits of A, as RISC-V takes five of 32.
+    let bits = (width as u64).next_power_of_two().trailing_zeros().max(1) as usize;
+    let amount: Vec<BitRef> = b.iter().take(bits.min(width)).cloned().collect();
+    let sign = |bits: &[BitRef]| bits[bits.len() - 1];
+
+    // Each operation kept, with the bit that says OP chose it.
+    let mut results: Vec<BitRef> = Vec::new();
+    let mut chosen: Vec<BitRef> = Vec::new();
+    let is = |cells: &mut Vec<ir::Instance>,
+              code: u64,
+              fresh: &mut dyn FnMut(usize) -> Vec<BitRef>,
+              name: String| {
+        two(cells, "$eq", false, &op, &constant(code, 4), 1, fresh, name)
+    };
+    let mut add_or_sub: [Option<(Vec<BitRef>, Vec<BitRef>)>; 2] = [None, None];
+    for (index, (op_name, code)) in crate::library::ALU_OPS.iter().enumerate() {
+        if kept >> index & 1 == 0 {
+            continue;
+        }
+        let picked = is(&mut cells, *code, fresh, next());
+        let result = match *op_name {
+            "ADD" => {
+                let sum = two(&mut cells, "$add", false, &a, &b, width + 1, fresh, next());
+                add_or_sub[0] = Some((picked.clone(), sum.clone()));
+                sum[..width].to_vec()
+            }
+            "SUB" => {
+                let difference = two(&mut cells, "$sub", false, &a, &b, width, fresh, next());
+                add_or_sub[1] = Some((picked.clone(), difference.clone()));
+                difference
+            }
+            "SLL" => two(&mut cells, "$shl", false, &a, &amount, width, fresh, next()),
+            "SRL" => two(&mut cells, "$shr", false, &a, &amount, width, fresh, next()),
+            "SRA" => {
+                let out = fresh(width);
+                let params = [
+                    ("A_SIGNED", number(1)),
+                    ("B_SIGNED", number(0)),
+                    ("A_WIDTH", number(width as u64)),
+                    ("B_WIDTH", number(amount.len() as u64)),
+                    ("Y_WIDTH", number(width as u64)),
+                ];
+                let conns = vec![
+                    ("A", In, a.clone()),
+                    ("B", In, amount.clone()),
+                    ("Y", Out, out.clone()),
+                ];
+                cells.push(cell(&next(), "$sshr", &params, conns));
+                out
+            }
+            "SLT" | "SLTU" => {
+                let less = two(
+                    &mut cells,
+                    "$lt",
+                    *op_name == "SLT",
+                    &a,
+                    &b,
+                    1,
+                    fresh,
+                    next(),
+                );
+                let mut out = less;
+                out.extend(constant(0, width - 1));
+                out
+            }
+            "XOR" => two(&mut cells, "$xor", false, &a, &b, width, fresh, next()),
+            "OR" => two(&mut cells, "$or", false, &a, &b, width, fresh, next()),
+            _ => two(&mut cells, "$and", false, &a, &b, width, fresh, next()),
+        };
+        results.extend(result);
+        chosen.extend(picked);
+    }
+
+    // The result: the one chosen, or 0 for a code of none kept.
+    match chosen.len() {
+        0 => one_bit(
+            &mut cells,
+            "$pos",
+            &constant(0, width),
+            y.clone(),
+            name.to_owned(),
+        ),
+        count => {
+            let params = [
+                ("WIDTH", number(width as u64)),
+                ("S_WIDTH", number(count as u64)),
+            ];
+            let conns = vec![
+                ("A", In, constant(0, width)),
+                ("B", In, results),
+                ("S", In, chosen),
+                ("Y", Out, y.clone()),
+            ];
+            cells.push(cell(name, "$pmux", &params, conns));
+        }
+    }
+
+    // ZERO and NEG, of the result.
+    let any = fresh(1);
+    one_bit(&mut cells, "$reduce_or", &y, any.clone(), next());
+    one_bit(&mut cells, "$not", &any, zero, next());
+    one_bit(&mut cells, "$pos", &[sign(&y)], neg, next());
+
+    // CARRY: out of the top of ADD; for SUB, A + ~B + 1, which is 1 when
+    // nothing is borrowed, A at least B. OVERFLOW: a result whose sign
+    // is wrong for those of A and B.
+    let not_one = |cells: &mut Vec<ir::Instance>,
+                   bit: &[BitRef],
+                   fresh: &mut dyn FnMut(usize) -> Vec<BitRef>,
+                   name: String| {
+        let out = fresh(1);
+        one_bit(cells, "$not", bit, out.clone(), name);
+        out
+    };
+    let mut carries: Vec<Vec<BitRef>> = Vec::new();
+    let mut overflows: Vec<Vec<BitRef>> = Vec::new();
+    let (sa, sb) = ([sign(&a)], [sign(&b)]);
+    let differ = two(&mut cells, "$xor", false, &sa, &sb, 1, fresh, next());
+    if let Some((picked, sum)) = add_or_sub[0].clone() {
+        carries.push(two(
+            &mut cells,
+            "$and",
+            false,
+            &picked,
+            &[sum[width]],
+            1,
+            fresh,
+            next(),
+        ));
+        let same = not_one(&mut cells, &differ, fresh, next());
+        let changed = two(
+            &mut cells,
+            "$xor",
+            false,
+            &[sum[width - 1]],
+            &sa,
+            1,
+            fresh,
+            next(),
+        );
+        let wrong = two(&mut cells, "$and", false, &same, &changed, 1, fresh, next());
+        overflows.push(two(
+            &mut cells,
+            "$and",
+            false,
+            &picked,
+            &wrong,
+            1,
+            fresh,
+            next(),
+        ));
+    }
+    if let Some((picked, difference)) = add_or_sub[1].clone() {
+        let at_least = two(&mut cells, "$le", false, &b, &a, 1, fresh, next());
+        carries.push(two(
+            &mut cells,
+            "$and",
+            false,
+            &picked,
+            &at_least,
+            1,
+            fresh,
+            next(),
+        ));
+        let changed = two(
+            &mut cells,
+            "$xor",
+            false,
+            &[sign(&difference)],
+            &sa,
+            1,
+            fresh,
+            next(),
+        );
+        let wrong = two(
+            &mut cells,
+            "$and",
+            false,
+            &differ,
+            &changed,
+            1,
+            fresh,
+            next(),
+        );
+        overflows.push(two(
+            &mut cells,
+            "$and",
+            false,
+            &picked,
+            &wrong,
+            1,
+            fresh,
+            next(),
+        ));
+    }
+    for (flag, parts) in [(carry, carries), (overflow, overflows)] {
+        let bits: Vec<BitRef> = parts.into_iter().flatten().collect();
+        match bits.len() {
+            0 => one_bit(
+                &mut cells,
+                "$pos",
+                &[BitRef::Const(Bit::Zero)],
+                flag,
+                next(),
+            ),
+            _ => one_bit(&mut cells, "$reduce_or", &bits, flag, next()),
+        }
+    }
+    Ok(cells)
 }
