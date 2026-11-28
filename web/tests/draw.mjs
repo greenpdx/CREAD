@@ -62,13 +62,35 @@ try {
     const now = await view();
     return [box.x + (x - now.x) * now.zoom, box.y + (y - now.y) * now.zoom];
   };
+  // An entry of the palette is dragged onto the sheet: after `tool`
+  // names one, the next press is where it is let go.
+  let carried = null;
+  const tool = async (name) => {
+    if (name === "select" || name === "wire") {
+      await page.click(`#tools [data-tool="${name}"]`);
+    } else {
+      carried = name;
+    }
+  };
+  const click = async (px, py, options) => {
+    if (carried === null) {
+      await page.mouse.click(px, py, options);
+      return;
+    }
+    const entry = page.locator(`#palette [data-tool="${carried}"]`);
+    carried = null;
+    await entry.scrollIntoViewIfNeeded();
+    const from = await entry.boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(px, py, { steps: 6 });
+    await page.mouse.up();
+  };
   const press = async (x, y) => {
-    await page.mouse.click(...(await point(x, y)));
+    await click(...(await point(x, y)));
     await settled();
   };
-  const tool = async (name) => {
-    await page.click(`:is(#tools, #palette) [data-tool="${name}"]`);
-  };
+
   const problems = () => page.locator("#problems li").allTextContents();
   const shot = async (name) => {
     if (shots) {

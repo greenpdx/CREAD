@@ -77,7 +77,8 @@ const SHORTCUTS: [string, string][] = [
   ["Delete", "remove what is selected"],
   ["Enter", "end a wire in the open"],
   ["Escape, or the right button", "give up the wire, then the tool"],
-  ["Shift with a press", "put down another of the same; add to the selection"],
+  ["drag from the palette", "put a block or a port on the sheet; R turns it on the way, Escape gives it up"],
+  ["Shift with a press", "add to the selection"],
   ["F", "show everything"],
   ["Ctrl+C, Ctrl+V", "copy what is selected; paste it where the pointer is, in any module"],
   ["Ctrl+D", "duplicate what is selected, beside it"],
@@ -158,11 +159,8 @@ const hint = computed(() => {
   if (now.tool === "wire") {
     return now.hover ? `start at ${now.hover}` : "press on a pin or a wire to start";
   }
-  if (now.tool.startsWith("port:")) {
-    return "press to put a port down; with Shift for more than one; the right button gives up";
-  }
   if (now.tool !== "select") {
-    return `press to place ${now.tool}; R turns it; with Shift for more than one; the right button gives up`;
+    return `let go on the sheet to put ${now.tool.replace("port:", "a port ")} down; R turns it; Escape gives it up`;
   }
   if (now.selection.length === 1 && now.selection[0].startsWith("w_")) {
     return "drag a segment to move it; a double click adds a point, or on a bend removes it; Delete removes the wire";
@@ -222,6 +220,77 @@ function paint() {
     }
   }
   drawn.value = true;
+}
+
+// ---- placing from the palette, by dragging ----
+
+/// What is being dragged from the palette, until the button is let go.
+let dragging: string | null = null;
+
+/// Where an event is on the sheet, if it is on it.
+function onSheet(event: PointerEvent): [number, number] | null {
+  const box = canvas.value?.getBoundingClientRect();
+  if (!box) {
+    return null;
+  }
+  const [x, y] = [event.clientX - box.left, event.clientY - box.top];
+  return x >= 0 && y >= 0 && x < box.width && y < box.height ? [x, y] : null;
+}
+
+/// Pressed on an entry of the palette: it follows the pointer while it
+/// is over the sheet, and is put down where it is let go. A click alone
+/// puts nothing down.
+function grab(name: string, event: PointerEvent) {
+  if (event.button !== 0 || !project) {
+    return;
+  }
+  event.preventDefault();
+  (event.target as Element).releasePointerCapture?.(event.pointerId);
+  closeMenu();
+  dragging = name;
+  project.set_tool(name);
+  project.pointer_away();
+  window.addEventListener("pointermove", dragMove);
+  window.addEventListener("pointerup", drop);
+  window.addEventListener("pointercancel", drop);
+  repaint();
+}
+
+function dragMove(event: PointerEvent) {
+  // The right button pressed on the way gives it up. With the left held,
+  // the browser tells of it as a move.
+  if (event.buttons & 2 && dragging !== null) {
+    project?.set_tool("select");
+  }
+  const at = onSheet(event);
+  if (at) {
+    project?.pointer_move(...at);
+  } else {
+    project?.pointer_away();
+  }
+  repaint();
+}
+
+function drop(event: PointerEvent) {
+  window.removeEventListener("pointermove", dragMove);
+  window.removeEventListener("pointerup", drop);
+  window.removeEventListener("pointercancel", drop);
+  const name = dragging;
+  dragging = null;
+  if (!project || name === null) {
+    return;
+  }
+  const at = event.type === "pointerup" ? onSheet(event) : null;
+  // Escape, or the right button, may have given it up on the way.
+  const still = (JSON.parse(project.status()) as { tool: string }).tool === name;
+  if (at && still) {
+    project.pointer_move(...at);
+    project.pointer_down(at[0], at[1], 0, false);
+    project.pointer_up(at[0], at[1]);
+  } else {
+    project.set_tool("select");
+  }
+  repaint();
 }
 
 function repaint() {
@@ -1200,7 +1269,7 @@ onBeforeUnmount(() => {
         <details v-for="group in groups" :key="group.name" open :data-group="group.name">
           <summary>{{ group.name }}</summary>
           <div class="entries">
-            <button v-for="entry in group.entries" :key="entry.tool" type="button" :data-tool="entry.tool" :class="{ on: status?.tool === entry.tool }" :title="entry.summary" @click="tool(entry.tool)">
+            <button v-for="entry in group.entries" :key="entry.tool" type="button" :data-tool="entry.tool" :class="{ on: status?.tool === entry.tool }" :title="entry.summary" @pointerdown="grab(entry.tool, $event)">
               {{ entry.label }}
             </button>
           </div>

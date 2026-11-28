@@ -302,6 +302,16 @@ fn the_place_tool_puts_down_instances() {
         height: 48.0,
         style: Style::Preview
     }));
+    // Off the sheet, as when it is dragged from the palette, it is not
+    // shown until the pointer is back on it.
+    editor.pointer_away();
+    assert_eq!(count(&editor.items(), Style::Preview), 0);
+    editor.set_tool(Tool::Port(creda_schem::model::Dir::In));
+    assert_eq!(count(&editor.items(), Style::Preview), 0);
+    editor.pointer_move(at(30.0, 20.0).0, at(30.0, 20.0).1);
+    assert_eq!(count(&editor.items(), Style::Preview), 1, "a port's mark");
+    editor.set_tool(Tool::Place("add".into()));
+    assert_eq!(count(&editor.items(), Style::Preview), 4);
 
     click(&mut editor, at(30.2, 19.9));
     let placed: Vec<&Instance> = editor

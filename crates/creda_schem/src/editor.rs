@@ -218,6 +218,8 @@ pub struct Editor {
     /// the menu is taken.
     menu: Option<(f64, f64)>,
     pointer: (f64, f64),
+    /// The pointer is off the sheet: what is being placed is not drawn.
+    away: bool,
     /// The rotation the next placed instance will have.
     turn: u16,
     message: Option<String>,
@@ -292,6 +294,7 @@ impl Editor {
             panning: None,
             right: None,
             menu: None,
+            away: false,
             pointer: (0.0, 0.0),
             turn: 0,
             message: None,
@@ -1589,7 +1592,13 @@ impl Editor {
         }
     }
 
+    /// The pointer has gone off the sheet, until it next moves on it.
+    pub fn pointer_away(&mut self) {
+        self.away = true;
+    }
+
     pub fn pointer_move(&mut self, x: f64, y: f64) {
+        self.away = false;
         if let Some(last) = self.panning {
             self.view.pan(x - last.0, y - last.1);
             self.panning = Some((x, y));
@@ -1861,7 +1870,7 @@ impl Editor {
             }
         }
         match &self.tool {
-            Tool::Place(block) => {
+            Tool::Place(block) if !self.away => {
                 let (of, params) = Self::placed_as(block);
                 let ghost = Instance {
                     id: Id::new(),
@@ -1935,14 +1944,15 @@ impl Editor {
                     style,
                 });
             }
-            Tool::Port(_) => {
+            Tool::Port(_) if !self.away => {
                 items.push(Item::Marker {
                     at: screen(self.grid(self.pointer)),
                     radius: 4.0,
                     style: Style::Preview,
                 });
             }
-            Tool::Select => {}
+            // Off the sheet, nothing in hand is drawn.
+            Tool::Select | Tool::Place(_) | Tool::Port(_) => {}
         }
         items
     }

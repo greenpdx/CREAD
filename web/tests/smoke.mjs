@@ -161,8 +161,23 @@ try {
     const { zoom, x, y } = await view();
     return [box.x + (sheetX - x) * zoom, box.y + (sheetY - y) * zoom];
   };
+  let carried = null;
+  const click = async (px, py, options) => {
+    if (carried === null) {
+      await page.mouse.click(px, py, options);
+      return;
+    }
+    const entry = page.locator(`#palette [data-tool="${carried}"]`);
+    carried = null;
+    await entry.scrollIntoViewIfNeeded();
+    const from = await entry.boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(px, py, { steps: 6 });
+    await page.mouse.up();
+  };
   const press = async (sheetX, sheetY) => {
-    await page.mouse.click(...(await point(sheetX, sheetY)));
+    await click(...(await point(sheetX, sheetY)));
     await settled();
   };
   const started = await status();
@@ -198,7 +213,7 @@ try {
   expect("and gone from where it went", await pixel(37.5, 18), BACKGROUND);
 
   // Place an inverter from the palette.
-  await page.click('#palette [data-tool="not"]');
+  carried = "not";
   await press(30, 20);
   // It is put down once, and is then what is selected.
   expect("after placing", [(await status()).tool, (await status()).instances, (await status()).selection.length], ["select", 5, 1]);
@@ -302,7 +317,7 @@ try {
   // An edit to the circuit starts it again, with the inputs as they
   // were: an inverter put down, with nothing on its input, is not a
   // circuit, and the panel says why; taken back, it runs from zero.
-  await page.click('#palette [data-tool="not"]');
+  carried = "not";
   await press(30, 22);
   await page.waitForSelector("#sim-error", { timeout: 5000 }).catch(() => {});
   expect("not a circuit, said in the panel", await texts("#sim-error"), ["module `counter`: instance `not1`: input pin `A` is not connected"]);
@@ -589,7 +604,7 @@ try {
   expect("the wire back, still running", [(await status()).wires, await page.getAttribute("#sim", "data-running")], [9, "true"]);
   // An edit to the circuit while it runs: the run ends. Taken back, the
   // simulation is at time zero, not running, the clock still a clock.
-  await page.click('#palette [data-tool="not"]');
+  carried = "not";
   await press(30, 22);
   await page.waitForSelector("#sim-error", { timeout: 5000 }).catch(() => {});
   expect("the circuit changed: no run", await page.getAttribute("#sim", "data-running"), "false");
@@ -648,8 +663,8 @@ try {
         return null;
       }
     }, path);
-  const palette = async (name) => {
-    await page.click(`#palette [data-tool="${name}"]`);
+  const palette = (name) => {
+    carried = name;
   };
 
   // The sample, as it was opened, has nothing to save and nothing wrong.
@@ -723,19 +738,40 @@ try {
   expect("a new project", [(await status()).module, (await status()).instances, await page.inputValue("#project-name")], ["main", 0, "untitled"]);
   await page.fill("#project-name", "pair");
   await page.press("#project-name", "Enter");
-  // With Shift the tool stays for a second; the right button, pressed
-  // and let go, gives up a tool and puts nothing down.
-  await palette("not");
-  await page.keyboard.down("Shift");
-  await press(10, 10);
-  await page.keyboard.up("Shift");
-  expect("with Shift, ready for another", [(await status()).tool, (await status()).instances], ["not", 1]);
-  await press(20, 10);
-  expect("without, the tool is given up", [(await status()).tool, (await status()).instances], ["select", 2]);
-  await palette("and");
-  await page.mouse.click(...(await point(30, 20)), { button: "right" });
+  // A click on the palette puts nothing down; a drag from it does, where
+  // it is let go. Escape on the way gives it up.
+  await page.click('#palette [data-tool="not"]');
   await settled();
-  expect("the right button gives up the tool", [(await status()).tool, (await status()).instances], ["select", 2]);
+  expect("a click on the palette puts nothing down", [(await status()).tool, (await status()).instances], ["select", 0]);
+  await palette("not");
+  await press(10, 10);
+  expect("dragged onto the sheet, put down and selected", [(await status()).tool, (await status()).instances, (await status()).selection.length], ["select", 1, 1]);
+  await palette("not");
+  await press(20, 10);
+  expect("and another", (await status()).instances, 2);
+  const entry = await page.locator('#palette [data-tool="and"]').boundingBox();
+  await page.mouse.move(entry.x + entry.width / 2, entry.y + entry.height / 2);
+  await settled();
+  const drawnItems = () => page.evaluate(() => Number(document.querySelector("#schematic").dataset.items));
+  const plain = await drawnItems();
+  await page.mouse.down();
+  await settled();
+  expect(`still over the palette, nothing is drawn on the sheet for it: ${await drawnItems()} items, from ${plain}`, (await drawnItems()) <= plain, true);
+  await page.mouse.move(...(await point(30, 20)), { steps: 6 });
+  await settled();
+  expect("on the sheet, its outline is", (await drawnItems()) > plain, true);
+  expect("on the way, it is the tool", (await status()).tool, "and");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await settled();
+  expect("Escape on the way gives it up", [(await status()).tool, (await status()).instances], ["select", 2]);
+  await page.mouse.move(entry.x + entry.width / 2, entry.y + entry.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(...(await point(30, 20)), { steps: 6 });
+  await page.mouse.move(entry.x + entry.width / 2, entry.y + 300, { steps: 6 });
+  await page.mouse.up();
+  await settled();
+  expect("let go off the sheet, nothing is put down", [(await status()).tool, (await status()).instances], ["select", 2]);
   await palette("port:in");
   await press(4, 10);
   await palette("port:out");

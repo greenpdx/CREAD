@@ -1043,6 +1043,12 @@ impl Project {
         self.work.edit(|editor| editor.pointer_move(x, y));
     }
 
+    /// The pointer has gone off the sheet: what is being placed is not
+    /// drawn until it comes back.
+    pub fn pointer_away(&mut self) {
+        self.work.edit(Editor::pointer_away);
+    }
+
     pub fn pointer_up(&mut self, x: f64, y: f64) {
         self.work.edit(|editor| editor.pointer_up(x, y));
     }
