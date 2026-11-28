@@ -15,6 +15,21 @@ in the repository.
 
 Status: a plan. Nothing here is started.
 
+## Decided
+
+- **PDK:** sky130A.
+- **LibreLane** runs as a server of its own, in Docker on the host:
+  `librelane_server`, from `ghcr.io/librelane/librelane:3.0.17`, reached from the
+  container at `http://192.0.2.10:8080` (see `docs/librelane-server-api.md`). CReda sends
+  it a job (the top's name, the Verilog files, the config, the PDK), follows its log, and
+  takes back its archive: the GDS, the netlists, the metrics and a picture. Nothing of
+  LibreLane is installed in the container.
+- **Target:** the Caravel harness on sky130, as ChipInventor's chips are and as
+  ChipFoundry's shuttles take: a design hardened as the user project, inside
+  `user_project_wrapper`, on its Wishbone bus, logic analyzer probes and GPIOs.
+- **Memories:** large `ram` and `rom` blocks become the SRAM macros of the PDK, placed as
+  macros by the flow; small ones stay flip-flops.
+
 ## What exists, and what is missing
 
 - A design is held as modules of blocks, and lowered to cells for simulation. Imported
@@ -29,18 +44,19 @@ Status: a plan. Nothing here is started.
 | | What | Checked by |
 | --- | --- | --- |
 | L7.1 | **Verilog out.** `creda verilog <project>` writes each module as plain synthesizable Verilog: ports, wires, one `assign` or `always` per cell, instances of the project's modules, memories with their contents by `$readmemh`. Names kept from the drawing, so a path in the reports leads back to the sheet. Also "Save Verilog" in the page. | Every kept design and project, and the library, written out, read back by Icarus, and simulated with the same benches: the same VCD. Yosys `equiv_*` between the written Verilog and the cells, where it can prove it. |
-| L7.2 | **LibreLane in the container.** Installed by Nix, LibreLane's recommended way, at a pinned release; the sky130A PDK by Ciel, pinned to the open_pdks build LibreLane was tested with. A `cargo xtask flow-doctor` that says what is there and what is not. | LibreLane's own smoke test, and its example design run to GDS, inside the container. |
+| L7.2 | **The server.** A client of the LibreLane server in CReda: a job sent, its status and log followed, its archive taken and unpacked; `cargo xtask flow-doctor` says whether the server answers and which LibreLane and PDK it has. | A small design sent, run to GDS, and its archive read back, from the command line. |
 | L7.3 | **A run from a project.** `creda harden <project>` writes `harden/<top>/config.json` (`DESIGN_NAME`, `VERILOG_FILES`, `CLOCK_PORT`, `CLOCK_PERIOD`, die size or utilisation, PDK) from the project and a few settings kept in `creda.toml`, runs the Classic flow, and keeps its run folder. | The ALU demo and the counter hardened on sky130A with no DRC, LVS or antenna errors, and timing met at the period asked. |
 | L7.4 | **What came out, said plainly.** The run's metrics and reports read into a summary: area and cell count, worst slack and the path that has it (named by schematic instance), power, DRC, LVS and antenna counts. Shown by the command line, and kept as JSON for the page. | Reports of known runs read back to known numbers; a run made to fail timing names its path in the sheet's names. |
 | L7.5 | **The chip does what the drawing does.** The netlists after synthesis and after routing, with the PDK's cell models, simulated in Icarus with the bench of the project; the VCD compared with CReda's, as for every design now. | The demo and the counter matched at gate level after routing. |
 | L7.6 | **In the page.** The page cannot run the flow, so it shows a run's results: the summary, the worst path lit on the schematic, and the layout drawn from the GDS (read in Rust, drawn by layer on the canvas, panned and zoomed like the sheet). | A browser test opens a kept run, shows its summary, lights its path, and draws its layout. |
-| L7.7 | **A real target: Tiny Tapeout.** `creda tinytapeout <project>` makes the repository a Tiny Tapeout tile needs (`info.yaml`, the Verilog under the tile's wrapper, its pins mapped from the project's ports), and checks the design fits a tile. | The demo made into a tile that passes Tiny Tapeout's own checks locally. |
+| L7.7 | **Memories as macros.** A `ram` or `rom` past a size becomes a sky130 SRAM macro in the Verilog written out, with the flow told to place it; its behaviour in CReda is unchanged. | A design with a large memory hardened with the macro in it, and matched at gate level with the macro's own model. |
+| L7.8 | **The target: Caravel.** `creda caravel <project>` puts the design in `user_project_wrapper`: its ports to the Wishbone bus, the logic analyzer probes and the GPIOs as the project says; hardened to the wrapper's size and pins; checked as ChipFoundry's precheck checks. | The demo in the wrapper, hardened, passing the precheck locally, and matched at gate level. |
 
 Each milestone ends with deliberate breaks, `cargo xtask ci`, and a commit. Flow runs
 take minutes, so the hardening checks (L7.3, L7.5) run behind their own command, as the
 Icarus suites run behind `cargo xtask blocks`.
 
-## Decisions for you
+## Decided earlier, kept for the record
 
 1. **PDK.** sky130A is LibreLane's default, and what Tiny Tapeout and most examples
    use. gf180mcuD and IHP SG13G2 can follow; for LibreLane that is mostly configuration.
