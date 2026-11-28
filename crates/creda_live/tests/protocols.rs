@@ -1506,14 +1506,15 @@ impl Frame {
     }
 }
 
-const CAN_PINS: [&str; 20] = [
+const CAN_PINS: [&str; 26] = [
     "clk", "rst", "rx", "send", "tx_id", "tx_ext", "tx_rtr", "tx_dlc", "tx_data", "tx", "busy",
     "tx_done", "acked", "lost", "rx_valid", "rx_id", "rx_ext", "rx_rtr", "rx_dlc", "rx_data",
+    "error", "err_code", "tec", "rec", "passive", "bus_off",
 ];
 
 /// Controllers on one bus, the AND of what they send, each with a send
-/// and a frame of its own; each one's inputs and outputs as
-/// `<pin>_<name>`.
+/// and a frame of its own, and a hit that makes what it reads dominant;
+/// each one's inputs and outputs as `<pin>_<name>`.
 fn can_bus_top(
     name: &'static str,
     nodes: &[&'static str],
@@ -1525,9 +1526,11 @@ fn can_bus_top(
     let mut inputs = vec![("clk", 1), ("rst", 1)];
     let mut outputs = vec![("bus", 1)];
     let mut instances: Vec<Placed> = Vec::new();
+    let mut nets: Vec<(&'static str, u32)> = Vec::new();
     let mut verilog = String::new();
     for node in nodes {
         for (pin, width) in [
+            ("hit", 1),
             ("send", 1),
             ("tx_id", 29),
             ("tx_ext", 1),
@@ -1549,16 +1552,33 @@ fn can_bus_top(
             ("rx_rtr", 1),
             ("rx_dlc", 4),
             ("rx_data", 64),
+            ("error", 1),
+            ("err_code", 3),
+            ("tec", 9),
+            ("rec", 9),
+            ("passive", 1),
+            ("bus_off", 1),
         ] {
             outputs.push((named(pin, node), width));
         }
         let on = |pin: &'static str| -> &'static str {
             match pin {
                 "clk" | "rst" => pin,
-                "rx" => "bus",
+                "rx" => named("rx", node),
                 _ => named(pin, node),
             }
         };
+        // What it reads: the bus, but dominant while hit.
+        let (hit, unhit, rx) = (named("hit", node), named("unhit", node), named("rx", node));
+        nets.extend([(unhit, 1), (rx, 1)]);
+        instances.push((unhit, "not", vec![], vec![("A", hit), ("Y", unhit)]));
+        instances.push((
+            rx,
+            "and",
+            vec![],
+            vec![("A", "bus"), ("B", unhit), ("Y", rx)],
+        ));
+        writeln!(verilog, "  wire {rx} = bus & !{hit};").unwrap();
         instances.push((
             node,
             "can_controller",
@@ -1569,11 +1589,19 @@ fn can_bus_top(
         writeln!(verilog, "  can_controller #(.BRP({brp}), .SEG1({seg1}), .SEG2({seg2}), .SJW({sjw})) {node}({});", wiring.join(", ")).unwrap();
     }
     let txs: Vec<&'static str> = nodes.iter().map(|node| named("tx", node)).collect();
+    // One node: its own, and 1.
+    let mut txs = txs;
+    if txs.len() == 1 {
+        nets.push(("one", 1));
+        instances.push(("one", "const", vec![("VALUE", 1)], vec![("Y", "one")]));
+        writeln!(verilog, "  wire one = 1;").unwrap();
+        txs.push("one");
+    }
     let letters = ["A", "B", "C", "D"];
     instances.push((
         "line",
         "and",
-        vec![("INPUTS", nodes.len() as u64)],
+        vec![("INPUTS", txs.len() as u64)],
         txs.iter()
             .zip(letters)
             .map(|(tx, letter)| (letter, *tx))
@@ -1585,7 +1613,7 @@ fn can_bus_top(
         name,
         inputs,
         outputs,
-        nets: vec![],
+        nets,
         instances,
         verilog,
     }
@@ -1837,80 +1865,6 @@ fn can_frames_of_every_kind() {
     );
 }
 
-/// A frame with a bit of its data turned dominant on the bus: its CRC
-/// wrong at both receivers, it is not acknowledged, nor received, and its
-/// sender is done with it unacknowledged.
-#[test]
-#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
-fn can_frame_hit_on_the_bus_is_not_acknowledged() {
-    let setting = [1, 5, 2, 1];
-    let bit = 8;
-    // A frame whose data goes 0101...: a 1 turned 0 makes three alike,
-    // and the stuffing stays as it was.
-    let frame = Frame {
-        id: 0x2a5,
-        ext: false,
-        rtr: false,
-        dlc: 8,
-        data: 0x5555_5555_5555_5555,
-    };
-    let mut top = can_bus_top("can_hit", &["a", "b", "c"], setting);
-    top.inputs.push(("noise", 1));
-    if let Some((_, _, params, conn)) = top.instances.iter_mut().find(|(name, ..)| *name == "line")
-    {
-        params[0].1 += 1;
-        conn.insert(conn.len() - 1, ("D", "noise"));
-    }
-    top.verilog = top
-        .verilog
-        .replace("assign bus = ", "assign bus = noise & ");
-    let quiet = |steps: &mut Vec<Vec<(&'static str, u64)>>| {
-        for step in steps.iter_mut() {
-            step.push(("noise", 1));
-        }
-    };
-    // Once as it is, to find a recessive bit in the middle of the data.
-    let mut steps = can_frames_stimulus(&[("a", frame)], bit);
-    quiet(&mut steps);
-    steps.extend(std::iter::repeat_n(vec![("noise", 1)], 40 * bit));
-    let values = run(&top, &steps);
-    let start = values
-        .windows(2)
-        .position(|pair| pair[0]["bus"] == 1 && pair[1]["bus"] == 0)
-        .unwrap()
-        + 1;
-    // The 33rd bit of the data, past the header's 19 and its stuff bits:
-    // the start of a recessive bit, half way into the data.
-    let from = start + (19 + 32) * bit;
-    let at = (from..from + 4 * bit)
-        .find(|cycle| {
-            values[cycle - 1]["bus"] == 0 && (*cycle..cycle + bit).all(|at| values[at]["bus"] == 1)
-        })
-        .unwrap();
-    // Then again with that bit hit.
-    for step in &mut steps[at + 2..at + bit - 2] {
-        step.retain(|(name, _)| *name != "noise");
-        step.push(("noise", 0));
-    }
-    let values = run(&top, &steps);
-    for node in ["b", "c"] {
-        let pin = format!("rx_valid_{node}");
-        assert!(
-            values.iter().all(|each| each[pin.as_str()] == 0),
-            "{node} took a frame with its CRC wrong"
-        );
-    }
-    let done: Vec<u64> = values
-        .iter()
-        .filter(|each| each["tx_done_a"] == 1)
-        .map(|each| each["acked_a"])
-        .collect();
-    assert_eq!(done, [0], "a done, not acknowledged");
-    println!(
-        "can frames: one hit on the bus, its CRC wrong at both receivers, not acknowledged nor taken, the same as Verilog under Icarus"
-    );
-}
-
 // ---- P4c: arbitration ----
 
 impl Frame {
@@ -2085,5 +2039,489 @@ fn can_arbitration_won_and_lost() {
     println!(
         "can arbitration: {count} frames in {} groups sent at once, on the bus in the order of their arbitration, each loser receiving the winner's and sending its own after, the same as Verilog under Icarus",
         groups.len()
+    );
+}
+
+// ---- P4d: errors ----
+
+/// What a node said of errors, in order: the code of each.
+fn can_errors(values: &[BTreeMap<&'static str, u64>], node: &str) -> Vec<u64> {
+    let (error, code) = (format!("error_{node}"), format!("err_code_{node}"));
+    values
+        .iter()
+        .filter(|each| each[error.as_str()] == 1)
+        .map(|each| each[code.as_str()])
+        .collect()
+}
+
+/// The frames a node received.
+fn can_received(values: &[BTreeMap<&'static str, u64>], node: &str) -> Vec<Frame> {
+    let pin = |pin: &str| -> String { format!("{pin}_{node}") };
+    values
+        .iter()
+        .filter(|each| each[pin("rx_valid").as_str()] == 1)
+        .map(|each| Frame {
+            id: each[pin("rx_id").as_str()] as u32,
+            ext: each[pin("rx_ext").as_str()] == 1,
+            rtr: each[pin("rx_rtr").as_str()] == 1,
+            dlc: each[pin("rx_dlc").as_str()] as u8,
+            data: each[pin("rx_data").as_str()],
+        })
+        .collect()
+}
+
+/// A frame from a, its data 0101..., and the cycle where a recessive bit
+/// of its data starts, half way in: a 1 turned 0 there makes three alike,
+/// and the stuffing stays as it was.
+fn can_hit_frame(top: &Top, bit: usize) -> (Frame, Vec<Vec<(&'static str, u64)>>, usize) {
+    let frame = Frame {
+        id: 0x2a5,
+        ext: false,
+        rtr: false,
+        dlc: 8,
+        data: 0x5555_5555_5555_5555,
+    };
+    let mut steps = can_frames_stimulus(&[("a", frame)], bit);
+    steps.extend(std::iter::repeat_with(Vec::new).take(200 * bit));
+    let values = run(top, &steps);
+    let start = values
+        .windows(2)
+        .position(|pair| pair[0]["bus"] == 1 && pair[1]["bus"] == 0)
+        .unwrap()
+        + 1;
+    let from = start + (19 + 32) * bit;
+    let at = (from..from + 4 * bit)
+        .find(|cycle| {
+            values[cycle - 1]["bus"] == 0 && (*cycle..cycle + bit).all(|at| values[at]["bus"] == 1)
+        })
+        .unwrap();
+    (frame, steps, at)
+}
+
+/// Makes what `nodes` read dominant for the bit from `at`, all but its
+/// first cycle and its last.
+fn can_hit(steps: &mut [Vec<(&'static str, u64)>], at: usize, bit: usize, nodes: &[&'static str]) {
+    for step in &mut steps[at + 1..at + bit - 1] {
+        for node in nodes {
+            step.push((Box::leak(format!("hit_{node}").into_boxed_str()), 1));
+        }
+    }
+    for node in nodes {
+        steps[at + bit - 1].push((Box::leak(format!("hit_{node}").into_boxed_str()), 0));
+    }
+}
+
+/// The last value of an output.
+fn can_last(values: &[BTreeMap<&'static str, u64>], name: &str) -> u64 {
+    values.last().unwrap()[name]
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_errors_a_bit_hit_on_the_bus() {
+    // A bit of the data turned dominant at every node: the sender reads
+    // other than it sent, a bit error; its error flag is six dominant, a
+    // stuff error at the others; it sends the frame again.
+    let bit = 8;
+    let top = can_bus_top("can_hit_all", &["a", "b", "c"], [1, 5, 2, 1]);
+    let (frame, mut steps, at) = can_hit_frame(&top, bit);
+    can_hit(&mut steps, at, bit, &["a", "b", "c"]);
+    let values = run(&top, &steps);
+    assert_eq!(can_errors(&values, "a"), [1], "a: a bit error");
+    assert_eq!(can_errors(&values, "b"), [2], "b: a stuff error");
+    assert_eq!(can_errors(&values, "c"), [2], "c: a stuff error");
+    for node in ["b", "c"] {
+        assert_eq!(
+            can_received(&values, node),
+            [frame.received()],
+            "{node}: the frame once, sent again"
+        );
+    }
+    let done: Vec<u64> = values
+        .iter()
+        .filter(|each| each["tx_done_a"] == 1)
+        .map(|each| each["acked_a"])
+        .collect();
+    assert_eq!(done, [1], "a done once, acknowledged");
+    // 8 for the sender's error, less 1 for the frame sent; 1 for each
+    // receiver's, less 1 for the frame received.
+    assert_eq!(
+        (
+            can_last(&values, "tec_a"),
+            can_last(&values, "rec_b"),
+            can_last(&values, "rec_c")
+        ),
+        (7, 0, 0)
+    );
+    println!(
+        "can errors: a bit hit at every node, a bit error at the sender and stuff errors at the others, the frame sent again and received once, the counts 7, 0 and 0, the same as Verilog under Icarus"
+    );
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_errors_the_crc_wrong_at_one_receiver() {
+    // A bit turned at c alone: its CRC wrong, it says so after the
+    // acknowledge delimiter; its flag, in the end of frame, a form error at
+    // a and b; the frame sent again.
+    let bit = 8;
+    let top = can_bus_top("can_hit_c", &["a", "b", "c"], [1, 5, 2, 1]);
+    let (frame, mut steps, at) = can_hit_frame(&top, bit);
+    can_hit(&mut steps, at, bit, &["c"]);
+    let values = run(&top, &steps);
+    assert_eq!(can_errors(&values, "c"), [5], "c: a CRC error");
+    assert_eq!(can_errors(&values, "a"), [3], "a: a form error");
+    assert_eq!(can_errors(&values, "b"), [3], "b: a form error");
+    for node in ["b", "c"] {
+        assert_eq!(
+            can_received(&values, node),
+            [frame.received()],
+            "{node}: the frame once"
+        );
+    }
+    // c, its flag first, finds the others' still dominant after it: 1 and
+    // 8 more, less 1 for the frame received again.
+    assert_eq!(
+        (
+            can_last(&values, "tec_a"),
+            can_last(&values, "rec_b"),
+            can_last(&values, "rec_c")
+        ),
+        (7, 0, 8)
+    );
+    println!(
+        "can errors: a bit hit at one receiver, a CRC error there and form errors at the others, the frame sent again, the counts 7, 0 and 8, the same as Verilog under Icarus"
+    );
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_errors_alone_to_error_passive() {
+    // No one to acknowledge: each time an acknowledge error, 8 more, to
+    // 128; error passive, it is not counted, and the sender waits eight
+    // bits more before each try.
+    let bit = 8;
+    let top = can_bus_top("can_alone", &["a"], [1, 5, 2, 1]);
+    let frame = Frame {
+        id: 0x0f0,
+        ext: false,
+        rtr: false,
+        dlc: 1,
+        data: 0x3c00_0000_0000_0000,
+    };
+    let mut steps = can_frames_stimulus(&[("a", frame)], bit);
+    steps.extend(std::iter::repeat_with(Vec::new).take(25 * 90 * bit));
+    let values = run(&top, &steps);
+    let errors: Vec<usize> = values
+        .iter()
+        .enumerate()
+        .filter(|(_, each)| each["error_a"] == 1)
+        .map(|(at, _)| at)
+        .collect();
+    assert!(errors.len() >= 24, "{} tries", errors.len());
+    assert!(
+        can_errors(&values, "a").iter().all(|code| *code == 4),
+        "acknowledge errors"
+    );
+    let counts: Vec<u64> = errors.iter().map(|at| values[*at]["tec_a"]).collect();
+    let expected: Vec<u64> = (1..=errors.len() as u64)
+        .map(|tries| (8 * tries).min(128))
+        .collect();
+    assert_eq!(counts, expected, "8 a try, to 128");
+    for at in &errors {
+        assert_eq!(
+            values[*at]["passive_a"],
+            u64::from(values[*at]["tec_a"] >= 128),
+            "error passive over 127"
+        );
+    }
+    // The time from one try to the next: the same while active, and eight
+    // bits more from the try that made it passive.
+    let gaps: Vec<usize> = errors.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let active = gaps[0];
+    for (number, gap) in gaps.iter().enumerate() {
+        let passive = number + 1 >= 16;
+        assert_eq!(
+            *gap,
+            active + if passive { 8 * bit } else { 0 },
+            "the gap after try {}",
+            number + 1
+        );
+    }
+    assert!(
+        values
+            .iter()
+            .all(|each| each["bus_off_a"] == 0 && each["tx_done_a"] == 0)
+    );
+    println!(
+        "can errors: a sender alone, {} acknowledge errors, 8 each to 128 and no more, error passive, eight bits more between tries after, never bus off, the same as Verilog under Icarus",
+        errors.len()
+    );
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_errors_bus_off_and_back() {
+    // a reads the bus a bit late, while fault: its own bits come back the
+    // bit before, a bit error each try, passive or not, 8 more each, to
+    // bus off. Then the fault is gone: a sends nothing until it has seen
+    // 128 times eleven bits recessive, and comes back with both counts 0,
+    // and its frame goes.
+    let bit = 8usize;
+    let mut top = can_bus_top("can_off", &["a", "b", "c"], [1, 5, 2, 1]);
+    top.inputs.push(("fault", 1));
+    let late: Vec<&'static str> = (0..8)
+        .map(|k| -> &'static str { Box::leak(format!("late{k}").into_boxed_str()) })
+        .collect();
+    for (k, name) in late.iter().enumerate() {
+        top.nets.push((name, 1));
+        let from = if k == 0 { "bus" } else { late[k - 1] };
+        top.instances.push((
+            name,
+            "reg",
+            vec![("RESET_VALUE", 1)],
+            vec![("CLK", "clk"), ("D", from), ("RST", "rst"), ("Q", name)],
+        ));
+    }
+    top.nets.push(("seen_a", 1));
+    top.instances.push((
+        "seen_a",
+        "mux",
+        vec![],
+        vec![
+            ("A", "rx_a"),
+            ("B", late[7]),
+            ("S", "fault"),
+            ("Y", "seen_a"),
+        ],
+    ));
+    if let Some((_, _, _, conn)) = top
+        .instances
+        .iter_mut()
+        .find(|(name, of, ..)| *name == "a" && *of == "can_controller")
+    {
+        for (pin, on) in conn.iter_mut() {
+            if *pin == "rx" {
+                *on = "seen_a";
+            }
+        }
+    }
+    top.verilog = top
+        .verilog
+        .replacen(" a(clk, rst, rx_a,", " a(clk, rst, seen_a,", 1);
+    top.verilog.push_str("  reg [7:0] late;\n  always @(posedge clk) if (rst) late <= 8'hff; else late <= {late[6:0], bus};\n  wire seen_a = fault ? late[7] : rx_a;\n");
+    // Identifier 0: the first bits dominant, then a stuff bit; the first
+    // error after arbitration is won.
+    let frame = Frame {
+        id: 0,
+        ext: false,
+        rtr: false,
+        dlc: 8,
+        data: u64::MAX,
+    };
+    let mut steps = can_frames_stimulus(&[("a", frame)], bit);
+    steps[0].push(("fault", 1));
+    let fault_until = 10_000;
+    steps.extend(
+        std::iter::repeat_with(Vec::new).take(fault_until + 1408 * bit + 400 * bit - steps.len()),
+    );
+    steps[fault_until].push(("fault", 0));
+    let values = run(&top, &steps);
+    let codes = can_errors(&values, "a");
+    let errors: Vec<usize> = values
+        .iter()
+        .enumerate()
+        .filter(|(_, each)| each["error_a"] == 1)
+        .map(|(at, _)| at)
+        .collect();
+    let counts: Vec<u64> = errors.iter().map(|at| values[*at]["tec_a"]).collect();
+    assert_eq!(
+        counts,
+        (1..=32).map(|tries| 8 * tries).collect::<Vec<u64>>(),
+        "8 a try, passive or not, to 256"
+    );
+    assert!(codes.iter().all(|code| *code == 1), "bit errors");
+    let off: Vec<usize> = values
+        .iter()
+        .enumerate()
+        .filter(|(_, each)| each["bus_off_a"] == 1)
+        .map(|(at, _)| at)
+        .collect();
+    let (first, last) = (off[0], *off.last().unwrap());
+    assert_eq!(off.len(), last - first + 1, "bus off once");
+    assert!(
+        first > errors[31] && first < fault_until,
+        "bus off after the 32nd"
+    );
+    assert!(
+        (first..=last).all(|at| values[at]["tx_a"] == 1),
+        "sending nothing while bus off"
+    );
+    let length = last - first + 1;
+    assert!(
+        length.abs_diff(1408 * bit) <= bit,
+        "bus off for 128 times eleven bits: {length} cycles"
+    );
+    assert_eq!(
+        (values[last + 1]["tec_a"], values[last + 1]["rec_a"]),
+        (0, 0),
+        "both counts 0 after"
+    );
+    let done: Vec<u64> = values
+        .iter()
+        .filter(|each| each["tx_done_a"] == 1)
+        .map(|each| each["acked_a"])
+        .collect();
+    assert_eq!(done, [1], "a done once, acknowledged");
+    for node in ["b", "c"] {
+        assert_eq!(
+            can_received(&values, node),
+            [frame.received()],
+            "{node}: the frame once"
+        );
+        assert!(
+            values
+                .iter()
+                .any(|each| each[format!("passive_{node}").as_str()] == 1),
+            "{node} error passive on the way"
+        );
+        assert_eq!(
+            can_last(&values, &format!("rec_{node}")),
+            127,
+            "{node}: brought down to 127 by the frame"
+        );
+    }
+    println!(
+        "can errors: a sender reading late, 32 bit errors, bus off for {length} cycles (128 times eleven bits), back with its counts 0 and its frame sent, the same as Verilog under Icarus"
+    );
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_errors_at_the_sixth_bit_of_the_end_of_frame() {
+    // b reads the sixth bit of the end of frame dominant: a form error,
+    // and the frame is not b's. a and c have it by then: for them the
+    // seventh bit dominant, b's flag, is an overload, no error, and a
+    // sends no more. So b alone misses the frame, as the
+    // standard has it.
+    let bit = 8;
+    let top = can_bus_top("can_eof6", &["a", "b", "c"], [1, 5, 2, 1]);
+    let frame = Frame {
+        id: 0x111,
+        ext: false,
+        rtr: false,
+        dlc: 1,
+        data: 0x8800_0000_0000_0000,
+    };
+    let mut steps = can_frames_stimulus(&[("a", frame)], bit);
+    steps.extend(std::iter::repeat_with(Vec::new).take(60 * bit));
+    let values = run(&top, &steps);
+    let done = values
+        .iter()
+        .position(|each| each["tx_done_a"] == 1)
+        .unwrap();
+    // The seventh bit sampled two cycles before done; the sixth a bit
+    // before that.
+    let at = done - 2 - bit - bit / 2;
+    can_hit(&mut steps, at, bit, &["b"]);
+    let values = run(&top, &steps);
+    assert_eq!(can_errors(&values, "b"), [3], "b: a form error");
+    assert!(
+        can_errors(&values, "a").is_empty() && can_errors(&values, "c").is_empty(),
+        "no error at a or c"
+    );
+    assert!(can_received(&values, "b").is_empty(), "the frame not b's");
+    assert_eq!(can_received(&values, "c"), [frame.received()], "c has it");
+    assert_eq!(
+        values.iter().filter(|each| each["tx_done_a"] == 1).count(),
+        1,
+        "a sends it once"
+    );
+    println!(
+        "can errors: the sixth bit of the end of frame dominant at one receiver, a form error there, the frame its loss alone, the same as Verilog under Icarus"
+    );
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_errors_a_receiver_counts_no_further() {
+    // b's input glitched every 25 bits: each a start of frame that is
+    // not, and an error; rec climbs past 127, error passive, and stops at
+    // 256 (8 more at most, for a dominant bit after its flag).
+    let bit = 8;
+    let top = can_bus_top("can_noisy", &["a", "b"], [1, 5, 2, 1]);
+    let mut steps: Vec<Vec<(&'static str, u64)>> = vec![vec![("rst", 1)]; 4];
+    steps.push(vec![("rst", 0)]);
+    steps.extend(std::iter::repeat_with(Vec::new).take(320 * 25 * bit));
+    let glitches: Vec<usize> = (1..300).map(|k| 40 * bit + k * 25 * bit).collect();
+    for at in &glitches {
+        can_hit(&mut steps, *at, bit, &["b"]);
+    }
+    let values = run(&top, &steps);
+    let most = values.iter().map(|each| each["rec_b"]).max().unwrap();
+    assert!(
+        (256..=263).contains(&most),
+        "rec at most 263, and to 256: {most}"
+    );
+    assert!(values.iter().all(|each| each["rec_b"] <= 263));
+    assert_eq!(can_last(&values, "passive_b"), 1, "b error passive");
+    assert!(
+        values.iter().all(|each| each["bus_off_b"] == 0),
+        "a receiver is never bus off"
+    );
+    println!(
+        "can errors: a receiver glitched {} times, rec to {most} and no further, error passive, never bus off, the same as Verilog under Icarus",
+        glitches.len()
+    );
+}
+
+#[test]
+#[ignore = "needs iverilog; run with `cargo xtask blocks`"]
+fn can_overload_in_the_intermission() {
+    // b reads the first bit of the intermission dominant: an overload, its
+    // flag of six dominant an overload at a and c as well; no error
+    // anywhere, and the frame, already had, stays had.
+    let bit = 8;
+    let top = can_bus_top("can_overload", &["a", "b", "c"], [1, 5, 2, 1]);
+    let frame = Frame {
+        id: 0x222,
+        ext: false,
+        rtr: false,
+        dlc: 1,
+        data: 0x4400_0000_0000_0000,
+    };
+    let mut steps = can_frames_stimulus(&[("a", frame)], bit);
+    steps.extend(std::iter::repeat_with(Vec::new).take(60 * bit));
+    let values = run(&top, &steps);
+    let done = values
+        .iter()
+        .position(|each| each["tx_done_a"] == 1)
+        .unwrap();
+    // The last bit of the end of frame sampled two cycles before done;
+    // the intermission's first a bit after.
+    let at = done - 2 + bit - bit / 2;
+    can_hit(&mut steps, at, bit, &["b"]);
+    let values = run(&top, &steps);
+    for node in ["a", "b", "c"] {
+        assert!(can_errors(&values, node).is_empty(), "no error at {node}");
+    }
+    for node in ["b", "c"] {
+        assert_eq!(
+            can_received(&values, node),
+            [frame.received()],
+            "{node} has the frame once"
+        );
+    }
+    // The overload flags, on the bus: dominant after the frame's end.
+    let dominant = values[done + bit..done + 12 * bit]
+        .iter()
+        .filter(|each| each["bus"] == 0)
+        .count();
+    assert!(
+        dominant >= 6 * bit,
+        "overload flags on the bus: {dominant} cycles dominant"
+    );
+    println!(
+        "can errors: the first bit of the intermission dominant at one receiver, overload flags from all, no error, the frame had once, the same as Verilog under Icarus"
     );
 }

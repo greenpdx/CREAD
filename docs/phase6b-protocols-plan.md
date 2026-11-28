@@ -12,7 +12,7 @@ and is checked against it under Icarus on every port. And each is checked talkin
 itself: a UART's sender to its receiver, an SPI master to a slave, an I2C master to a
 slave, CAN controllers to each other on one bus.
 
-Status: P1 to P3 done; of P4, P4a to P4c done.
+Status: done, P1 to P4.
 
 ## A line that is shared
 
@@ -227,3 +227,48 @@ synchronises to it, and starts its own there.
 | Groups of frames sent at once by two or three nodes: identifiers apart at the first bit and at the last; three at once; data before remote of the same identifier; standard before extended of the same base (RTR before SRR, and IDE); extended apart in the last 18 bits and at RTR; groups of three at random: 35 frames in 14 groups, on the bus in the order of their arbitration bits (worked out by the test), each node receiving the others' in that order, each sender done once a frame and acknowledged, having lost once to each frame of its group before its own, every cycle the same as the Verilog under Icarus | `creda_live/tests/protocols.rs`, in `cargo xtask blocks` |
 
 Deliberate breaks: 8, each caught.
+
+## P4d: done, errors and their counting
+
+Errors, each found where the standard has it, with `error` for a cycle and `err_code`:
+a bit read other than the sender sent, outside arbitration and the acknowledge slot (1);
+six bits alike where stuffing is (2); a fixed bit dominant, the CRC's delimiter, the
+acknowledge's, the end of frame's first six (3); no acknowledge (4); the CRC wrong, said
+after the acknowledge delimiter (5).
+
+- An error flag follows, from the next bit: six bits dominant while error active,
+  recessive while passive; then a wait for the bus recessive, the first bit of the
+  delimiter, and seven more: eight in all. A dominant bit in the delimiter is a form error.
+  A sender sends its frame again.
+- The counts: a sender's error adds 8 to `tec`, but not for no acknowledge while passive; a
+  receiver's adds 1 to `rec`, and 8 more if the bus is dominant just after its own flag. A
+  frame sent takes 1 from `tec`; one received, 1 from `rec`, or brings it down to 127 if
+  over. `rec` stops at 256 (263 at most, the 8).
+- Over 127, either, the node is error passive (`passive`): its flag recessive, and after
+  sending, eight bits more before it sends again. `tec` over 255, it is bus off
+  (`bus_off`), sending nothing, until it has seen 128 times eleven bits recessive; then
+  error active, both counts 0, and its frame goes.
+- An overload: the last bit of the end of frame dominant, or either of the first two of the
+  intermission. A flag of six bits dominant, from every node, and the same delimiter;
+  nothing counted. The third bit of the intermission dominant is a start of frame.
+- Not done: the counting of each eight dominant bits after an error flag; the passive flag
+  ends after six bits, not after six alike.
+
+| Check | Where |
+| --- | --- |
+| Against their Verilog through the library's top: two controllers sending at random, a's counts out | `cargo xtask library`: 690 signals |
+| A bit of the data hit at every node: a bit error at the sender, stuff errors at the others (its flag six alike), the frame sent again and received once, the counts 7, 0 and 0 | `creda_live/tests/protocols.rs`, in `cargo xtask blocks` |
+| A bit hit at one receiver: a CRC error there, form errors at the others (its flag in their end of frame), the frame sent again, the counts 7, 0 and 8 (the receiver hit flagged first, and found the others' flags after its own) | the same |
+| A sender alone: an acknowledge error each try, 8 more each, to 128; then error passive and no more, and eight bits more between tries; never bus off | the same |
+| A sender reading the bus a bit late: a bit error each try, passive or not, 32 to bus off; sending nothing for 128 times eleven bits (11263 cycles); back with its counts 0, the fault gone, and its frame sent; the others brought from passive to 127 by it | the same |
+| The sixth bit of the end of frame dominant at one receiver: a form error there and the frame its loss alone; at the others its flag an overload, no error, and the sender done | the same |
+| The first bit of the intermission dominant at one receiver: overload flags from all, no error, the frame had once | the same |
+| A receiver glitched 299 times: its count to 256 and no further, error passive, never bus off | the same |
+
+The checks found two things missing, both added: overload frames, as a receiver's error flag
+in the last bit of the end of frame ran on into the intermission, which the others took
+for a start of frame; and the hits were first a cycle short of a receiver's sample point.
+
+Deliberate breaks: 19. Fifteen at first; two missed, the sixth bit of the end of frame and
+`rec` past 256, which no check reached, took the tests of them; two more for overloads, one
+missed until the intermission's test.

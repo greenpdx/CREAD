@@ -224,20 +224,46 @@ endmodule
 // first byte in bits 63 to 56. Sending the identifier, RTR, SRR or IDE,
 // a node that sends recessive and reads dominant has lost to a frame
 // before its own (lost): it receives that frame, and sends its own
-// again when the bus is idle. A bit is acted on the cycle after its
-// sample, so SEG2 is to be two cycles or more.
+// again when the bus is idle.
+//
+// Errors: a bit read other than the sender sent (1), six alike (2), a
+// fixed bit dominant (3), no acknowledge (4), the CRC wrong (5, after the
+// acknowledge delimiter). The node says so (error, err_code) and sends an
+// error flag, six bits dominant while error active, recessive while error
+// passive; then it waits for the bus to be recessive, and the delimiter,
+// eight bits recessive in all. A sender sends its frame again. The
+// counts: a sender's error adds 8 to tec, but not for no acknowledge
+// while passive; a receiver's adds 1 to rec, and 8 more if the bus is
+// dominant just after its own flag; a frame sent takes 1 from tec, one
+// received 1 from rec (or brings it down to 127). Over 127, either,
+// the node is error passive: its flag is recessive, and after sending it
+// waits eight bits more before it sends again. tec over 255, it is bus
+// off, and sends nothing until it has seen 128 times eleven bits
+// recessive; then it is error active, both counts 0. The last bit of the
+// end of frame dominant, or either of the first two of the intermission,
+// is an overload: a flag of six bits dominant and the same delimiter,
+// nothing counted; the third dominant is a start of frame. Not here: the
+// counting of dominant bits after an error flag, and the passive flag's
+// end at six bits alike (it is six bits).
+//
+// A bit is acted on the cycle after its sample, so SEG2 is to be two
+// cycles or more.
 module can_controller #(parameter BRP = 1, parameter SEG1 = 5, parameter SEG2 = 2, parameter SJW = 1) (
     input clk, input rst, input rx, input send, input [28:0] tx_id, input tx_ext, input tx_rtr,
     input [3:0] tx_dlc, input [63:0] tx_data,
     output tx, output busy, output reg tx_done, output reg acked, output reg lost, output reg rx_valid,
     output reg [28:0] rx_id, output reg rx_ext, output reg rx_rtr, output reg [3:0] rx_dlc,
-    output [63:0] rx_data);
+    output [63:0] rx_data,
+    output reg error, output reg [2:0] err_code, output reg [8:0] tec, output reg [8:0] rec,
+    output passive, output bus_off);
   localparam IDLE = 0, ID_A = 1, RTR_A = 2, IDE = 3, ID_B = 4, RTR_B = 5, RES = 6, DLC = 7, DATA = 8,
-             CRC = 9, CRC_DELIM = 10, ACK_SLOT = 11, ACK_DELIM = 12, EOF = 13, IFS = 14;
-  reg [3:0] state, next;
+             CRC = 9, CRC_DELIM = 10, ACK_SLOT = 11, ACK_DELIM = 12, EOF = 13, IFS = 14,
+             ERR_FLAG = 15, ERR_WAIT = 16, ERR_DELIM = 17, SUSPEND = 18, BUS_OFF = 19,
+             OVL_FLAG = 20, OVL_WAIT = 21, OVL_DELIM = 22;
+  reg [4:0] state, next;
   wire value, at_sample, bit_start;
   reg tx_bit;
-  wire hard = state == IDLE;
+  wire hard = state == IDLE || state == SUSPEND;
   can_timing #(.BRP(BRP), .SEG1(SEG1), .SEG2(SEG2), .SJW(SJW)) timing (.clk(clk), .rst(rst), .rx(rx),
       .tx_bit(tx_bit), .hard(hard), .tx(tx), .value(value), .sample(at_sample), .bit_start(bit_start));
   // A bit is acted on the cycle after it is sampled, as value holds it.
@@ -251,7 +277,7 @@ module can_controller #(parameter BRP = 1, parameter SEG1 = 5, parameter SEG2 = 
     if (rst) begin last <= 1; run <= 0; end
     else if (sample) begin last <= value; run <= value == last ? run + 1 : 1; end
   // The frame to send, taken by send, and shifted out from the top.
-  reg pending, sending, ok;
+  reg pending, sending, was_tx, ok;
   reg [102:0] image, shifter;
   wire take = send && !pending;
   wire [102:0] image_in = tx_ext
@@ -272,79 +298,157 @@ module can_controller #(parameter BRP = 1, parameter SEG1 = 5, parameter SEG2 = 
   // The bytes received, each in a lane of its own, the first the top.
   reg [7:0] lane0, lane1, lane2, lane3, lane4, lane5, lane6, lane7;
   assign rx_data = {lane0, lane1, lane2, lane3, lane4, lane5, lane6, lane7};
+  // The counts of errors, and what they make the node.
+  reg [6:0] seq;
+  assign passive = tec > 127 || rec > 127;
+  assign bus_off = state == BUS_OFF;
   // What the state does, as a bit is sampled.
   reg count, clear, shift, begin_tx, frame_clear, id_shift, rtr_take, ide_take, dlc_shift, data_shift,
-      store, check, ack_take, done_tx, valid_rx, lose;
+      store, check, ack_take, done_tx, valid_rx, lose, err, rec_up8, forget, seq_up, seq_clear, recover;
+  reg [2:0] code;
   wire s = sample && !stuff;
   wire txb = !sending || (stuff && !last) || (!stuff && top);
+  // Errors: a bit other than sent (in arbitration, only dominant sent and
+  // recessive read, and a stuff bit), six alike.
+  wire bit_err = sending && sample && tx != value;
+  wire arb_bit_err = sending && sample && (stuff ? tx != value : !tx && value);
+  wire stuff_err = sample && stuff && value == last;
   always @* begin
-    next = state; tx_bit = 1;
+    next = state; tx_bit = 1; code = 0;
     {count, clear, shift, begin_tx, frame_clear, id_shift, rtr_take, ide_take, dlc_shift, data_shift,
-     store, check, ack_take, done_tx, valid_rx, crc_clear, crc_en, lose} = 0;
+     store, check, ack_take, done_tx, valid_rx, crc_clear, crc_en, lose, err, rec_up8, forget, seq_up,
+     seq_clear, recover} = 0;
     case (state)
       IDLE: begin
         tx_bit = !pending; crc_clear = 1; begin_tx = bit_start && pending;
         if (sample && !value) begin next = ID_A; frame_clear = 1; shift = 1; clear = 1; end
       end
-      ID_A: begin
-        tx_bit = txb; lose = s && sending && tx && !value;
-        if (s) begin shift = 1; crc_en = 1; id_shift = 1; if (n == 10) begin next = RTR_A; clear = 1; end else count = 1; end
-      end
-      RTR_A: begin tx_bit = txb; lose = s && sending && tx && !value; if (s) begin next = IDE; shift = 1; crc_en = 1; rtr_take = 1; end end
-      IDE: begin
-        tx_bit = txb; lose = s && sending && tx && !value;
-        if (s) begin next = value ? ID_B : RES; shift = 1; crc_en = 1; ide_take = 1; clear = 1; end
-      end
-      ID_B: begin
-        tx_bit = txb; lose = s && sending && tx && !value;
-        if (s) begin shift = 1; crc_en = 1; id_shift = 1; if (n == 17) begin next = RTR_B; clear = 1; end else count = 1; end
-      end
-      RTR_B: begin tx_bit = txb; lose = s && sending && tx && !value; if (s) begin next = RES; shift = 1; crc_en = 1; rtr_take = 1; clear = 1; end end
-      RES: begin
+      ID_A, RTR_A, IDE, ID_B, RTR_B: begin
         tx_bit = txb;
-        if (s) begin shift = 1; crc_en = 1; if (!rx_ext || n == 1) begin next = DLC; clear = 1; end else count = 1; end
-      end
-      DLC: begin
-        tx_bit = txb;
-        // After the last bit of the DLC, the data, or none: remote, or a
-        // DLC of 0 (its last bit the one just read).
-        if (s) begin
-          shift = 1; crc_en = 1; dlc_shift = 1;
-          if (n == 3) begin next = rx_rtr || (rx_dlc[2:0] == 0 && !value) ? CRC : DATA; clear = 1; end
-          else count = 1;
+        if (arb_bit_err) begin next = ERR_FLAG; err = 1; code = 1; clear = 1; end
+        else if (stuff_err) begin next = ERR_FLAG; err = 1; code = 2; clear = 1; end
+        else begin
+          lose = s && sending && tx && !value;
+          if (s) begin
+            shift = 1; crc_en = 1;
+            case (state)
+              ID_A: begin id_shift = 1; if (n == 10) begin next = RTR_A; clear = 1; end else count = 1; end
+              RTR_A: begin next = IDE; rtr_take = 1; end
+              IDE: begin next = value ? ID_B : RES; ide_take = 1; clear = 1; end
+              ID_B: begin id_shift = 1; if (n == 17) begin next = RTR_B; clear = 1; end else count = 1; end
+              default: begin next = RES; rtr_take = 1; clear = 1; end
+            endcase
+          end
         end
       end
-      DATA: begin
-        tx_bit = txb;
-        if (s) begin
-          shift = 1; crc_en = 1; data_shift = 1; store = n[2:0] == 7;
-          if (n + 1 == lenbits) begin next = CRC; clear = 1; end else count = 1;
-        end
-      end
-      CRC: begin
-        tx_bit = !sending || (stuff && !last) || (!stuff && crc_top);
-        if (s) begin crc_en = 1; if (n == 14) begin next = CRC_DELIM; clear = 1; end else count = 1; end
+      RES, DLC, DATA, CRC: begin
+        tx_bit = state == CRC ? !sending || (stuff && !last) || (!stuff && crc_top) : txb;
+        if (bit_err) begin next = ERR_FLAG; err = 1; code = 1; clear = 1; end
+        else if (stuff_err) begin next = ERR_FLAG; err = 1; code = 2; clear = 1; end
+        else if (s)
+          case (state)
+            RES: begin
+              shift = 1; crc_en = 1;
+              if (!rx_ext || n == 1) begin next = DLC; clear = 1; end else count = 1;
+            end
+            // After the last bit of the DLC, the data, or none: remote, or
+            // a DLC of 0 (its last bit the one just read).
+            DLC: begin
+              shift = 1; crc_en = 1; dlc_shift = 1;
+              if (n == 3) begin next = rx_rtr || (rx_dlc[2:0] == 0 && !value) ? CRC : DATA; clear = 1; end
+              else count = 1;
+            end
+            DATA: begin
+              shift = 1; crc_en = 1; data_shift = 1; store = n[2:0] == 7;
+              if (n + 1 == lenbits) begin next = CRC; clear = 1; end else count = 1;
+            end
+            default: begin crc_en = 1; if (n == 14) begin next = CRC_DELIM; clear = 1; end else count = 1; end
+          endcase
       end
       CRC_DELIM: begin
         tx_bit = !sending || !stuff || !last;
-        if (s) begin next = ACK_SLOT; check = 1; end
+        if (bit_err) begin next = ERR_FLAG; err = 1; code = 1; clear = 1; end
+        else if (stuff_err) begin next = ERR_FLAG; err = 1; code = 2; clear = 1; end
+        else if (s && !value) begin next = ERR_FLAG; err = 1; code = 3; clear = 1; end
+        else if (s) begin next = ACK_SLOT; check = 1; end
       end
-      ACK_SLOT: begin tx_bit = sending || !ok; if (sample) begin next = ACK_DELIM; ack_take = 1; end end
-      ACK_DELIM: if (sample) begin next = EOF; clear = 1; end
+      ACK_SLOT: begin
+        tx_bit = sending || !ok;
+        if (sending && sample && value) begin next = ERR_FLAG; err = 1; code = 4; clear = 1; end
+        else if (sample) begin next = ACK_DELIM; ack_take = 1; end
+      end
+      ACK_DELIM:
+        if (sample && !sending && !ok) begin next = ERR_FLAG; err = 1; code = 5; clear = 1; end
+        else if (sample && !value) begin next = ERR_FLAG; err = 1; code = 3; clear = 1; end
+        else if (sample) begin next = EOF; clear = 1; end
       EOF:
-        if (sample && n == 6) begin next = IFS; clear = 1; done_tx = sending; valid_rx = !sending && ok; end
+        if (sample && !value && n < 6) begin next = ERR_FLAG; err = 1; code = 3; clear = 1; end
+        else if (sample && n == 6) begin
+          next = value ? IFS : OVL_FLAG; clear = 1; done_tx = sending; valid_rx = !sending && ok;
+        end
         else if (sample) count = 1;
-      IFS: if (sample && n == 2) begin next = IDLE; clear = 1; end else if (sample) count = 1;
+      // Dominant in the first two bits: an overload; in the third, a start
+      // of frame.
+      IFS:
+        if (sample && !value && n < 2) begin next = OVL_FLAG; clear = 1; end
+        else if (sample && !value) begin next = ID_A; frame_clear = 1; shift = 1; clear = 1; forget = 1; end
+        else if (sample && n == 2) begin
+          clear = 1;
+          if (was_tx && passive) next = SUSPEND; else begin next = IDLE; forget = 1; end
+        end
+        else if (sample) count = 1;
+      // An error flag, six bits: dominant while active, else recessive.
+      ERR_FLAG: begin
+        tx_bit = passive;
+        if (tec > 255) begin next = BUS_OFF; clear = 1; seq_clear = 1; end
+        else if (sample && n == 5) begin next = ERR_WAIT; clear = 1; end
+        else if (sample) count = 1;
+      end
+      // Until the bus is recessive, the first bit of the delimiter.
+      ERR_WAIT:
+        if (sample && value) begin next = ERR_DELIM; clear = 1; end
+        else if (sample && n == 0) begin count = 1; rec_up8 = !was_tx && rec < 256; end
+      ERR_DELIM:
+        if (sample && !value) begin next = ERR_FLAG; err = 1; code = 3; clear = 1; end
+        else if (sample && n == 6) begin next = IFS; clear = 1; end
+        else if (sample) count = 1;
+      // An error passive sender waits eight bits more, or receives.
+      SUSPEND:
+        if (sample && !value) begin next = ID_A; frame_clear = 1; shift = 1; clear = 1; forget = 1; end
+        else if (sample && n == 7) begin next = IDLE; clear = 1; forget = 1; end
+        else if (sample) count = 1;
+      // Bus off: 128 times eleven bits recessive.
+      BUS_OFF:
+        if (sample && value && n == 10 && seq == 127) begin next = IDLE; clear = 1; recover = 1; forget = 1; end
+        else if (sample && value && n == 10) begin clear = 1; seq_up = 1; end
+        else if (sample && value) count = 1;
+        else if (sample) clear = 1;
+      // An overload flag, six bits dominant, and its delimiter, as an
+      // error's; nothing counted.
+      OVL_FLAG: begin
+        tx_bit = 0;
+        if (sample && n == 5) begin next = OVL_WAIT; clear = 1; end else if (sample) count = 1;
+      end
+      OVL_WAIT: if (sample && value) begin next = OVL_DELIM; clear = 1; end
+      OVL_DELIM:
+        if (sample && !value) begin next = ERR_FLAG; err = 1; code = 3; clear = 1; end
+        else if (sample && n == 6) begin next = IFS; clear = 1; end
+        else if (sample) count = 1;
       default: next = IDLE;
     endcase
   end
+  // The counts change.
+  wire tec_up = err && sending && !(code == 4 && passive);
+  wire tec_down = done_tx && tec != 0;
+  wire rec_up1 = err && !sending && rec < 256;
   always @(posedge clk) begin
     if (rst) state <= IDLE; else state <= next;
     if (rst || clear) n <= 0; else if (count) n <= n + 1;
     if (rst) pending <= 0; else if (take || done_tx) pending <= take;
     if (rst) image <= 0; else if (take) image <= image_in;
     if (rst) shifter <= 0; else if (begin_tx) shifter <= image; else if (shift) shifter <= {shifter[101:0], 1'b0};
-    if (rst) sending <= 0; else if (begin_tx || done_tx || lose) sending <= begin_tx;
+    if (rst) sending <= 0; else if (begin_tx || done_tx || lose || err) sending <= begin_tx;
+    if (rst) was_tx <= 0; else if (begin_tx || forget) was_tx <= begin_tx;
     if (rst) ok <= 0; else if (check) ok <= crc_zero;
     if (rst) acked <= 0; else if (ack_take) acked <= !value;
     if (rst || frame_clear) begin rx_id <= 0; rx_ext <= 0; rx_rtr <= 0; rx_dlc <= 0; end
@@ -367,8 +471,16 @@ module can_controller #(parameter BRP = 1, parameter SEG1 = 5, parameter SEG2 = 
         6: lane6 <= {byte_in[6:0], value};
         7: lane7 <= {byte_in[6:0], value};
       endcase
-    if (rst) begin tx_done <= 0; rx_valid <= 0; lost <= 0; end
-    else begin tx_done <= done_tx; rx_valid <= valid_rx; lost <= lose; end
+    if (rst || recover) tec <= 0; else if (tec_up) tec <= tec + 8; else if (tec_down) tec <= tec - 1;
+    if (rst || recover) rec <= 0;
+    else if (rec_up8) rec <= rec + 8;
+    else if (rec_up1) rec <= rec + 1;
+    else if (valid_rx && rec > 127) rec <= 127;
+    else if (valid_rx && rec != 0) rec <= rec - 1;
+    if (rst || seq_clear) seq <= 0; else if (seq_up) seq <= seq + 1;
+    if (rst) err_code <= 0; else if (err) err_code <= code;
+    if (rst) begin tx_done <= 0; rx_valid <= 0; lost <= 0; error <= 0; end
+    else begin tx_done <= done_tx; rx_valid <= valid_rx; lost <= lose; error <= err; end
   end
 endmodule
 
@@ -857,7 +969,8 @@ module everything (
     output scl, output sda, output i2c_busy, output i2c_done, output i2c_nack, output [7:0] i2c_data_out,
     output can_tx, output can_value, output can_sample, output can_bit_start,
     output can_bus, output can_busy, output can_tx_done, output can_acked, output can_lost, output can_rx_valid,
-    output [28:0] can_rx_id, output can_rx_ext, output can_rx_rtr, output [3:0] can_rx_dlc, output [63:0] can_rx_data
+    output [28:0] can_rx_id, output can_rx_ext, output can_rx_rtr, output [3:0] can_rx_dlc, output [63:0] can_rx_data,
+    output [8:0] can_tec, output can_bus_off
 );
   counter #(.WIDTH(4)) u_counter (.clk(clk), .en(en), .rst(rst), .q(count_q), .wrap(count_wrap), .cout(count_cout));
   counter_updown #(.WIDTH(4)) u_updown (.clk(clk), .en(en), .rst(rst), .up(up), .load(load), .d(d), .q(ud_q), .cout(ud_cout));
@@ -913,6 +1026,9 @@ module everything (
   wire can_tx_a, can_tx_b;
   // What each leaves unused.
   wire a_valid, a_ext, a_rtr, b_busy, b_done, b_acked, b_lost;
+  wire a_error, a_passive, b_error, b_passive, b_off;
+  wire [2:0] a_code, b_code;
+  wire [8:0] a_rec, b_tec, b_rec;
   wire [28:0] a_id;
   wire [3:0] a_dlc;
   wire [63:0] a_data;
@@ -920,11 +1036,13 @@ module everything (
   can_controller #(.BRP(1), .SEG1(4), .SEG2(2), .SJW(1)) u_can_a (.clk(clk), .rst(rst), .rx(can_bus),
       .send(can_send), .tx_id(can_id), .tx_ext(can_ext), .tx_rtr(can_rtr), .tx_dlc(can_dlc), .tx_data(can_data),
       .tx(can_tx_a), .busy(can_busy), .tx_done(can_tx_done), .acked(can_acked), .lost(can_lost), .rx_valid(a_valid), .rx_id(a_id),
-      .rx_ext(a_ext), .rx_rtr(a_rtr), .rx_dlc(a_dlc), .rx_data(a_data));
+      .rx_ext(a_ext), .rx_rtr(a_rtr), .rx_dlc(a_dlc), .rx_data(a_data),
+      .error(a_error), .err_code(a_code), .tec(can_tec), .rec(a_rec), .passive(a_passive), .bus_off(can_bus_off));
   can_controller #(.BRP(1), .SEG1(4), .SEG2(2), .SJW(1)) u_can_b (.clk(clk), .rst(rst), .rx(can_bus),
       .send(can_send_b), .tx_id(can_id_b), .tx_ext(can_ext), .tx_rtr(can_rtr), .tx_dlc(can_dlc), .tx_data(can_data),
       .tx(can_tx_b), .busy(b_busy), .tx_done(b_done), .acked(b_acked), .lost(b_lost), .rx_valid(can_rx_valid), .rx_id(can_rx_id), .rx_ext(can_rx_ext),
-      .rx_rtr(can_rx_rtr), .rx_dlc(can_rx_dlc), .rx_data(can_rx_data));
+      .rx_rtr(can_rx_rtr), .rx_dlc(can_rx_dlc), .rx_data(can_rx_data),
+      .error(b_error), .err_code(b_code), .tec(b_tec), .rec(b_rec), .passive(b_passive), .bus_off(b_off));
   i2c_slave #(.ADDRESS(66), .STRETCH(5)) u_i2c_slave (.clk(clk), .rst(rst), .scl_in(scl), .sda_in(sda),
       .scl_low(s_scl_low), .sda_low(s_sda_low));
 endmodule
