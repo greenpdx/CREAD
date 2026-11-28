@@ -1,0 +1,26 @@
+written: a=a7 b=07 c=00 s=7 en=1
+  gates 00 a7 a0 ff 58 5f shared=a7 parity=1
+  sum=0_af neg=59 prod=0491 fd91 shifts 80 01 ff
+  compare 1 0 1 chosen=58 one_of=80 highest=7 any=1
+  falling=07 cleared=a7 held=00 padded=00a7 ffa7 joined=7a707 fixed=ee
+random: a=e2 b=aa c=73 s=1 en=1
+  gates 22 fb 3b dd 04 c4 shared=e2 parity=0
+  sum=1_8d neg=1e prod=9614 0a14 shifts c4 71 f1
+  compare 1 0 0 chosen=aa one_of=02 highest=7 any=1
+  falling=de cleared=84 held=73 padded=00e2 ffe2 joined=1e2aa fixed=28
+random: a=54 b=b5 c=44 s=3 en=1
+  gates 04 f5 a5 fb 0a 5a shared=54 parity=1
+  sum=1_0a neg=ac prod=3b64 e764 shifts a0 0a 0a
+  compare 1 1 0 chosen=ab one_of=08 highest=6 any=1
+  falling=5e cleared=99 held=44 padded=0054 0054 joined=354b5 fixed=6a
+random: a=39 b=41 c=40 s=0 en=0
+  gates 00 79 38 ff 86 c7 shared=41 parity=0
+  sum=0_7a neg=c7 prod=0e79 0e79 shifts 39 39 39
+  compare 1 1 1 chosen=39 one_of=00 highest=5 any=1
+  falling=cf cleared=97 held=c7 padded=0039 0039 joined=03941 fixed=07
+reset at once: cleared=5a
+after: a=0b b=71 c=1a s=0 en=1
+  gates 00 7b 60 ff 84 9f shared=0b parity=1
+  sum=0_7d neg=f5 prod=04db 04db shifts 0b 0b 0b
+  compare 1 1 1 chosen=0b one_of=01 highest=3 any=1
+  falling=71 cleared=0b held=1a padded=000b 000b joined=00b71 fixed=07
