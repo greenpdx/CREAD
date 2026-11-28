@@ -87,6 +87,14 @@ once or on the clock; a `rom`. A memory's first words are kept in the
 project as a file of hex words, `memory/<module>.<instance>.hex`.
 `?project=regfile` opens a ram whose first words are in one.
 
+The palette's Library group has modules drawn from the blocks: counters, a
+clock divider, a shift register, an edge detector, a debouncer, flip-flops,
+a full adder, a seven-segment decoder, a register file. Placing one copies it
+into the project, with any module it holds, as the project's own. They are
+kept in `library/`, checked against Verilog written apart from them.
+`creda lay-out <project>` draws every module of a project that has no
+drawing.
+
 A component written in Verilog is brought into a project from the command
 line, with `creda import`, and is then in the palette like any block. Only
 synthesizable Verilog comes through. `?project=vblock` opens a design that

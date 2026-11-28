@@ -217,6 +217,69 @@ Deliberate breaks: 43. 20 against Icarus, each in what a block is lowered to: a 
 - Making a block of a selection does not yet carry a memory's contents into the new module.
 - A preset to place `lt` with its inputs changed over, as greater than, is not made yet.
 
+## The library at L5
+
+### What it has
+
+`library/` is a project like any other: 15 modules drawn from the blocks, each with a note that says what it is, and a top, `everything`, that places every one on ports of its own. The top is not offered to place.
+
+| Module | Parameters | Drawn from |
+| --- | --- | --- |
+| `counter` | `WIDTH` | `add`, `const`, `reg`, `reduce_and`: the sample counter |
+| `counter_updown` | `WIDTH` | `add`, `sub`, two `mux`, `or`, `reg`; `load` takes `d` whatever `en` is |
+| `counter_mod` | `WIDTH`, `LIMIT` | `add`, `eq`, `mux`, `and`, `reg`; `wrap` is 1 in the cycle it starts again |
+| `clock_divider` | `WIDTH`, `LIMIT` | a `counter_mod` always enabled: `tick` one clock in `LIMIT + 1` |
+| `shift_register` | `WIDTH`, `LEFT` | two taps, two joins, a `mux` chosen by `LEFT`, `reg` |
+| `edge_detect` | | `reg`, `not`, `and` |
+| `sync` | | two `reg` |
+| `debounce` | `WIDTH` | `xor`, `add`, `mux`, `reduce_and`, `and`, two `reg`: `y` takes `a` once it has differed for 2 to the `WIDTH` clocks |
+| `t_ff`, `jk_ff`, `sr_ff` | | gates and a `reg` with its reset |
+| `full_adder` | | an `xor` of three, three `and`, an `or` of three |
+| `seven_segment` | | a `rom` whose words are `memory/seven_segment.digits.hex` |
+| `bcd_counter` | | a `counter_mod` of 4 bits to 9 |
+| `register_file` | `WIDTH`, `ADDR_WIDTH` | a `ram`, two reads and a write |
+
+`edge` became `edge_detect`: `edge` is a word of Verilog's own.
+
+### Against Verilog
+
+`tests/designs/everything` is the same 15 modules written as Verilog of their own, not from the drawings, and the same top. Its testbench resets, writes every register, then drives every input at random for 400 cycles. The library matches it on 126 signals at 821 instants, every port of every module and every name they share inside, with both engines and at both power-ups. `cargo xtask library` checks it, and CI runs that.
+
+Making the reference found a fault in `creda power-up`: a `case` that Yosys makes into a rom of its own is a memory whose place in the design it cannot name, so the testbench that powers it up does not build. The reference declares its table as a memory instead, which it can name.
+
+### Drawn by a layout
+
+The modules were written as their connections, with no drawing, and drawn by a layout made for them, `creda_schem::layout`, which is also a command: `creda lay-out <project>` draws every module of a project that has no drawing.
+
+Blocks go in columns by how far they are from the inputs, a register starting again from the left; within a column each is put level with what drives it, where there is room. Each net has a column of its own in the gap after what drives it; a wire to the next column goes along it and in, and one further on or back goes down to a row of its own below everything and up a column of its own before what it goes to. No two nets share a column or a row, so wires of different nets only cross. It is plain: wires that go far go the long way round, and a drawing can be tidied by hand from there.
+
+The layout takes the instances in the order of their IDs, as a file keeps them, so that what it draws does not depend on the order it was given them.
+
+### Placing from it
+
+The palette has a group, Library, of the library's modules the project has none of the name of. Placing one copies it into the project, with every module of the library it holds that the project does not have, as part of the same step: one undo takes the instance and the copies away, and one redo brings them back. A module the project has of the same name is used, not replaced. The copy is the project's from then on: changing it changes nothing in the library or in any other project. A memory's words come with the module that holds it.
+
+What the project says, such as "`clock_divider` and `counter_mod` are copied into the project from the library", now stays until something is done, where before a pointer moving over the sheet took it away.
+
+### Checks at L5
+
+| What | Result |
+| --- | --- |
+| The library against its Verilog | 126 signals at 821 instants; event and fast engines; power-up X and 0 |
+| Every module drawn whole | no problems in any of the 16, as kept, and as the layout draws each again from nothing, which is also what is kept |
+| Placing `clock_divider` in a new project | it and `counter_mod` copied; the message; no longer offered; one undo takes all three away, one redo brings them back; a second placed copies nothing |
+| A project with a `counter_mod` of its own | only `clock_divider` is copied, and the project's own is used; the copy changed, the library's is not |
+| `seven_segment` placed | its words come with it, as `memory/seven_segment.digits.hex` |
+| In a browser (`web/tests/library.mjs`) | the Library group, without the counter the project has nor the library's top; found by what it says of itself; `clock_divider` placed in the sample counter with `counter_mod`; gone into, its `LIMIT` made 3; a new project has the library's own, 9 |
+
+Deliberate breaks: 13. The layout with its check for a turn that would touch another net left out, with the arrivals all on one track, and taking the instances in the order given; the copy left out of the step, a module the project has copied over, the library offered whatever the project has, its top offered, the message taken away by the pointer, library modules among the project's own, the library left out of the parts, what a copied module holds left behind; and in the library's files a mux's inputs changed over and a digit's segments. All were caught in the end. One was missed at first: the layout's test drew modules read from their files, which are in the order of their IDs already, so it could not tell that the layout sorts them. It now gives them in the other order.
+
+### Left for later
+
+- The layout makes plain drawings, with long ways round. Most could be tidied by hand.
+- A module copied from the library does not change when the tool's does, as meant. `creda check` does not yet say which differ.
+- `creda power-up` cannot name a rom that Yosys makes from a `case`.
+
 ## Decisions this plan makes
 
 Each was a suggestion until the plan was agreed, and stands as changed above.
@@ -427,7 +490,7 @@ L1 comes first: everything with `INPUTS` rests on it. L2, L3 and L4 follow in an
 | L2 | done Nov 28, 2026 |
 | L3 | done Nov 28, 2026 |
 | L4 | done Nov 28, 2026 |
-| L5 | not started |
+| L5 | done Nov 28, 2026 |
 | L6 | not started |
 | L7 | not started |
 | L8 | not started |

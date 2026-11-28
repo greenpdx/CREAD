@@ -76,7 +76,7 @@ try {
 
   // ---- The palette ----
 
-  expect("the palette in its groups", await trimmed("#palette summary"), ["Ports", "Gates", "Reduce", "Arithmetic", "Compare", "Select", "Storage", "Bus"]);
+  expect("the palette in its groups", await trimmed("#palette summary"), ["Ports", "Gates", "Reduce", "Arithmetic", "Compare", "Select", "Storage", "Bus", "Library"]);
   expect("the gates, each once", await trimmed('#palette [data-group="Gates"] button'), ["not", "buf", "and", "or", "xor", "nand", "nor", "xnor", "tristate"]);
   // Looked for by a part of its name, or of what it does.
   await page.fill("#palette-search", "nand");

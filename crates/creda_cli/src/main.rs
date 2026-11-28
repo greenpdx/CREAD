@@ -115,6 +115,13 @@ enum Command {
         project: PathBuf,
     },
     /// Rewrite a project's files in the one form creda writes them in.
+    /// Draw every module of a project that has no drawing: where its
+    /// ports and blocks go, and a wire for each connection. For a
+    /// module written by hand, or by another program.
+    LayOut {
+        /// The project folder, which holds `creda.toml`.
+        project: PathBuf,
+    },
     Fmt {
         /// The project folder, which holds `creda.toml`.
         project: PathBuf,
@@ -246,6 +253,7 @@ fn main() -> ExitCode {
         } => project::import(&project, &sources, top.as_deref(), &params, name.as_deref()),
         Command::Check { project } => project::check(&project),
         Command::Fmt { project, check } => project::fmt(&project, check),
+        Command::LayOut { project } => project::lay_out(&project),
         Command::Bench {
             design,
             hex,

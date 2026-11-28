@@ -1,0 +1,35 @@
+Module(
+  name: "clock_divider",
+  note: "tick is 1 for one clock in every LIMIT + 1: an enable for what is to go slower than the clock. From counter_mod.",
+  params: [
+    Param(name: "WIDTH", default: 8),
+    Param(name: "LIMIT", default: 9),
+  ],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_tick", name: "tick", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_count", name: "count", of: "counter_mod", params: {"LIMIT": "LIMIT", "WIDTH": "WIDTH"}, conn: {"clk": "p_clk", "en": "n_on", "rst": "p_rst", "wrap": "p_tick"}),
+    Inst(id: "u_on", name: "on", of: "const", params: {"VALUE": 1}, conn: {"Y": "n_on"}),
+  ],
+  nets: [
+    Net(id: "n_on", name: "on", width: 1),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: 4, y: 2, rot: 0),
+      Place(of: "p_rst", x: 4, y: 4, rot: 0),
+      Place(of: "p_tick", x: 32, y: 4, rot: 0),
+      Place(of: "u_count", x: 22, y: 2, rot: 0),
+      Place(of: "u_on", x: 10, y: 2, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_clk1", net: "p_clk", path: [(4, 2), (6, 2), (6, 10), (18, 10), (18, 3), (22, 3)]),
+      Wire(id: "w_on1", net: "n_on", path: [(14, 3), (16, 3), (16, 4), (22, 4)]),
+      Wire(id: "w_rst1", net: "p_rst", path: [(4, 4), (7, 4), (7, 11), (19, 11), (19, 5), (22, 5)]),
+      Wire(id: "w_tick1", net: "p_tick", path: [(26, 4), (32, 4)]),
+    ],
+  ),
+)

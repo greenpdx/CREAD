@@ -120,6 +120,10 @@ pub struct Workspace {
     /// What the last undo or redo did, or why something was refused,
     /// when that is not in the module on screen.
     message: Option<String>,
+    /// The modules that come with the tool, which can be placed as the
+    /// project's own: placing one copies it into the project, with any
+    /// it holds, unless the project has one of that name already.
+    library: BTreeMap<String, Module>,
 }
 
 impl Workspace {
@@ -130,6 +134,27 @@ impl Workspace {
         height: f64,
         seed: u64,
     ) -> Result<Workspace, String> {
+        Workspace::open_with(project, None, width, height, seed)
+    }
+
+    /// The same, with the modules that come with the tool, from the
+    /// library project: its modules but its top, which places every one
+    /// to check them and is not one to place.
+    pub fn open_with(
+        project: &Project,
+        library: Option<&Project>,
+        width: f64,
+        height: f64,
+        seed: u64,
+    ) -> Result<Workspace, String> {
+        let library: BTreeMap<String, Module> = library
+            .iter()
+            .flat_map(|library| {
+                let modules = library.modules.iter();
+                modules.filter(move |(name, _)| **name != library.top)
+            })
+            .map(|(name, module)| (name.clone(), module.clone()))
+            .collect();
         let mut opened = Workspace {
             name: project.name.clone(),
             current: project.top.clone(),
@@ -143,12 +168,16 @@ impl Workspace {
             undone: Vec::new(),
             counts: BTreeMap::new(),
             message: None,
+            library: library.clone(),
         };
-        let modules: BTreeMap<&str, &Module> = project
+        let mut modules: BTreeMap<&str, &Module> = project
             .modules
             .iter()
             .map(|(name, module)| (name.as_str(), module))
             .collect();
+        for (name, module) in &library {
+            modules.entry(name.as_str()).or_insert(module);
+        }
         for (name, module) in &project.modules {
             let seed = opened.next_seed();
             let parts = parts_among(&modules, name);
@@ -165,6 +194,17 @@ impl Workspace {
 
     /// A new project of one empty module, `main`.
     pub fn blank(name: &str, width: f64, height: f64, seed: u64) -> Result<Workspace, String> {
+        Workspace::blank_with(name, None, width, height, seed)
+    }
+
+    /// The same, with the modules that come with the tool.
+    pub fn blank_with(
+        name: &str,
+        library: Option<&Project>,
+        width: f64,
+        height: f64,
+        seed: u64,
+    ) -> Result<Workspace, String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("a project needs a name".into());
@@ -178,7 +218,7 @@ impl Workspace {
             top: "main".to_owned(),
             modules: BTreeMap::from([("main".to_owned(), main)]),
         };
-        Workspace::open(&project, width, height, seed)
+        Workspace::open_with(&project, library, width, height, seed)
     }
 
     fn next_seed(&mut self) -> u64 {
@@ -280,9 +320,15 @@ impl Workspace {
     /// The same with the editor of any module, if there is such a one.
     pub fn edit_in<T>(&mut self, name: &str, act: impl FnOnce(&mut Editor) -> T) -> Option<T> {
         let editor = self.editors.get_mut(name)?;
+        let before = editor.steps();
         let result = act(editor);
-        self.message = None;
+        // What the project last said stays until something is done: a
+        // pointer moving over the sheet does not take it away.
+        if editor.steps() != before {
+            self.message = None;
+        }
         self.note(name);
+        self.copy_from_library(name);
         Some(result)
     }
 
@@ -550,12 +596,87 @@ impl Workspace {
     /// The parts a module may be drawn from: every module as it is now,
     /// with those that would make a loop marked as refused.
     fn parts_for(&self, name: &str) -> Parts {
-        let modules: BTreeMap<&str, &Module> = self
+        let mut modules: BTreeMap<&str, &Module> = self
             .editors
             .iter()
             .map(|(name, editor)| (name.as_str(), editor.module()))
             .collect();
+        // The library's, where the project has none of the name: they
+        // can be placed, and are copied in when they are.
+        for (other, module) in &self.library {
+            modules.entry(other.as_str()).or_insert(module);
+        }
         parts_among(&modules, name)
+    }
+
+    // ---- the library ----
+
+    /// The library's modules that can be placed from it, with what each
+    /// says of itself: those the project has none of the name of.
+    pub fn library_offered(&self) -> Vec<(&str, &str)> {
+        let offered = self
+            .library
+            .iter()
+            .filter(|(name, _)| !self.editors.contains_key(*name));
+        offered
+            .map(|(name, module)| (name.as_str(), module.note.as_str()))
+            .collect()
+    }
+
+    /// The modules of the library that `name` needs and the project does
+    /// not have: those its instances are of, and those they need, in the
+    /// order to put them in.
+    fn wanted_from_library(&self, name: &str) -> Vec<String> {
+        let mut wanted: Vec<String> = Vec::new();
+        let mut look = vec![name.to_owned()];
+        while let Some(next) = look.pop() {
+            let module = match self.editors.get(&next) {
+                Some(editor) => editor.module(),
+                None => &self.library[&next],
+            };
+            for instance in &module.instances {
+                let of = &instance.of;
+                let missing = !self.editors.contains_key(of) && self.library.contains_key(of);
+                if missing && !wanted.contains(of) {
+                    wanted.push(of.clone());
+                    look.push(of.clone());
+                }
+            }
+        }
+        wanted
+    }
+
+    /// After an edit of `name`: the modules of the library it now places
+    /// and the project lacks are copied in, as part of the same step,
+    /// and taken out again with it.
+    fn copy_from_library(&mut self, name: &str) {
+        let wanted = self.wanted_from_library(name);
+        if wanted.is_empty() {
+            return;
+        }
+        let mut back = Vec::new();
+        for module in &wanted {
+            let seed = self.next_seed();
+            let copy = self.library[module].clone();
+            let Ok(editor) = Editor::open(copy, Parts::library(), self.size.0, self.size.1, seed)
+            else {
+                continue;
+            };
+            back.push(self.turn(Change::Module(module.clone(), Some(Box::new(editor))), true));
+        }
+        if let Some(Entry(changes)) = self.done.last_mut() {
+            changes.extend(back);
+        }
+        self.revision += 1;
+        self.refresh_parts_only();
+        let named: Vec<String> = wanted.iter().map(|each| format!("`{each}`")).collect();
+        self.message = Some(match named.len() {
+            1 => format!("{} is copied into the project from the library", named[0]),
+            _ => format!(
+                "{} are copied into the project from the library",
+                named.join(" and ")
+            ),
+        });
     }
 
     /// Gives every editor the modules as they are now.

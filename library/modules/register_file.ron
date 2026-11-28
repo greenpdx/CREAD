@@ -1,0 +1,45 @@
+Module(
+  name: "register_file",
+  note: "Registers written on the clock while we is 1, and read at two addresses at once. From a ram.",
+  params: [
+    Param(name: "WIDTH", default: 8),
+    Param(name: "ADDR_WIDTH", default: 3),
+  ],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_we", name: "we", dir: In, width: 1),
+    Port(id: "p_waddr", name: "waddr", dir: In, width: "ADDR_WIDTH"),
+    Port(id: "p_wdata", name: "wdata", dir: In, width: "WIDTH"),
+    Port(id: "p_raddr1", name: "raddr1", dir: In, width: "ADDR_WIDTH"),
+    Port(id: "p_raddr2", name: "raddr2", dir: In, width: "ADDR_WIDTH"),
+    Port(id: "p_rdata1", name: "rdata1", dir: Out, width: "WIDTH"),
+    Port(id: "p_rdata2", name: "rdata2", dir: Out, width: "WIDTH"),
+  ],
+  instances: [
+    Inst(id: "u_words", name: "words", of: "ram", params: {"ADDR_WIDTH": "ADDR_WIDTH", "WIDTH": "WIDTH"}, conn: {"CLK": "p_clk", "RADDR": "p_raddr1", "RADDR2": "p_raddr2", "RDATA": "p_rdata1", "RDATA2": "p_rdata2", "WADDR": "p_waddr", "WDATA": "p_wdata", "WE": "p_we"}),
+  ],
+  nets: [],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: 4, y: 2, rot: 0),
+      Place(of: "p_raddr1", x: 4, y: 10, rot: 0),
+      Place(of: "p_raddr2", x: 4, y: 12, rot: 0),
+      Place(of: "p_rdata1", x: 32, y: 3, rot: 0),
+      Place(of: "p_rdata2", x: 32, y: 5, rot: 0),
+      Place(of: "p_waddr", x: 4, y: 6, rot: 0),
+      Place(of: "p_wdata", x: 4, y: 8, rot: 0),
+      Place(of: "p_we", x: 4, y: 4, rot: 0),
+      Place(of: "u_words", x: 20, y: 2, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_clk1", net: "p_clk", path: [(4, 2), (6, 2), (6, 3), (20, 3)]),
+      Wire(id: "w_raddr11", net: "p_raddr1", path: [(4, 10), (7, 10), (7, 7), (20, 7)]),
+      Wire(id: "w_raddr21", net: "p_raddr2", path: [(4, 12), (8, 12), (8, 15), (14, 15), (14, 8), (20, 8)]),
+      Wire(id: "w_rdata11", net: "p_rdata1", path: [(24, 3), (32, 3)]),
+      Wire(id: "w_rdata21", net: "p_rdata2", path: [(24, 4), (27, 4), (27, 5), (32, 5)]),
+      Wire(id: "w_waddr1", net: "p_waddr", path: [(4, 6), (9, 6), (9, 5), (20, 5)]),
+      Wire(id: "w_wdata1", net: "p_wdata", path: [(4, 8), (10, 8), (10, 6), (20, 6)]),
+      Wire(id: "w_we1", net: "p_we", path: [(4, 4), (20, 4)]),
+    ],
+  ),
+)

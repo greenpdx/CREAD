@@ -1,0 +1,36 @@
+Module(
+  name: "t_ff",
+  note: "A T flip-flop: q turns over on each clock that t is 1. rst makes it 0.",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_t", name: "t", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_bit", name: "bit", of: "reg", params: {}, conn: {"CLK": "p_clk", "D": "n_next", "Q": "p_q", "RST": "p_rst"}),
+    Inst(id: "u_turn", name: "turn", of: "xor", params: {}, conn: {"A": "p_q", "B": "p_t", "Y": "n_next"}),
+  ],
+  nets: [
+    Net(id: "n_next", name: "next", width: 1),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: 4, y: 2, rot: 0),
+      Place(of: "p_q", x: 35, y: 3, rot: 0),
+      Place(of: "p_rst", x: 4, y: 4, rot: 0),
+      Place(of: "p_t", x: 4, y: 6, rot: 0),
+      Place(of: "u_bit", x: 25, y: 2, rot: 0),
+      Place(of: "u_turn", x: 13, y: 4, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_clk1", net: "p_clk", path: [(4, 2), (6, 2), (6, 11), (21, 11), (21, 3), (25, 3)]),
+      Wire(id: "w_next1", net: "n_next", path: [(17, 5), (19, 5), (19, 4), (25, 4)]),
+      Wire(id: "w_q1", net: "p_q", path: [(29, 3), (31, 3), (31, 13), (9, 13), (9, 5), (13, 5)]),
+      Wire(id: "w_q2", net: "p_q", path: [(29, 3), (35, 3)]),
+      Wire(id: "w_rst1", net: "p_rst", path: [(4, 4), (7, 4), (7, 12), (22, 12), (22, 6), (25, 6)]),
+      Wire(id: "w_t1", net: "p_t", path: [(4, 6), (13, 6)]),
+    ],
+  ),
+)

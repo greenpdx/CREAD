@@ -1,0 +1,24 @@
+Module(
+  name: "seven_segment",
+  note: "A hex digit to the seven segments that show it, a to g from bit 0, 1 for lit. From a rom whose words are in memory/seven_segment.digits.hex.",
+  params: [],
+  ports: [
+    Port(id: "p_digit", name: "digit", dir: In, width: 4),
+    Port(id: "p_segments", name: "segments", dir: Out, width: 7),
+  ],
+  instances: [
+    Inst(id: "u_digits", name: "digits", of: "rom", params: {"ADDR_WIDTH": 4, "WIDTH": 7}, conn: {"ADDR": "p_digit", "DATA": "p_segments"}),
+  ],
+  nets: [],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_digit", x: 4, y: 2, rot: 0),
+      Place(of: "p_segments", x: 20, y: 3, rot: 0),
+      Place(of: "u_digits", x: 10, y: 2, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_digit1", net: "p_digit", path: [(4, 2), (6, 2), (6, 3), (10, 3)]),
+      Wire(id: "w_segments1", net: "p_segments", path: [(14, 3), (20, 3)]),
+    ],
+  ),
+)

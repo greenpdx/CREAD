@@ -13,6 +13,7 @@ pub mod file;
 pub mod generate;
 pub mod geometry;
 pub mod index;
+pub mod layout;
 pub mod library;
 pub mod lower;
 pub mod model;

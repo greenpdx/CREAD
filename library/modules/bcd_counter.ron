@@ -1,0 +1,33 @@
+Module(
+  name: "bcd_counter",
+  note: "Counts 0 to 9 and starts again, on each clock that en is 1; carry is 1 in the cycle it goes from 9 to 0, for the next decade's en. From counter_mod.",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_en", name: "en", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: 4),
+    Port(id: "p_carry", name: "carry", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_decade", name: "decade", of: "counter_mod", params: {"LIMIT": 9, "WIDTH": 4}, conn: {"clk": "p_clk", "en": "p_en", "q": "p_q", "rst": "p_rst", "wrap": "p_carry"}),
+  ],
+  nets: [],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_carry", x: 26, y: 5, rot: 0),
+      Place(of: "p_clk", x: 4, y: 2, rot: 0),
+      Place(of: "p_en", x: 4, y: 4, rot: 0),
+      Place(of: "p_q", x: 26, y: 3, rot: 0),
+      Place(of: "p_rst", x: 4, y: 6, rot: 0),
+      Place(of: "u_decade", x: 14, y: 2, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_carry1", net: "p_carry", path: [(18, 4), (20, 4), (20, 5), (26, 5)]),
+      Wire(id: "w_clk1", net: "p_clk", path: [(4, 2), (6, 2), (6, 3), (14, 3)]),
+      Wire(id: "w_en1", net: "p_en", path: [(4, 4), (14, 4)]),
+      Wire(id: "w_q1", net: "p_q", path: [(18, 3), (26, 3)]),
+      Wire(id: "w_rst1", net: "p_rst", path: [(4, 6), (8, 6), (8, 5), (14, 5)]),
+    ],
+  ),
+)

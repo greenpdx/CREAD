@@ -92,6 +92,92 @@ const REGFILE: [(&str, &str); 3] = [
     ),
 ];
 
+/// The library project, `library/`: the modules that come with the
+/// tool, placed from the palette as a project's own.
+const LIBRARY: [(&str, &str); 18] = [
+    ("creda.toml", include_str!("../../../library/creda.toml")),
+    (
+        "modules/bcd_counter.ron",
+        include_str!("../../../library/modules/bcd_counter.ron"),
+    ),
+    (
+        "modules/clock_divider.ron",
+        include_str!("../../../library/modules/clock_divider.ron"),
+    ),
+    (
+        "modules/counter.ron",
+        include_str!("../../../library/modules/counter.ron"),
+    ),
+    (
+        "modules/counter_mod.ron",
+        include_str!("../../../library/modules/counter_mod.ron"),
+    ),
+    (
+        "modules/counter_updown.ron",
+        include_str!("../../../library/modules/counter_updown.ron"),
+    ),
+    (
+        "modules/debounce.ron",
+        include_str!("../../../library/modules/debounce.ron"),
+    ),
+    (
+        "modules/edge_detect.ron",
+        include_str!("../../../library/modules/edge_detect.ron"),
+    ),
+    (
+        "modules/everything.ron",
+        include_str!("../../../library/modules/everything.ron"),
+    ),
+    (
+        "modules/full_adder.ron",
+        include_str!("../../../library/modules/full_adder.ron"),
+    ),
+    (
+        "modules/jk_ff.ron",
+        include_str!("../../../library/modules/jk_ff.ron"),
+    ),
+    (
+        "modules/register_file.ron",
+        include_str!("../../../library/modules/register_file.ron"),
+    ),
+    (
+        "modules/seven_segment.ron",
+        include_str!("../../../library/modules/seven_segment.ron"),
+    ),
+    (
+        "modules/shift_register.ron",
+        include_str!("../../../library/modules/shift_register.ron"),
+    ),
+    (
+        "modules/sr_ff.ron",
+        include_str!("../../../library/modules/sr_ff.ron"),
+    ),
+    (
+        "modules/sync.ron",
+        include_str!("../../../library/modules/sync.ron"),
+    ),
+    (
+        "modules/t_ff.ron",
+        include_str!("../../../library/modules/t_ff.ron"),
+    ),
+    (
+        "memory/seven_segment.digits.hex",
+        include_str!("../../../library/memory/seven_segment.digits.hex"),
+    ),
+];
+
+/// The library's modules, read once.
+fn library_project() -> &'static creda_schem::Project {
+    static READ: std::sync::OnceLock<creda_schem::Project> = std::sync::OnceLock::new();
+    READ.get_or_init(|| {
+        let files: Vec<(String, String)> = LIBRARY
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+            .collect();
+        read_files(&files).expect("the library reads").0
+    })
+}
+
 /// The key of the field that makes a block of what is selected.
 const MAKE_BLOCK: &str = "make-block";
 
@@ -211,17 +297,15 @@ impl Project {
                 ));
             }
         }
-        Ok(Project {
-            work: Workspace::open(&project, width, height, seed)?,
-            saved,
-            notes,
-        })
+        let work = Workspace::open_with(&project, Some(library_project()), width, height, seed)?;
+        Ok(Project { work, saved, notes })
     }
 
     /// A new project of one empty module.
     pub fn blank(name: &str, width: f64, height: f64, seed: u64) -> Result<Project, String> {
+        let work = Workspace::blank_with(name, Some(library_project()), width, height, seed)?;
         let mut project = Project {
-            work: Workspace::blank(name, width, height, seed)?,
+            work,
             saved: BTreeMap::new(),
             notes: Vec::new(),
         };
@@ -677,8 +761,11 @@ impl Project {
             let group = library::block(block).map_or("Gates", |block| block.group);
             list.push(entry(&name, &summary, group, true));
         }
+        for (name, note) in self.work.library_offered() {
+            list.push(entry(name, note, "Library", false));
+        }
         for name in self.editor().parts().modules() {
-            if library::block(name).is_none() {
+            if library::block(name).is_none() && self.work.module(name).is_some() {
                 let what = match self.work.is_verilog(name) {
                     true => "a Verilog block of this project",
                     false => "a module of this project",
@@ -1123,11 +1210,19 @@ mod tests {
 
         let palette = json(&project.palette());
         let palette = palette.as_array().unwrap();
-        // Three ports, every block, and every preset of a gate.
+        // Three ports, every block, every preset, and the library's
+        // modules but its top and the counter, which the project has.
         assert_eq!(
             palette.len(),
-            3 + library::blocks().len() + library::presets().len()
+            3 + library::blocks().len()
+                + library::presets().len()
+                + library_project().modules.len()
+                - 2
         );
+        let of = |tool: &str| palette.iter().find(|entry| entry["tool"] == tool);
+        assert_eq!(of("clock_divider").unwrap()["group"], "Library");
+        // Not the library's top; and not the counter, the module on screen.
+        assert!(of("everything").is_none() && of("counter").is_none());
         assert_eq!(
             palette[0],
             json!({"tool": "port:in", "label": "input", "summary": "an input: a port the module takes a value in by", "group": "Ports", "preset": false})

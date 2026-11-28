@@ -1,0 +1,37 @@
+Module(
+  name: "edge_detect",
+  note: "rose is 1 from when a becomes 1 until the next clock: a pulse of one cycle for an a that changes on the clock.",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_a", name: "a", dir: In, width: 1),
+    Port(id: "p_rose", name: "rose", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_before", name: "before", of: "not", params: {}, conn: {"A": "n_was", "Y": "n_notwas"}),
+    Inst(id: "u_now", name: "now", of: "and", params: {}, conn: {"A": "p_a", "B": "n_notwas", "Y": "p_rose"}),
+    Inst(id: "u_was", name: "was", of: "reg", params: {}, conn: {"CLK": "p_clk", "D": "p_a", "Q": "n_was"}),
+  ],
+  nets: [
+    Net(id: "n_notwas", name: "not_was", width: 1),
+    Net(id: "n_was", name: "was", width: 1),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_a", x: 4, y: 4, rot: 0),
+      Place(of: "p_clk", x: 4, y: 2, rot: 0),
+      Place(of: "p_rose", x: 35, y: 4, rot: 0),
+      Place(of: "u_before", x: 13, y: 2, rot: 0),
+      Place(of: "u_now", x: 25, y: 3, rot: 0),
+      Place(of: "u_was", x: 13, y: 7, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_a1", net: "p_a", path: [(4, 4), (6, 4), (6, 17), (22, 17), (22, 4), (25, 4)]),
+      Wire(id: "w_a2", net: "p_a", path: [(4, 4), (6, 4), (6, 9), (13, 9)]),
+      Wire(id: "w_clk1", net: "p_clk", path: [(4, 2), (7, 2), (7, 8), (13, 8)]),
+      Wire(id: "w_notwas1", net: "n_notwas", path: [(17, 3), (19, 3), (19, 5), (25, 5)]),
+      Wire(id: "w_rose1", net: "p_rose", path: [(29, 4), (35, 4)]),
+      Wire(id: "w_was1", net: "n_was", path: [(17, 8), (20, 8), (20, 16), (8, 16), (8, 3), (13, 3)]),
+    ],
+  ),
+)

@@ -1,0 +1,48 @@
+Module(
+  name: "counter",
+  note: "Counts up by one on each clock while en is 1; rst on the clock makes it 0. wrap is 1 when every bit is.",
+  params: [
+    Param(name: "WIDTH", default: 8),
+  ],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_en", name: "en", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: "WIDTH"),
+    Port(id: "p_wrap", name: "wrap", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_allones", name: "all_ones", of: "reduce_and", params: {"WIDTH": "WIDTH"}, conn: {"A": "p_q", "Y": "p_wrap"}),
+    Inst(id: "u_count", name: "count", of: "reg", params: {"WIDTH": "WIDTH"}, conn: {"CLK": "p_clk", "D": "n_next", "EN": "p_en", "Q": "p_q", "RST": "p_rst"}),
+    Inst(id: "u_inc", name: "inc", of: "add", params: {"WIDTH": "WIDTH"}, conn: {"A": "p_q", "B": "n_one", "Y": "n_next"}),
+    Inst(id: "u_step", name: "step", of: "const", params: {"VALUE": 1, "WIDTH": "WIDTH"}, conn: {"Y": "n_one"}),
+  ],
+  nets: [
+    Net(id: "n_next", name: "next", width: "WIDTH"),
+    Net(id: "n_one", name: "one", width: "WIDTH"),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: 4, y: 2, rot: 0),
+      Place(of: "p_en", x: 4, y: 4, rot: 0),
+      Place(of: "p_q", x: 48, y: 3, rot: 0),
+      Place(of: "p_rst", x: 4, y: 6, rot: 0),
+      Place(of: "p_wrap", x: 48, y: 5, rot: 0),
+      Place(of: "u_allones", x: 12, y: 2, rot: 0),
+      Place(of: "u_count", x: 37, y: 2, rot: 0),
+      Place(of: "u_inc", x: 24, y: 6, rot: 0),
+      Place(of: "u_step", x: 12, y: 7, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_clk1", net: "p_clk", path: [(4, 2), (6, 2), (6, 14), (32, 14), (32, 3), (37, 3)]),
+      Wire(id: "w_en1", net: "p_en", path: [(4, 4), (7, 4), (7, 15), (33, 15), (33, 5), (37, 5)]),
+      Wire(id: "w_next1", net: "n_next", path: [(28, 7), (30, 7), (30, 4), (37, 4)]),
+      Wire(id: "w_one1", net: "n_one", path: [(16, 8), (24, 8)]),
+      Wire(id: "w_q1", net: "p_q", path: [(41, 3), (43, 3), (43, 13), (9, 13), (9, 3), (12, 3)]),
+      Wire(id: "w_q2", net: "p_q", path: [(41, 3), (43, 3), (43, 13), (21, 13), (21, 7), (24, 7)]),
+      Wire(id: "w_q3", net: "p_q", path: [(41, 3), (48, 3)]),
+      Wire(id: "w_rst1", net: "p_rst", path: [(4, 6), (8, 6), (8, 16), (34, 16), (34, 6), (37, 6)]),
+      Wire(id: "w_wrap1", net: "p_wrap", path: [(16, 3), (19, 3), (19, 17), (45, 17), (45, 5), (48, 5)]),
+    ],
+  ),
+)

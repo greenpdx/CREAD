@@ -1,0 +1,47 @@
+Module(
+  name: "sr_ff",
+  note: "An SR flip-flop: on each clock, s sets q and r clears it, r winning. rst makes it 0.",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_rst", name: "rst", dir: In, width: 1),
+    Port(id: "p_s", name: "s", dir: In, width: 1),
+    Port(id: "p_r", name: "r", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_bit", name: "bit", of: "reg", params: {}, conn: {"CLK": "p_clk", "D": "n_next", "Q": "p_q", "RST": "p_rst"}),
+    Inst(id: "u_held", name: "held", of: "or", params: {}, conn: {"A": "p_s", "B": "p_q", "Y": "n_held"}),
+    Inst(id: "u_kept", name: "kept", of: "and", params: {}, conn: {"A": "n_notr", "B": "n_held", "Y": "n_next"}),
+    Inst(id: "u_notr", name: "not_r", of: "not", params: {}, conn: {"A": "p_r", "Y": "n_notr"}),
+  ],
+  nets: [
+    Net(id: "n_held", name: "held", width: 1),
+    Net(id: "n_next", name: "next", width: 1),
+    Net(id: "n_notr", name: "not_r", width: 1),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: 4, y: 2, rot: 0),
+      Place(of: "p_q", x: 49, y: 3, rot: 0),
+      Place(of: "p_r", x: 4, y: 8, rot: 0),
+      Place(of: "p_rst", x: 4, y: 4, rot: 0),
+      Place(of: "p_s", x: 4, y: 6, rot: 0),
+      Place(of: "u_bit", x: 39, y: 2, rot: 0),
+      Place(of: "u_held", x: 15, y: 5, rot: 0),
+      Place(of: "u_kept", x: 27, y: 11, rot: 0),
+      Place(of: "u_notr", x: 15, y: 11, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_clk1", net: "p_clk", path: [(4, 2), (6, 2), (6, 18), (35, 18), (35, 3), (39, 3)]),
+      Wire(id: "w_held1", net: "n_held", path: [(19, 6), (21, 6), (21, 13), (27, 13)]),
+      Wire(id: "w_next1", net: "n_next", path: [(31, 12), (33, 12), (33, 4), (39, 4)]),
+      Wire(id: "w_notr1", net: "n_notr", path: [(19, 12), (27, 12)]),
+      Wire(id: "w_q1", net: "p_q", path: [(43, 3), (45, 3), (45, 20), (10, 20), (10, 7), (15, 7)]),
+      Wire(id: "w_q2", net: "p_q", path: [(43, 3), (49, 3)]),
+      Wire(id: "w_r1", net: "p_r", path: [(4, 8), (7, 8), (7, 12), (15, 12)]),
+      Wire(id: "w_rst1", net: "p_rst", path: [(4, 4), (8, 4), (8, 19), (36, 19), (36, 6), (39, 6)]),
+      Wire(id: "w_s1", net: "p_s", path: [(4, 6), (15, 6)]),
+    ],
+  ),
+)

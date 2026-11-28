@@ -45,6 +45,7 @@ fn main() -> ExitCode {
         ["check", design] => check(design),
         ["project"] => for_each_in("tests/projects", project),
         ["project", name] => project(name),
+        ["library"] => library(),
         ["import"] => imports(),
         ["blocks"] => blocks(),
         ["conform"] => conform(None),
@@ -118,6 +119,7 @@ fn ci() -> Result<()> {
     fuzz("1000")?;
     for_each_design(check)?;
     for_each_in("tests/projects", project)?;
+    library()?;
     imports()?;
     blocks()?;
     wasm()?;
@@ -493,6 +495,10 @@ fn web() -> Result<()> {
     println!("web: a Verilog block in a browser");
     run(Command::new("node")
         .arg("tests/verilog.mjs")
+        .current_dir(&app))?;
+    println!("web: a module placed from the library in a browser");
+    run(Command::new("node")
+        .arg("tests/library.mjs")
         .current_dir(&app))?;
     println!("web: a memory and its file in a browser");
     run(Command::new("node")
@@ -912,6 +918,13 @@ fn for_each_design(action: fn(&str) -> Result<()>) -> Result<()> {
 /// `cargo xtask ref <name>` first for those references.
 fn project(name: &str) -> Result<()> {
     project_in(&root().join("tests/projects").join(name), name)
+}
+
+/// The library project, `library/`: the modules that come with the
+/// tool. Its top places every one, and is checked against the design
+/// `everything`, whose Verilog is written apart from the drawings.
+fn library() -> Result<()> {
+    project_in(&root().join("library"), "everything")
 }
 
 /// The same for a project in any folder, against the design `name`.

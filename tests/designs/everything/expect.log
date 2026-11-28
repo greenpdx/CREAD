@@ -1,0 +1,8 @@
+49: count 9 0 updown 9 mod 5 1 tick 0 shifts c 3 edge 0 sync 0 steady 1 ff 010 add 10 seg 4f bcd 1 0 regs 49 ae
+99: count 3 0 updown f mod 3 0 tick 0 shifts 7 e edge 0 sync 1 steady 0 ff 011 add 10 seg 6f bcd 3 0 regs 40 a2
+149: count c 0 updown 4 mod 2 0 tick 1 shifts 0 0 edge 0 sync 0 steady 0 ff 100 add 01 seg 5b bcd 4 0 regs 14 14
+199: count 9 0 updown 1 mod 5 1 tick 0 shifts 0 0 edge 0 sync 0 steady 0 ff 111 add 10 seg 06 bcd 9 1 regs 77 99
+249: count 4 0 updown 5 mod 0 0 tick 0 shifts 0 0 edge 0 sync 0 steady 0 ff 000 add 01 seg 07 bcd 2 0 regs 9e 06
+299: count 1 0 updown 7 mod 3 0 tick 1 shifts 0 0 edge 0 sync 0 steady 0 ff 110 add 10 seg 06 bcd 7 0 regs 77 c0
+349: count e 0 updown a mod 2 0 tick 1 shifts 1 8 edge 0 sync 1 steady 0 ff 010 add 10 seg 07 bcd 4 0 regs 02 94
+399: count 7 0 updown d mod 1 0 tick 0 shifts 3 c edge 0 sync 1 steady 0 ff 011 add 11 seg 71 bcd 5 0 regs 54 88

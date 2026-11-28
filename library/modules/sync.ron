@@ -1,0 +1,33 @@
+Module(
+  name: "sync",
+  note: "Two registers in a row: a, from outside the clock, two clocks later as y.",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_a", name: "a", dir: In, width: 1),
+    Port(id: "p_y", name: "y", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_first", name: "first", of: "reg", params: {}, conn: {"CLK": "p_clk", "D": "p_a", "Q": "n_mid"}),
+    Inst(id: "u_second", name: "second", of: "reg", params: {}, conn: {"CLK": "p_clk", "D": "n_mid", "Q": "p_y"}),
+  ],
+  nets: [
+    Net(id: "n_mid", name: "mid", width: 1),
+  ],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_a", x: 4, y: 4, rot: 0),
+      Place(of: "p_clk", x: 4, y: 2, rot: 0),
+      Place(of: "p_y", x: 24, y: 11, rot: 0),
+      Place(of: "u_first", x: 13, y: 2, rot: 0),
+      Place(of: "u_second", x: 13, y: 10, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_a1", net: "p_a", path: [(4, 4), (13, 4)]),
+      Wire(id: "w_clk1", net: "p_clk", path: [(4, 2), (7, 2), (7, 3), (13, 3)]),
+      Wire(id: "w_clk2", net: "p_clk", path: [(4, 2), (7, 2), (7, 11), (13, 11)]),
+      Wire(id: "w_mid1", net: "n_mid", path: [(17, 3), (19, 3), (19, 19), (8, 19), (8, 12), (13, 12)]),
+      Wire(id: "w_y1", net: "p_y", path: [(17, 11), (24, 11)]),
+    ],
+  ),
+)

@@ -472,3 +472,24 @@ pub fn fmt(dir: &Path, check: bool) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Draws every module of the project that has no drawing, and writes
+/// it back.
+pub fn lay_out(dir: &Path) -> Result<(), String> {
+    let (_, project) = read(dir)?;
+    let mut drawn = 0;
+    for (name, module) in &project.modules {
+        let empty = module.geometry.places.is_empty() && module.geometry.wires.is_empty();
+        if !empty || module.verilog.is_some() {
+            continue;
+        }
+        let mut module = module.clone();
+        creda_schem::layout::lay_out(&mut module, &project).map_err(|e| format!("{name}: {e}"))?;
+        let path = dir.join("modules").join(format!("{name}.ron"));
+        fs::write(&path, write_module(&module)).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("drew {}", path.display());
+        drawn += 1;
+    }
+    println!("{drawn} modules drawn");
+    Ok(())
+}
