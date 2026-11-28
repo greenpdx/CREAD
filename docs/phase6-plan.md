@@ -1,0 +1,64 @@
+# Phase 6: the state machine editor
+
+A module of a project may be a state machine instead of a schematic: states drawn as
+circles, transitions as arrows between them, each arrow with the condition that takes
+it. It is placed in a schematic like any module, simulated with the rest, written as
+Verilog, and checked against Icarus as everything else is.
+
+Status: F1 to F6 not started.
+
+## What a state machine is here
+
+- **Ports** are the module's own, as for any module: inputs, outputs, and a clock and a
+  reset among the inputs.
+- **States**, each with a name and a place on the sheet. One is the reset state.
+- **Transitions**, each from a state to a state (the same one for a loop), with a
+  condition, in an order. In a state, the first transition whose condition is 1 is
+  taken; with none, the machine stays where it is.
+- **Outputs.** Each output port has a default. A state may set outputs (Moore). A
+  transition may set outputs while its condition holds (Mealy). What a state sets
+  wins over the default; what a taken transition sets wins over the state.
+- **Conditions and values** are expressions of the inputs: `go & !stop`,
+  `count == 3`, `din`, `mode[1]`, `a != b`, `x < 4`, numbers in decimal, `0x`, `0b`.
+  A condition is one bit. A value fits its port. A mistake is said with where it is.
+- **Reset:** synchronous or asynchronous, active high or low, chosen with the clock
+  port in the module's properties.
+- **Encoding:** binary (the default) or one-hot. Which is kept in the file; the
+  machine behaves the same either way.
+
+In the file, `Module.fsm` holds the states, transitions, defaults, reset and encoding.
+A project with one is format 6.
+
+## Milestones
+
+| | What | Checked by |
+| --- | --- | --- |
+| F1 | The model and its file: states, transitions, outputs, reset and encoding; read, written, kept through `creda fmt`; refused with reasons (two states of a name, a transition to nowhere, no reset state, a reset port that is not a 1-bit input) | Native tests of each refusal, and files read and written back byte for byte |
+| F2 | Conditions and values: parsed, checked against the ports' widths, errors at the character | Native tests; and each operator lowered alone and compared with Icarus |
+| F3 | Lowering to cells: the state register with its reset, the next state by priority, Moore and Mealy outputs, binary and one-hot | Icarus: the 1011 detector of `tests/designs/fsm` built as a state machine matches it; and a few hundred state machines made at random, each against Verilog the test writes from the same description by its own path (a `case` statement), stepped one input change at a time |
+| F4 | The editor in the browser: a new module as a state machine; states dragged from the palette; a transition drawn from state to state; loops; curved arrows with their conditions; select, move, delete, copy, undo; properties of a state and of a transition, and the order of a state's transitions; problems (a state that cannot be reached, a condition that names no input, an output set to what does not fit) | Native tests of each gesture; a browser test that draws the 1011 detector by hand, saves it, opens it again unchanged |
+| F5 | Simulation: the state the machine is in shown on its diagram, and as a name in the waveform; gone into from a schematic, the diagram of that instance | Browser test: the detector stepped through 1011, its states lit in turn, the waveform naming them |
+| F6 | End to end: library state machines (a traffic light, a sequence detector, a UART receiver); one placed in a schematic beside other blocks, drawn in a browser, simulated, and matched with Icarus | `cargo xtask library` on the new modules; a browser test from a blank project to a matched VCD |
+
+Each milestone ends with deliberate breaks of what it adds, a full `cargo xtask ci`,
+and a commit, as in phase 5.
+
+## Choices made, to overrule if wanted
+
+- **Priority, not exclusive conditions.** Transitions out of a state are tried in
+  order, so overlapping conditions are allowed and mean "the first". This is what an
+  `if ... else if` in Verilog does, and needs no proof that conditions do not overlap.
+  The editor shows the order as numbers on the arrows.
+- **Staying is the default.** A state with no transition taken stays. No arrow is
+  needed for it.
+- **The encoding is a setting, not a drawing.** States have names; their codes are
+  worked out. Binary numbers them in the order they were made.
+- **No hierarchy inside a state machine.** A state does not hold another machine. A
+  machine can be one module among others in a schematic.
+
+## Not in this phase
+
+- Turning existing Verilog into a state machine diagram.
+- Minimizing states, or proving two machines the same.
+- Counters and data inside a state machine (an "extended" machine). Data paths stay
+  in schematics, with the machine choosing what they do.
