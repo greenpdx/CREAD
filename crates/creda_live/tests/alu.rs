@@ -23,8 +23,8 @@ impl Rng {
 }
 
 /// A module that is one `alu`, its pins on ports.
-fn project(width: u64, ops: u64) -> Project {
-    let pins = [
+fn project(width: u64, ops: u64, carry_in: bool) -> Project {
+    let mut pins = vec![
         ("A", Dir::In, width),
         ("B", Dir::In, width),
         ("OP", Dir::In, 4),
@@ -34,6 +34,9 @@ fn project(width: u64, ops: u64) -> Project {
         ("CARRY", Dir::Out, 1),
         ("OVERFLOW", Dir::Out, 1),
     ];
+    if carry_in {
+        pins.push(("CIN", Dir::In, 1));
+    }
     let mut module = Module {
         name: "one".into(),
         ..Module::default()
@@ -75,8 +78,12 @@ fn the_cells_are_the_alu_at_every_width() {
     let mut rng = Rng(3);
     let mut compared = 0;
     for width in [1u32, 2, 3, 5, 8, 13, 16, 31, 32, 33, 63, 64] {
-        for ops in [1023u64, 0b10_0000_0001, 0b01_1111_1110, 0] {
-            let mut session = Session::new(&project(u64::from(width), ops), PowerUp::Zero).unwrap();
+        for (ops, carry_in) in [1023u64, 0b10_0000_0001, 0b01_1111_1110, 0]
+            .into_iter()
+            .flat_map(|ops| [(ops, false), (ops, true)])
+        {
+            let module = project(u64::from(width), ops, carry_in);
+            let mut session = Session::new(&module, PowerUp::Zero).unwrap();
             let mask = if width == 64 {
                 u64::MAX
             } else {
@@ -100,6 +107,13 @@ fn the_cells_are_the_alu_at_every_width() {
                 session.set_text("a", &format!("0x{a:x}")).unwrap();
                 session.set_text("b", &format!("0x{b:x}")).unwrap();
                 session.set_text("op", &op.to_string()).unwrap();
+                // Without a pin, the carry in is 0.
+                let cin = carry_in && rng.next() % 2 == 1;
+                if carry_in {
+                    session
+                        .set_text("cin", &u64::from(cin).to_string())
+                        .unwrap();
+                }
                 let bit = |name: &str| session.value_of(name).unwrap().to_u64() == Some(1);
                 let got = Out {
                     y: session.value_of("y").unwrap().to_u64().expect("known"),
@@ -110,14 +124,14 @@ fn the_cells_are_the_alu_at_every_width() {
                 };
                 assert_eq!(
                     got,
-                    eval(width, ops, op, a, b),
-                    "{width} bits, ops {ops:#b}, op {op}, a {a:#x}, b {b:#x}"
+                    eval(width, ops, op, a, b, cin),
+                    "{width} bits, ops {ops:#b}, op {op}, a {a:#x}, b {b:#x}, carry in {cin}"
                 );
                 compared += 1;
             }
         }
     }
-    assert_eq!(compared, 12 * 4 * 64);
+    assert_eq!(compared, 12 * 4 * 2 * 64);
 }
 
 /// What the ALU's cells cost in a simulation, and what the same work
@@ -195,7 +209,7 @@ fn what_the_cells_cost() {
     let mut keep = 0u64;
     let calls = 10_000_000u64;
     for step in 0..calls {
-        keep = keep.wrapping_add(eval(32, 1023, step & 15, keep, step).y);
+        keep = keep.wrapping_add(eval(32, 1023, step & 15, keep, step, false).y);
     }
     let model = start.elapsed().as_secs_f64() / calls as f64;
     println!(
@@ -234,7 +248,7 @@ fn a_row_of_an_alus_operation_shows_it_by_name() {
 fn a_probe_of_what_chooses_an_alus_operation_names_it() {
     use creda_schem::editor::Editor;
     use creda_schem::file::{format_of, write_module};
-    let mut module = project(8, 1023).modules["one"].clone();
+    let mut module = project(8, 1023, false).modules["one"].clone();
     module.geometry.places = module
         .ports
         .iter()

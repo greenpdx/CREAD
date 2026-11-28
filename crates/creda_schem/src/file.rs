@@ -101,6 +101,11 @@ pub fn read_module(text: &str) -> Result<Module, String> {
             }
         }
     }
+    // An `add` had its carry in and out only with `CARRY` set; now it
+    // always has them, and the setting is gone.
+    for instance in module.instances.iter_mut().filter(|each| each.of == "add") {
+        instance.params.remove("CARRY");
+    }
     Ok(module)
 }
 

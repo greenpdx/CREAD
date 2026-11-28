@@ -364,3 +364,29 @@ fn an_open_output_is_allowed() {
         .unwrap();
     assert_eq!(bench.sim.read(&wrap.parts), Value::filled(1, Bit::Z));
 }
+
+/// An `add` written when its carry in and out came only with `CARRY`
+/// set is read without the setting, which is gone: it always has them.
+#[test]
+fn an_add_with_the_old_carry_setting_is_read() {
+    let text = r#"Module(
+  name: "m",
+  ports: [
+    Port(id: "p_a", name: "a", dir: In, width: 4),
+    Port(id: "p_cin", name: "cin", dir: In, width: 1),
+    Port(id: "p_y", name: "y", dir: Out, width: 4),
+    Port(id: "p_cout", name: "cout", dir: Out, width: 1),
+  ],
+  instances: [
+    Inst(id: "u_add", name: "sum", of: "add", params: {"CARRY": 1, "WIDTH": 4}, conn: {"A": "p_a", "B": "p_a", "CIN": "p_cin", "COUT": "p_cout", "Y": "p_y"}),
+  ],
+)
+"#;
+    let module = creda_schem::file::read_module(text).unwrap();
+    let params: Vec<&str> = module.instances[0]
+        .params
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(params, ["WIDTH"]);
+}

@@ -346,12 +346,41 @@ fn arithmetic_compare_and_bus() {
             &y,
             "assign y = -a;",
         ));
+        // With a carry or borrow in and out, and with only one out.
         cases.push(Case::new(
             "add",
-            &[("WIDTH", u64::from(width)), ("CARRY", 1)],
+            &wide,
             &[("A", width), ("B", width), ("CIN", 1)],
             &[("Y", width), ("COUT", 1)],
             "assign {cout, y} = a + b + cin;",
+        ));
+        cases.push(Case::new(
+            "add",
+            &wide,
+            &ab,
+            &[("Y", width), ("COUT", 1)],
+            "assign {cout, y} = a + b;",
+        ));
+        cases.push(Case::new(
+            "sub",
+            &wide,
+            &[("A", width), ("B", width), ("BIN", 1)],
+            &[("Y", width), ("BOUT", 1)],
+            "assign {bout, y} = {1'b0, a} - {1'b0, b} - bin;",
+        ));
+        cases.push(Case::new(
+            "sub",
+            &wide,
+            &ab,
+            &[("Y", width), ("BOUT", 1)],
+            "assign {bout, y} = {1'b0, a} - {1'b0, b};",
+        ));
+        cases.push(Case::new(
+            "sub",
+            &wide,
+            &[("A", width), ("B", width), ("BIN", 1)],
+            &y,
+            "assign y = a - b - bin;",
         ));
         for (of, verilog) in [
             ("reduce_and", "&a"),
@@ -859,7 +888,14 @@ fn alu() {
     ];
     let mut cases = Vec::new();
     for width in [8u32, 16, 32] {
-        for kept in [1023u64, 0b10_0000_0001, 0b01_0101_0110] {
+        // The last two again with a carry in.
+        for (kept, carry_in) in [
+            (1023u64, false),
+            (0b10_0000_0001, false),
+            (0b01_0101_0110, false),
+            (1023, true),
+            (0b01_0000_0001, true),
+        ] {
             let w = width - 1;
             let bits = clog2(width as usize).max(1);
             let shift = format!("b[{}:0]", bits - 1);
@@ -870,7 +906,7 @@ fn alu() {
             let result = |name: &str| -> String {
                 match name {
                     "ADD" => "sum[W:0]".to_owned(),
-                    "SUB" => "difference".to_owned(),
+                    "SUB" => "difference[W:0]".to_owned(),
                     "SLL" => format!("a << {shift}"),
                     "SRL" => format!("a >> {shift}"),
                     "SRA" => format!("$signed(a) >>> {shift}"),
@@ -892,7 +928,7 @@ fn alu() {
                 ""
             };
             let carry_sub = if has("SUB") {
-                "op == 4'd8 ? a >= b :"
+                "op == 4'd8 ? !difference[W + 1] :"
             } else {
                 ""
             };
@@ -907,13 +943,18 @@ fn alu() {
                 ""
             };
             let verilog = format!(
-                "localparam W = {w};\nwire [W + 1:0] sum = {{1'b0, a}} + {{1'b0, b}};\nwire [W:0] difference = a - b;\nreg [W:0] r;\nalways @* begin\n  case (op)\n{}\n      default: r = 0;\n  endcase\nend\nassign y = r;\nassign zero = r == 0;\nassign neg = r[W];\nassign carry = {carry_add} {carry_sub} 1'b0;\nassign overflow = {over_add} {over_sub} 1'b0;",
+                "localparam W = {w};\n{}wire [W + 1:0] sum = {{1'b0, a}} + {{1'b0, b}} + cin;\nwire [W + 1:0] difference = {{1'b0, a}} - {{1'b0, b}} - cin;\nreg [W:0] r;\nalways @* begin\n  case (op)\n{}\n      default: r = 0;\n  endcase\nend\nassign y = r;\nassign zero = r == 0;\nassign neg = r[W];\nassign carry = {carry_add} {carry_sub} 1'b0;\nassign overflow = {over_add} {over_sub} 1'b0;",
+                if carry_in { "" } else { "wire cin = 1'b0;\n" },
                 arms.join("\n")
             );
+            let mut ins = vec![("A", width), ("B", width), ("OP", 4)];
+            if carry_in {
+                ins.push(("CIN", 1));
+            }
             cases.push(Case::new(
                 "alu",
                 &[("WIDTH", u64::from(width)), ("OPS", kept)],
-                &[("A", width), ("B", width), ("OP", 4)],
+                &ins,
                 &[
                     ("Y", width),
                     ("ZERO", 1),

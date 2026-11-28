@@ -180,7 +180,7 @@ fn symbols_are_small_and_a_bus_is_one_line() {
         }
     }
     assert_eq!(count(&items, Style::Name), 4);
-    assert_eq!(count(&items, Style::PinName), 3 + 2 + 1 + 5);
+    assert_eq!(count(&items, Style::PinName), 5 + 2 + 1 + 5);
 
     // The counter's `q`, `next` and `one` are WIDTH bits wide. They are
     // drawn as buses, a line a segment, and the drawing is the same at
@@ -301,10 +301,11 @@ fn detail_follows_the_zoom() {
     };
     // Close in, everything. Further out the small text goes first, then
     // the names, then the pins. The bodies and wires are always there.
-    assert_eq!(at(40.0), ([4, 4, 11, 5], 11, 4));
-    assert_eq!(at(16.0), ([4, 4, 11, 5], 11, 4));
-    assert_eq!(at(12.0), ([4, 0, 0, 5], 11, 4));
-    assert_eq!(at(6.0), ([0, 0, 0, 0], 11, 4));
+    // The adder's carry in and out are two of the pins.
+    assert_eq!(at(40.0), ([4, 4, 13, 5], 13, 4));
+    assert_eq!(at(16.0), ([4, 4, 13, 5], 13, 4));
+    assert_eq!(at(12.0), ([4, 0, 0, 5], 13, 4));
+    assert_eq!(at(6.0), ([0, 0, 0, 0], 13, 4));
     assert_eq!(at(2.0), ([0, 0, 0, 0], 0, 4));
     assert_eq!(at(0.5), ([0, 0, 0, 0], 0, 4));
 

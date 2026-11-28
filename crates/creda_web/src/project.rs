@@ -1240,8 +1240,10 @@ mod tests {
         assert!(!project.dirty());
         assert_eq!(project.problems(), "[]");
 
+        // Far enough in that the pin names that appear do not make up
+        // for what has gone off screen.
         let before = project.editor().items().len();
-        project.wheel(320.0, 200.0, 8.0);
+        project.wheel(320.0, 200.0, 30.0);
         assert!(
             project.editor().items().len() < before,
             "zoomed in, less is on screen"

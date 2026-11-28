@@ -11,7 +11,7 @@ Module(
     Port(id: "p_tick", name: "tick", dir: Out, width: 1),
   ],
   instances: [
-    Inst(id: "u_count", name: "count", of: "counter_mod", params: {"LIMIT": "LIMIT", "WIDTH": "WIDTH"}, conn: {"clk": "p_clk", "en": "n_on", "rst": "p_rst", "wrap": "p_tick"}),
+    Inst(id: "u_count", name: "count", of: "counter_mod", params: {"LIMIT": "LIMIT", "WIDTH": "WIDTH"}, conn: {"clk": "p_clk", "cout": "p_tick", "en": "n_on", "rst": "p_rst"}),
     Inst(id: "u_on", name: "on", of: "const", params: {"VALUE": 1}, conn: {"Y": "n_on"}),
   ],
   nets: [

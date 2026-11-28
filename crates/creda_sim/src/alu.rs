@@ -19,9 +19,11 @@ const OPS: [u64; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 13];
 
 /// The ALU of `width` bits, 1 to 64, keeping the operations whose bits
 /// are set in `ops`, for the code `op` of four bits and the words `a` and
-/// `b`. A code of none kept gives 0. A shift is by as many low bits of
-/// `b` as it takes to count the bits of a word.
-pub fn eval(width: u32, ops: u64, op: u64, a: u64, b: u64) -> Out {
+/// `b`, with the carry in `cin`: added by ADD and taken away by SUB. A
+/// code of none kept gives 0. A shift is by as many low bits of `b` as it
+/// takes to count the bits of a word. The carry of SUB is 1 when nothing
+/// is borrowed: when `a` is at least `b` and the carry in.
+pub fn eval(width: u32, ops: u64, op: u64, a: u64, b: u64, cin: bool) -> Out {
     let mask = if width == 64 {
         u64::MAX
     } else {
@@ -50,8 +52,9 @@ pub fn eval(width: u32, ops: u64, op: u64, a: u64, b: u64) -> Out {
             .position(|each| *each == code)
             .is_some_and(|index| ops >> index & 1 == 1)
     };
-    let sum = u128::from(a) + u128::from(b);
-    let difference = a.wrapping_sub(b) & mask;
+    let cin = u64::from(cin);
+    let sum = u128::from(a) + u128::from(b) + u128::from(cin);
+    let difference = a.wrapping_sub(b).wrapping_sub(cin) & mask;
     let y = match op {
         _ if !kept(op) => 0,
         0 => (sum as u64) & mask,
@@ -79,7 +82,10 @@ pub fn eval(width: u32, ops: u64, op: u64, a: u64, b: u64) -> Out {
     let (sa, sb) = (a & top != 0, b & top != 0);
     let (carry, overflow) = match op {
         0 if kept(0) => (sum >> width & 1 == 1, sa == sb && (y & top != 0) != sa),
-        8 if kept(8) => (a >= b, sa != sb && (difference & top != 0) != sa),
+        8 if kept(8) => (
+            u128::from(a) >= u128::from(b) + u128::from(cin),
+            sa != sb && (difference & top != 0) != sa,
+        ),
         _ => (false, false),
     };
     Out {
@@ -98,7 +104,7 @@ mod tests {
     #[test]
     fn some_values_worked_out_by_hand() {
         let all = 1023;
-        let at = |op, a, b| eval(8, all, op, a, b);
+        let at = |op, a, b| eval(8, all, op, a, b, false);
         assert_eq!(
             at(0, 0x7f, 1),
             Out {
@@ -147,7 +153,7 @@ mod tests {
         assert_eq!(at(9, 1, 2).y, 0, "a code of no operation");
         // ADD left out: 0, and no carry.
         assert_eq!(
-            eval(8, all & !1, 0, 0xff, 1),
+            eval(8, all & !1, 0, 0xff, 1, false),
             Out {
                 y: 0,
                 zero: true,
@@ -157,7 +163,19 @@ mod tests {
             }
         );
         // 32 bits shift by five bits of B: 33 is 1.
-        assert_eq!(eval(32, all, 1, 1, 33).y, 2);
-        assert_eq!(eval(64, all, 13, 1 << 63, 63).y, u64::MAX);
+        assert_eq!(eval(32, all, 1, 1, 33, false).y, 2);
+        assert_eq!(eval(64, all, 13, 1 << 63, 63, false).y, u64::MAX);
+        // With a carry in: added by ADD, taken away by SUB.
+        let with = |op, a, b| eval(8, all, op, a, b, true);
+        assert_eq!((with(0, 0xfe, 1).y, with(0, 0xfe, 1).carry), (0, true));
+        assert_eq!(
+            (with(8, 5, 5).y, with(8, 5, 5).carry),
+            (0xff, false),
+            "borrowed"
+        );
+        assert_eq!((with(8, 6, 5).y, with(8, 6, 5).carry), (0, true));
+        assert!(with(8, 0x80, 0).overflow, "-128 - 0 - 1");
+        assert!(with(0, 0x7f, 0).overflow, "127 + 0 + 1");
+        assert_eq!(with(4, 3, 5).y, 6, "the rest do not take it");
     }
 }

@@ -382,66 +382,86 @@ line pin-open 240,120 220,120
 text pin-name 214,120 end 18 "Y"
 == add at 2 pixels a unit
 grid 0,0 every 16
-rect body 5,4.5 6x5
+rect body 5,4.5 6x7
 == add at 8 pixels a unit
 grid 0,0 every 8
-rect body 20,18 24x20
+rect body 20,18 24x28
 line pin-open 16,24 20,24
 line pin-open 16,32 20,32
+line pin 16,40 20,40
 line pin-open 48,24 44,24
+line pin 48,32 44,32
 == add at 16 pixels a unit
 grid 0,0 every 16
-rect body 40,36 48x40
+rect body 40,36 48x56
 text name 64,28 center 11.2 "u1"
-text kind 64,82.4 center 7.2 "add"
+text kind 64,98.4 center 7.2 "add"
 line pin-open 32,48 40,48
 text pin-name 42.4,48 start 7.2 "A"
 line pin-open 32,64 40,64
 text pin-name 42.4,64 start 7.2 "B"
+line pin 32,80 40,80
+text pin-name 42.4,80 start 7.2 "CIN"
 line pin-open 96,48 88,48
 text pin-name 85.6,48 end 7.2 "Y"
+line pin 96,64 88,64
+text pin-name 85.6,64 end 7.2 "COUT"
 == add at 40 pixels a unit
 grid 0,0 every 40
-rect body 100,90 120x100
+rect body 100,90 120x140
 text name 160,70 center 28 "u1"
-text kind 160,206 center 18 "add"
+text kind 160,246 center 18 "add"
 line pin-open 80,120 100,120
 text pin-name 106,120 start 18 "A"
 line pin-open 80,160 100,160
 text pin-name 106,160 start 18 "B"
+line pin 80,200 100,200
+text pin-name 106,200 start 18 "CIN"
 line pin-open 240,120 220,120
 text pin-name 214,120 end 18 "Y"
+line pin 240,160 220,160
+text pin-name 214,160 end 18 "COUT"
 == sub at 2 pixels a unit
 grid 0,0 every 16
-rect body 5,4.5 6x5
+rect body 5,4.5 6x7
 == sub at 8 pixels a unit
 grid 0,0 every 8
-rect body 20,18 24x20
+rect body 20,18 24x28
 line pin-open 16,24 20,24
 line pin-open 16,32 20,32
+line pin 16,40 20,40
 line pin-open 48,24 44,24
+line pin 48,32 44,32
 == sub at 16 pixels a unit
 grid 0,0 every 16
-rect body 40,36 48x40
+rect body 40,36 48x56
 text name 64,28 center 11.2 "u1"
-text kind 64,82.4 center 7.2 "sub"
+text kind 64,98.4 center 7.2 "sub"
 line pin-open 32,48 40,48
 text pin-name 42.4,48 start 7.2 "A"
 line pin-open 32,64 40,64
 text pin-name 42.4,64 start 7.2 "B"
+line pin 32,80 40,80
+text pin-name 42.4,80 start 7.2 "BIN"
 line pin-open 96,48 88,48
 text pin-name 85.6,48 end 7.2 "Y"
+line pin 96,64 88,64
+text pin-name 85.6,64 end 7.2 "BOUT"
 == sub at 40 pixels a unit
 grid 0,0 every 40
-rect body 100,90 120x100
+rect body 100,90 120x140
 text name 160,70 center 28 "u1"
-text kind 160,206 center 18 "sub"
+text kind 160,246 center 18 "sub"
 line pin-open 80,120 100,120
 text pin-name 106,120 start 18 "A"
 line pin-open 80,160 100,160
 text pin-name 106,160 start 18 "B"
+line pin 80,200 100,200
+text pin-name 106,200 start 18 "BIN"
 line pin-open 240,120 220,120
 text pin-name 214,120 end 18 "Y"
+line pin 240,160 220,160
+text pin-name 214,160 end 18 "BOUT"
 == neg at 2 pixels a unit
 grid 0,0 every 16
 rect body 5,4.5 6x3
@@ -570,6 +590,7 @@ rect body 20,18 24x44
 line pin-open 16,24 20,24
 line pin-open 16,32 20,32
 line pin-open 16,40 20,40
+line pin 16,48 20,48
 line pin-open 48,24 44,24
 line pin-open 48,32 44,32
 line pin-open 48,40 44,40
@@ -586,6 +607,8 @@ line pin-open 32,64 40,64
 text pin-name 42.4,64 start 7.2 "B"
 line pin-open 32,80 40,80
 text pin-name 42.4,80 start 7.2 "OP"
+line pin 32,96 40,96
+text pin-name 42.4,96 start 7.2 "CIN"
 line pin-open 96,48 88,48
 text pin-name 85.6,48 end 7.2 "Y"
 line pin-open 96,64 88,64
@@ -607,6 +630,8 @@ line pin-open 80,160 100,160
 text pin-name 106,160 start 18 "B"
 line pin-open 80,200 100,200
 text pin-name 106,200 start 18 "OP"
+line pin 80,240 100,240
+text pin-name 106,240 start 18 "CIN"
 line pin-open 240,120 220,120
 text pin-name 214,120 end 18 "Y"
 line pin-open 240,160 220,160

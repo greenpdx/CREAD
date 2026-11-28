@@ -292,14 +292,14 @@ fn the_place_tool_puts_down_instances() {
     let mut editor = counter();
     editor.set_tool(Tool::Place("add".into()));
     editor.pointer_move(at(30.0, 20.0).0, at(30.0, 20.0).1);
-    // Where it would go is shown: an outline and its three pins.
+    // Where it would go is shown: an outline and its five pins.
     let items = editor.items();
-    assert_eq!(count(&items, Style::Preview), 4);
+    assert_eq!(count(&items, Style::Preview), 6);
     assert!(items.contains(&Item::Rect {
         x: 28.0 * 16.0,
         y: 19.0 * 16.0,
         width: 64.0,
-        height: 48.0,
+        height: 64.0,
         style: Style::Preview
     }));
     // Off the sheet, as when it is dragged from the palette, it is not
@@ -311,7 +311,7 @@ fn the_place_tool_puts_down_instances() {
     editor.pointer_move(at(30.0, 20.0).0, at(30.0, 20.0).1);
     assert_eq!(count(&editor.items(), Style::Preview), 1, "a port's mark");
     editor.set_tool(Tool::Place("add".into()));
-    assert_eq!(count(&editor.items(), Style::Preview), 4);
+    assert_eq!(count(&editor.items(), Style::Preview), 6);
 
     click(&mut editor, at(30.2, 19.9));
     let placed: Vec<&Instance> = editor
@@ -958,10 +958,11 @@ fn a_dragged_segment_moves_and_its_neighbors_stretch() {
         editor.message(),
         Some("a wire of `one` reaches inc.A at (12, 7), which is connected to `q`")
     );
+    // Down to the clock's row it would pass the adder's carry in first.
     drag(&mut editor, at(10.0, 8.0), at(10.0, 10.0));
     assert_eq!(
         editor.message(),
-        Some("a wire of `clk` runs along a wire of `one` from (8, 10) to (12, 10)")
+        Some("a wire of `one` reaches inc.CIN at (12, 9), which is not connected")
     );
     assert_eq!(write_module(editor.module()), COUNTER);
 }

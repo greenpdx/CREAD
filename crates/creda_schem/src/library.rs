@@ -143,13 +143,6 @@ impl Block {
                 pins.extend(OUTS[..count].iter().map(|name| output(name, "1")));
                 pins
             }
-            "add" if params.get("CARRY").copied().unwrap_or(0) != 0 => vec![
-                input("A", "WIDTH"),
-                input("B", "WIDTH"),
-                input("CIN", "1"),
-                output("Y", "WIDTH"),
-                output("COUT", "1"),
-            ],
             _ => self.pins.clone(),
         }
     }
@@ -275,7 +268,6 @@ fn optional_of(name: &'static str, width: &str) -> Pin {
 pub fn choices(param: &str) -> Option<&'static [&'static str]> {
     Some(match param {
         "SIGNED" => &["unsigned", "signed"],
-        "CARRY" => &["no carry", "carry in and out"],
         "FALLING" => &["rising edge", "falling edge"],
         "ASYNC" => &["reset on the clock", "reset at once"],
         "READ" => &["read at once", "read on the clock"],
@@ -390,12 +382,40 @@ fn make() -> Vec<Block> {
         reduce("reduce_and", "1 if every bit is 1"),
         reduce("reduce_or", "1 if any bit is 1"),
         reduce("reduce_xor", "the parity: 1 if an odd number of bits are 1"),
-        two(
-            "add",
-            "A + B; with CARRY, a carry in and a carry out",
-            vec![("WIDTH", 1), ("CARRY", 0)],
-        ),
-        two("sub", "A - B", word()),
+        Block {
+            pins: vec![
+                input("A", "WIDTH"),
+                input("B", "WIDTH"),
+                optional("CIN"),
+                output("Y", "WIDTH"),
+                Pin {
+                    optional: true,
+                    ..output("COUT", "1")
+                },
+            ],
+            ..two(
+                "add",
+                "A + B + CIN, with the carry out of the top as COUT; CIN is 0 when nothing is on it",
+                word(),
+            )
+        },
+        Block {
+            pins: vec![
+                input("A", "WIDTH"),
+                input("B", "WIDTH"),
+                optional("BIN"),
+                output("Y", "WIDTH"),
+                Pin {
+                    optional: true,
+                    ..output("BOUT", "1")
+                },
+            ],
+            ..two(
+                "sub",
+                "A - B - BIN, with BOUT 1 when it went below zero; BIN is 0 when nothing is on it",
+                word(),
+            )
+        },
         one("neg", "minus A: its two's complement", "Arithmetic"),
         Block {
             pins: vec![
@@ -418,12 +438,13 @@ fn make() -> Vec<Block> {
         Block {
             name: "alu",
             group: "Arithmetic",
-            summary: "the ALU of RISC-V: A and B, and OP chooses ADD, SUB, shifts, compares and logic; Y with ZERO, NEG, CARRY and OVERFLOW",
+            summary: "the ALU of RISC-V: A and B, and OP chooses ADD, SUB, shifts, compares and logic; Y with ZERO, NEG, CARRY and OVERFLOW. CIN, 0 when nothing is on it, is added by ADD and taken away by SUB",
             params: vec![("WIDTH", 32), ("OPS", 1023)],
             pins: vec![
                 input("A", "WIDTH"),
                 input("B", "WIDTH"),
                 input("OP", "4"),
+                optional("CIN"),
                 output("Y", "WIDTH"),
                 output("ZERO", "1"),
                 output("NEG", "1"),

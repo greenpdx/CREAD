@@ -4,40 +4,42 @@
 
 module counter #(parameter WIDTH = 8) (
     input clk, input en, input rst,
-    output reg [WIDTH-1:0] q, output wrap
+    output reg [WIDTH-1:0] q, output wrap, output cout
 );
   always @(posedge clk)
     if (rst) q <= 0;
     else if (en) q <= q + 1;
   assign wrap = &q;
+  assign cout = en & (&q);
 endmodule
 
 module counter_updown #(parameter WIDTH = 8) (
     input clk, input en, input rst, input up, input load, input [WIDTH-1:0] d,
-    output reg [WIDTH-1:0] q
+    output reg [WIDTH-1:0] q, output cout
 );
   always @(posedge clk)
     if (rst) q <= 0;
     else if (load) q <= d;
     else if (en) q <= up ? q + 1 : q - 1;
+  assign cout = en & ~load & (up ? &q : q == 0);
 endmodule
 
 module counter_mod #(parameter WIDTH = 8, parameter LIMIT = 9) (
     input clk, input en, input rst,
-    output reg [WIDTH-1:0] q, output wrap
+    output reg [WIDTH-1:0] q, output cout
 );
   wire full = q == LIMIT;
   always @(posedge clk)
     if (rst) q <= 0;
     else if (en) q <= full ? 0 : q + 1;
-  assign wrap = en & full;
+  assign cout = en & full;
 endmodule
 
 module clock_divider #(parameter WIDTH = 8, parameter LIMIT = 9) (
     input clk, input rst, output tick
 );
   wire [WIDTH-1:0] unused;
-  counter_mod #(.WIDTH(WIDTH), .LIMIT(LIMIT)) count (.clk(clk), .en(1'b1), .rst(rst), .q(unused), .wrap(tick));
+  counter_mod #(.WIDTH(WIDTH), .LIMIT(LIMIT)) count (.clk(clk), .en(1'b1), .rst(rst), .q(unused), .cout(tick));
 endmodule
 
 module shift_register #(parameter WIDTH = 8, parameter LEFT = 1) (
@@ -140,16 +142,16 @@ module everything (
     input a, input b, input c, input t, input j, input k, input s, input r,
     input [3:0] digit, input we, input [2:0] waddr, input [7:0] wdata,
     input [2:0] raddr1, input [2:0] raddr2,
-    output [3:0] count_q, output count_wrap, output [3:0] ud_q,
+    output [3:0] count_q, output count_wrap, output count_cout, output [3:0] ud_q, output ud_cout,
     output [3:0] mod_q, output mod_wrap, output tick,
     output [3:0] shl_q, output [3:0] shr_q, output rose, output synced, output steady,
     output t_q, output jk_q, output sr_q, output sum, output carry_out,
     output [6:0] segments, output [3:0] bcd_q, output bcd_carry,
     output [7:0] rdata1, output [7:0] rdata2
 );
-  counter #(.WIDTH(4)) u_counter (.clk(clk), .en(en), .rst(rst), .q(count_q), .wrap(count_wrap));
-  counter_updown #(.WIDTH(4)) u_updown (.clk(clk), .en(en), .rst(rst), .up(up), .load(load), .d(d), .q(ud_q));
-  counter_mod #(.WIDTH(4), .LIMIT(5)) u_mod (.clk(clk), .en(en), .rst(rst), .q(mod_q), .wrap(mod_wrap));
+  counter #(.WIDTH(4)) u_counter (.clk(clk), .en(en), .rst(rst), .q(count_q), .wrap(count_wrap), .cout(count_cout));
+  counter_updown #(.WIDTH(4)) u_updown (.clk(clk), .en(en), .rst(rst), .up(up), .load(load), .d(d), .q(ud_q), .cout(ud_cout));
+  counter_mod #(.WIDTH(4), .LIMIT(5)) u_mod (.clk(clk), .en(en), .rst(rst), .q(mod_q), .cout(mod_wrap));
   clock_divider #(.WIDTH(4), .LIMIT(2)) u_divider (.clk(clk), .rst(rst), .tick(tick));
   shift_register #(.WIDTH(4), .LEFT(1)) u_shl (.clk(clk), .en(en), .rst(rst), .din(a), .q(shl_q));
   shift_register #(.WIDTH(4), .LEFT(0)) u_shr (.clk(clk), .en(en), .rst(rst), .din(a), .q(shr_q));

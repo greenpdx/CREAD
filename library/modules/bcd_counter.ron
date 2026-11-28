@@ -10,7 +10,7 @@ Module(
     Port(id: "p_carry", name: "carry", dir: Out, width: 1),
   ],
   instances: [
-    Inst(id: "u_decade", name: "decade", of: "counter_mod", params: {"LIMIT": 9, "WIDTH": 4}, conn: {"clk": "p_clk", "en": "p_en", "q": "p_q", "rst": "p_rst", "wrap": "p_carry"}),
+    Inst(id: "u_decade", name: "decade", of: "counter_mod", params: {"LIMIT": 9, "WIDTH": 4}, conn: {"clk": "p_clk", "cout": "p_carry", "en": "p_en", "q": "p_q", "rst": "p_rst"}),
   ],
   nets: [],
   geometry: Geometry(

@@ -109,7 +109,8 @@ try {
   // The grid, 21 wire segments, a junction, and for 4 instances and 5
   // ports their bodies, names, kinds, 11 pins and pin names, and lines, and
   // the value of the constant.
-  expect("items drawn when fitted", fitted.items, 68);
+  // The adder's carry in and out are four of them: two pins, two names.
+  expect("items drawn when fitted", fitted.items, 72);
   await looksRight("fitted");
   if (screenshot) {
     await page.screenshot({ path: screenshot });

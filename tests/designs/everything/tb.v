@@ -8,12 +8,12 @@ module tb;
   wire [3:0] count_q, ud_q, mod_q, shl_q, shr_q, bcd_q;
   wire [6:0] segments;
   wire [7:0] rdata1, rdata2;
-  wire count_wrap, mod_wrap, tick, rose, synced, steady, t_q, jk_q, sr_q, sum, carry_out, bcd_carry;
+  wire count_wrap, count_cout, ud_cout, mod_wrap, tick, rose, synced, steady, t_q, jk_q, sr_q, sum, carry_out, bcd_carry;
   always #5 clk = ~clk;
   everything dut (
       .clk(clk), .rst(rst), .en(en), .up(up), .load(load), .d(d), .a(a), .b(b), .c(c),
       .t(t), .j(j), .k(k), .s(s), .r(r), .digit(digit), .we(we), .waddr(waddr), .wdata(wdata),
-      .raddr1(raddr1), .raddr2(raddr2), .count_q(count_q), .count_wrap(count_wrap), .ud_q(ud_q),
+      .raddr1(raddr1), .raddr2(raddr2), .count_q(count_q), .count_wrap(count_wrap), .count_cout(count_cout), .ud_q(ud_q), .ud_cout(ud_cout),
       .mod_q(mod_q), .mod_wrap(mod_wrap), .tick(tick), .shl_q(shl_q), .shr_q(shr_q), .rose(rose),
       .synced(synced), .steady(steady), .t_q(t_q), .jk_q(jk_q), .sr_q(sr_q), .sum(sum),
       .carry_out(carry_out), .segments(segments), .bcd_q(bcd_q), .bcd_carry(bcd_carry),
@@ -54,9 +54,9 @@ module tb;
       raddr1 = $random(seed); raddr2 = $random(seed);
       @(negedge clk);
       if (i % 50 == 49)
-        $display("%0d: count %h %b updown %h mod %h %b tick %b shifts %h %h edge %b sync %b steady %b ff %b%b%b add %b%b seg %h bcd %h %b regs %h %h",
+        $display("%0d: count %h %b updown %h mod %h %b tick %b shifts %h %h edge %b sync %b steady %b ff %b%b%b add %b%b seg %h bcd %h %b regs %h %h carries %b %b",
                  i, count_q, count_wrap, ud_q, mod_q, mod_wrap, tick, shl_q, shr_q, rose, synced, steady,
-                 t_q, jk_q, sr_q, carry_out, sum, segments, bcd_q, bcd_carry, rdata1, rdata2);
+                 t_q, jk_q, sr_q, carry_out, sum, segments, bcd_q, bcd_carry, rdata1, rdata2, count_cout, ud_cout);
     end
     $finish;
   end

@@ -744,8 +744,10 @@ fn a_probe_follows_its_net_and_goes_with_its_port() {
     // A wire from `one` to `next` makes them one net; the probe is then
     // on what is left, in the same place in the order, written as it was.
     editor.set_tool(Tool::Wire);
+    // Below the adder, clear of its carry in, and across the clock.
     click(&mut editor, 10.0, 8.0);
-    click(&mut editor, 10.0, 9.0);
+    click(&mut editor, 10.0, 11.0);
+    click(&mut editor, 18.0, 11.0);
     click(&mut editor, 18.0, 9.0);
     assert_eq!(editor.message(), None);
     assert_eq!(editor.module().nets.len(), 1);
@@ -773,7 +775,8 @@ fn a_probe_follows_its_net_and_goes_with_its_port() {
     let join = |editor: &mut Editor| {
         editor.set_tool(Tool::Wire);
         click(editor, 10.0, 8.0);
-        click(editor, 10.0, 9.0);
+        click(editor, 10.0, 11.0);
+        click(editor, 18.0, 11.0);
         click(editor, 18.0, 9.0);
         assert_eq!(editor.message(), None);
     };

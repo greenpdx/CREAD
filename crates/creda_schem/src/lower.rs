@@ -431,6 +431,8 @@ fn block_cells(
     // The optional pins of a register, taken first: they may be absent.
     let (enable, reset) = (pins.remove("EN"), pins.remove("RST"));
     let second = pins.remove("RADDR2");
+    // A carry or borrow in: 0 when nothing is on it.
+    let carry_in = pins.remove("CIN").or_else(|| pins.remove("BIN"));
     let mut pin = |name: &str| pins.remove(name).expect("checked connected");
     // A value that must fit the width it is given.
     let constant = |what: &str, value: u64, width: u64| -> Result<Value, String> {
@@ -537,17 +539,31 @@ fn block_cells(
         )
     };
     match block.name {
-        // With a carry: A and B added one bit wider, and the carry in
-        // added to that. The top bit of the result is the carry out.
-        "add" if param("CARRY") != 0 => {
-            let (a, b, carry_in) = (pin("A"), pin("B"), pin("CIN"));
-            let mut out = pin("Y");
-            out.extend(pin("COUT"));
-            let first = fresh(out.len());
-            return Ok(vec![
-                arith(&format!("{name}$1"), "$add", a, b, first.clone()),
-                arith(name, "$add", first, carry_in, out),
-            ]);
+        // With a carry or borrow in or out: A and B one bit wider, and
+        // the carry or borrow in added or taken away from that. The top
+        // bit of the result is the carry out, or the borrow: below zero.
+        // With neither, the one cell of a plain `add` or `sub`.
+        "add" | "sub" => {
+            let (kind, out_pin) = match block.name {
+                "add" => ("$add", "COUT"),
+                _ => ("$sub", "BOUT"),
+            };
+            let (a, b, y, carry_out) = (pin("A"), pin("B"), pin("Y"), pin(out_pin));
+            if carry_in.is_none() && !instance.conn.contains_key(out_pin) {
+                return Ok(vec![arith(name, kind, a, b, y)]);
+            }
+            let mut out = y;
+            out.extend(carry_out);
+            return Ok(match carry_in {
+                Some(carry_in) => {
+                    let first = fresh(out.len());
+                    vec![
+                        arith(&format!("{name}$1"), kind, a, b, first.clone()),
+                        arith(name, kind, first, carry_in, out),
+                    ]
+                }
+                None => vec![arith(name, kind, a, b, out)],
+            });
         }
         // Its inputs side by side, the first the upper bits: from the
         // last up, each put above what is below it.
@@ -638,6 +654,7 @@ fn block_cells(
             pin("A"),
             pin("B"),
             pin("OP"),
+            carry_in,
             alu_outputs(&mut pin),
             fresh,
         );
@@ -772,9 +789,7 @@ fn block_cells(
         "not" => unary("$not", pin("A"), pin("Y")),
         "reduce_and" => unary("$reduce_and", pin("A"), pin("Y")),
         "reduce_or" => unary("$reduce_or", pin("A"), pin("Y")),
-        "add" | "sub" | "eq" => {
-            binary(&format!("${}", block.name), 0, pin("A"), pin("B"), pin("Y"))
-        }
+        "eq" => binary("$eq", 0, pin("A"), pin("B"), pin("Y")),
         "lt" => binary(
             "$lt",
             u64::from(param("SIGNED") != 0),
@@ -985,13 +1000,16 @@ fn alu_outputs(pin: &mut dyn FnMut(&str) -> Vec<BitRef>) -> [Vec<BitRef>; 5] {
 
 /// An `alu` as cells: each operation it keeps by its own cell, one of
 /// them chosen by a one-hot select from a compare of `OP` with each code.
-/// `CARRY` and `OVERFLOW` are of ADD and SUB, and 0 for the rest.
+/// `CARRY` and `OVERFLOW` are of ADD and SUB, and 0 for the rest. ADD
+/// adds the carry in, if there is one, and SUB takes it away.
+#[allow(clippy::too_many_arguments)]
 fn alu_cells(
     name: &str,
     params: &BTreeMap<String, u64>,
     a: Vec<BitRef>,
     b: Vec<BitRef>,
     op: Vec<BitRef>,
+    carry_in: Option<Vec<BitRef>>,
     [y, zero, neg, carry, overflow]: [Vec<BitRef>; 5],
     fresh: &mut dyn FnMut(usize) -> Vec<BitRef>,
 ) -> Result<Vec<ir::Instance>, String> {
@@ -1073,15 +1091,25 @@ fn alu_cells(
         }
         let picked = is(&mut cells, *code, fresh, next());
         let result = match *op_name {
-            "ADD" => {
-                let sum = two(&mut cells, "$add", false, &a, &b, width + 1, fresh, next());
-                add_or_sub[0] = Some((picked.clone(), sum.clone()));
-                sum[..width].to_vec()
-            }
-            "SUB" => {
-                let difference = two(&mut cells, "$sub", false, &a, &b, width, fresh, next());
-                add_or_sub[1] = Some((picked.clone(), difference.clone()));
-                difference
+            // One bit wider, the carry in added or taken away: the top
+            // bit is the carry out of ADD, or what SUB borrowed.
+            "ADD" | "SUB" => {
+                let kind = if *op_name == "ADD" { "$add" } else { "$sub" };
+                let mut wide = two(&mut cells, kind, false, &a, &b, width + 1, fresh, next());
+                if let Some(carry_in) = &carry_in {
+                    wide = two(
+                        &mut cells,
+                        kind,
+                        false,
+                        &wide,
+                        carry_in,
+                        width + 1,
+                        fresh,
+                        next(),
+                    );
+                }
+                add_or_sub[usize::from(*op_name == "SUB")] = Some((picked.clone(), wide.clone()));
+                wide[..width].to_vec()
             }
             "SLL" => two(&mut cells, "$shl", false, &a, &amount, width, fresh, next()),
             "SRL" => two(&mut cells, "$shr", false, &a, &amount, width, fresh, next()),
@@ -1205,7 +1233,8 @@ fn alu_cells(
         ));
     }
     if let Some((picked, difference)) = add_or_sub[1].clone() {
-        let at_least = two(&mut cells, "$le", false, &b, &a, 1, fresh, next());
+        // Nothing borrowed: A at least B and the borrow in.
+        let at_least = not_one(&mut cells, &[difference[width]], fresh, next());
         carries.push(two(
             &mut cells,
             "$and",
@@ -1220,7 +1249,7 @@ fn alu_cells(
             &mut cells,
             "$xor",
             false,
-            &[sign(&difference)],
+            &[difference[width - 1]],
             &sa,
             1,
             fresh,
