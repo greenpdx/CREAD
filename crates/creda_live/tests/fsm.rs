@@ -483,3 +483,117 @@ fn machines_made_at_random_are_as_verilog_has_them() {
         machines.len()
     );
 }
+
+/// What trying a machine finds, shown true by simulating it: with the
+/// transitions found never taken and the states found never reached
+/// taken away, and the states found the same merged, a machine does on
+/// every step what it did.
+#[test]
+fn what_trying_a_machine_finds_is_so_when_it_runs() {
+    use creda_schem::fsm_analysis::analyse;
+    use creda_schem::fsm_edit::{merge, remove};
+    let mut rng = Rng(41);
+    let (mut checked, mut taken_away, mut merged) = (0, 0, 0);
+    for number in 0..400 {
+        let mut module = machine(&mut rng, number);
+        // With a reset, so that both start where they are put.
+        if module.fsm.as_ref().unwrap().reset.is_none() {
+            continue;
+        }
+        // A twin of a state: its outputs and the transitions out of it,
+        // with some of those into it going to the twin instead. Trying
+        // the machine must find the two the same.
+        let twin = {
+            let fsm = module.fsm.as_mut().unwrap();
+            let original = fsm.states[rng.below(fsm.states.len() as u64) as usize].clone();
+            let twin = State {
+                id: "s_twin".into(),
+                name: "twin".into(),
+                ..original.clone()
+            };
+            let out: Vec<Transition> = fsm
+                .out_of(&original.id)
+                .enumerate()
+                .map(|(n, each)| Transition {
+                    id: format!("t_twin{n}"),
+                    from: twin.id.clone(),
+                    ..each.clone()
+                })
+                .collect();
+            fsm.states.push(twin);
+            fsm.transitions.extend(out);
+            for each in fsm.transitions.iter_mut() {
+                if each.to == original.id && rng.below(2) == 0 {
+                    each.to = "s_twin".into();
+                }
+            }
+            original.id
+        };
+        let fsm = module.fsm.as_ref().unwrap();
+        let found = analyse(&module, fsm).unwrap();
+        assert!(found.every_way, "five bits of input");
+        assert!(
+            found
+                .same
+                .iter()
+                .any(|group| group.contains(&twin) && group.contains(&"s_twin".to_owned())),
+            "{}: the twin of {twin} is not found the same: {:?}",
+            module.name,
+            found.same
+        );
+        let mut simpler = module.clone();
+        let gone: std::collections::BTreeSet<String> = found
+            .dead
+            .iter()
+            .chain(&found.never)
+            .chain(&found.unreachable)
+            .cloned()
+            .collect();
+        taken_away += gone.len();
+        simpler = remove(&simpler, &gone);
+        for group in &found.same {
+            for other in &group[1..] {
+                // A state taken away as unreachable is not merged.
+                if simpler.fsm.as_ref().unwrap().state(other).is_some()
+                    && simpler.fsm.as_ref().unwrap().state(&group[0]).is_some()
+                {
+                    simpler = merge(&simpler, other, &group[0]).unwrap();
+                    merged += 1;
+                }
+            }
+        }
+        assert_eq!(simpler.problems(), Vec::<String>::new());
+        let mut one = Session::new(&project(module.clone()), PowerUp::X).unwrap();
+        let mut two = Session::new(&project(simpler.clone()), PowerUp::X).unwrap();
+        let idle = u64::from(fsm.reset.as_ref().is_some_and(|reset| reset.low));
+        for pin in ["clk", "rst", "a", "b", "c"] {
+            let value = if pin == "rst" { idle } else { 0 };
+            one.set_text(pin, &value.to_string()).unwrap();
+            two.set_text(pin, &value.to_string()).unwrap();
+        }
+        for (step, (pin, value)) in steps(&mut rng, &module, 300).iter().enumerate() {
+            one.set_text(pin, &value.to_string()).unwrap();
+            two.set_text(pin, &value.to_string()).unwrap();
+            if step >= 3 {
+                for output in ["y", "z"] {
+                    assert_eq!(
+                        one.value_of(output).unwrap().to_string(),
+                        two.value_of(output).unwrap().to_string(),
+                        "{} at step {step}: {output}\n{}\nsimpler:\n{}",
+                        module.name,
+                        creda_schem::file::write_module(&module),
+                        creda_schem::file::write_module(&simpler)
+                    );
+                }
+            }
+        }
+        checked += 1;
+    }
+    assert!(
+        checked > 200 && taken_away > 500 && merged > 40,
+        "{checked} {taken_away} {merged}"
+    );
+    println!(
+        "state machines: {checked} run with and without the {taken_away} transitions and states found never taken or reached, and {merged} states merged: the same"
+    );
+}

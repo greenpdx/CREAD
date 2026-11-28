@@ -5,7 +5,7 @@ circles, transitions as arrows between them, each arrow with the condition that 
 it. It is placed in a schematic like any module, simulated with the rest, written as
 Verilog, and checked against Icarus as everything else is.
 
-Status: F1 to F3 done; F4 in two parts, the first done; F5 to F7 not started.
+Status: F1 to F4 done; F5 to F7 not started.
 
 ## What a state machine is here
 
@@ -162,3 +162,28 @@ the test now sees the tool kept.
 
 Not yet: renaming an input that a condition reads is refused until the condition is
 changed; the conditions are not rewritten with it.
+
+## F4b: done, what trying a machine finds
+
+`crates/creda_schem/src/fsm_analysis.rs` tries a machine: in each state, on each value of
+the inputs it reads, which transition is taken, where it goes, and what the outputs are.
+The inputs are tried every way when they are 12 bits or fewer together, else 4,096 ways at
+random with all 0 and all 1, and what is found is then said to be "for the ways of the
+inputs tried". The editor works it out once for each change, when it is asked for.
+
+Shown as problems, each at its state: a state never reached from the start; a transition
+never taken, because its condition is never 1 or because one before it is wherever it
+would be; a state the machine never leaves but by its reset; one from which it never comes
+back to its start, or to a state the same as its start; and states that are the same,
+found only when the inputs were tried every way. Shown in a state's properties: where it
+stays, as the first way of the inputs and how many there are; and, for a state that is
+the same as others, "merge into", which in one step sends what went to it to the other and
+takes it away with what went from it.
+
+| Check | Where |
+| --- | --- |
+| Each finding on the detector changed a little; the merge from a state's properties, and undone; inputs too wide to try every way | `creda_schem/tests/fsm_analysis.rs` |
+| 317 machines made at random, each with a twin of a state: the twin found the same; with the 1,573 transitions and states found never taken or reached taken away and 61 states merged, each does on every one of 300 steps what it did | `creda_live/tests/fsm.rs` |
+| In a browser: where a state stays, a state never reached, a transition never taken, and nothing wrong once it is reached and left | `web/tests/fsm.mjs` |
+
+Deliberate breaks: 11, each caught.

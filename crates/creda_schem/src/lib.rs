@@ -12,6 +12,7 @@ pub mod editor;
 pub mod expr;
 pub mod file;
 pub mod fsm;
+pub mod fsm_analysis;
 pub mod fsm_edit;
 pub mod generate;
 pub mod geometry;

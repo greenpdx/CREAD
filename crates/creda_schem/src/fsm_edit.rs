@@ -558,3 +558,26 @@ pub fn set(module: &Module, id: &str, key: &str, value: &str) -> Option<Result<M
     };
     Some(result.map(|()| next))
 }
+
+/// A state merged into another that is the same: the transitions into it
+/// go to the other, those out of it go, and so does it. The machine
+/// starts in the other if it started in it.
+pub fn merge(module: &Module, gone: &str, into: &str) -> Result<Module, String> {
+    let mut module = module.clone();
+    let fsm = module
+        .fsm
+        .as_mut()
+        .ok_or("this module is not a state machine")?;
+    if gone == into || fsm.state(gone).is_none() || fsm.state(into).is_none() {
+        return Err("a state is merged into another state".into());
+    }
+    fsm.transitions.retain(|each| each.from != gone);
+    for each in fsm.transitions.iter_mut().filter(|each| each.to == gone) {
+        each.to = into.to_owned();
+    }
+    fsm.states.retain(|state| state.id != gone);
+    if fsm.start == gone {
+        fsm.start = into.to_owned();
+    }
+    Ok(module)
+}

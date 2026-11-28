@@ -230,6 +230,9 @@ pub struct Editor {
     /// Where a right click with the select tool asked for a menu, until
     /// the menu is taken.
     menu: Option<(f64, f64)>,
+    /// What trying a state machine found, worked out when asked for and
+    /// kept until the module changes: the revision it is of, and it.
+    analysis: std::cell::RefCell<Option<(u64, Option<crate::fsm_analysis::Analysis>)>>,
     pointer: (f64, f64),
     /// The pointer is off the sheet: what is being placed is not drawn.
     away: bool,
@@ -307,6 +310,7 @@ impl Editor {
             panning: None,
             right: None,
             menu: None,
+            analysis: std::cell::RefCell::new(None),
             away: false,
             pointer: (0.0, 0.0),
             turn: 0,
@@ -1012,6 +1016,113 @@ impl Editor {
         if self.apply(&group) {
             self.put_down(id, more);
         }
+    }
+
+    /// What trying the state machine finds, once for each change.
+    pub fn analysis(&self) -> Option<crate::fsm_analysis::Analysis> {
+        let mut kept = self.analysis.borrow_mut();
+        if let Some((revision, analysis)) = kept.as_ref()
+            && *revision == self.revision
+        {
+            return analysis.clone();
+        }
+        let module = self.document.module();
+        let analysis = module
+            .fsm
+            .as_ref()
+            .and_then(|fsm| crate::fsm_analysis::analyse(module, fsm));
+        *kept = Some((self.revision, analysis.clone()));
+        analysis
+    }
+
+    /// What is wrong with a state machine, as trying it finds: states it
+    /// never reaches, transitions never taken, states it never leaves or
+    /// never comes back from, and states that are the same. Each at the
+    /// state it is about.
+    fn machine_problems(&self) -> Vec<Problem> {
+        let (Some(fsm), Some(analysis)) = (self.document.module().fsm.as_ref(), self.analysis())
+        else {
+            return Vec::new();
+        };
+        let name = |id: &str| {
+            fsm.state(id)
+                .map_or(id.to_owned(), |state| state.name.clone())
+        };
+        let at = |id: &str| fsm.state(id).map(|state| (state.x, state.y));
+        let start = name(&fsm.start);
+        // What holds for the ways tried, when not every way was.
+        let tried = match analysis.every_way {
+            true => String::new(),
+            false => format!(", for the {} ways of the inputs tried", analysis.ways),
+        };
+        let transition = |id: &str| {
+            let found = fsm.transitions.iter().find(|each| each.id == id);
+            found.map_or((id.to_owned(), None), |each| {
+                (
+                    format!(
+                        "the transition from `{}` to `{}`",
+                        name(&each.from),
+                        name(&each.to)
+                    ),
+                    at(&each.from),
+                )
+            })
+        };
+        let mut problems = Vec::new();
+        for id in &analysis.unreachable {
+            problems.push(Problem {
+                text: format!(
+                    "state `{}` is never reached from the start, `{start}`{tried}",
+                    name(id)
+                ),
+                at: at(id),
+            });
+        }
+        for id in &analysis.never {
+            let (what, at) = transition(id);
+            problems.push(Problem {
+                text: format!("{what} is never taken: its condition is never 1{tried}"),
+                at,
+            });
+        }
+        for id in &analysis.dead {
+            let (what, at) = transition(id);
+            problems.push(Problem {
+                text: format!(
+                    "{what} is never taken: one before it is, wherever it would be{tried}"
+                ),
+                at,
+            });
+        }
+        for id in &analysis.stuck {
+            problems.push(Problem {
+                text: format!(
+                    "the machine never leaves `{}` but by its reset{tried}",
+                    name(id)
+                ),
+                at: at(id),
+            });
+        }
+        for id in &analysis.no_way_back {
+            problems.push(Problem {
+                text: format!(
+                    "from `{}` the machine never comes back to the start, `{start}`, but by its reset{tried}",
+                    name(id)
+                ),
+                at: at(id),
+            });
+        }
+        for group in &analysis.same {
+            let names: Vec<String> = group.iter().map(|id| format!("`{}`", name(id))).collect();
+            problems.push(Problem {
+                text: format!(
+                    "states {} are the same: one is enough, and \"merge into\" in a state's properties makes it so",
+                    names.join(" and ")
+                ),
+                at: at(&group[0]),
+            });
+        }
+        problems
     }
 
     /// Whether the module is a state machine.
@@ -2789,10 +2900,44 @@ impl Editor {
             &module.fsm,
         ) {
             if let Some(state) = fsm.state(id) {
+                let mut fields = crate::fsm_edit::state_fields(module, state);
+                // Where it stays, and what it is the same as.
+                if let Some(analysis) = self.analysis() {
+                    let stays = match analysis.stays.get(id) {
+                        Some((count, first)) => {
+                            format!("{first}, and {} of {} ways in all", count, analysis.ways)
+                        }
+                        None if fsm.out_of(id).next().is_some() => "never".to_owned(),
+                        None => "always".to_owned(),
+                    };
+                    fields.push(Field {
+                        label: "stays when".to_owned(),
+                        value: stays,
+                        fixed: true,
+                        ..Field::default()
+                    });
+                    if let Some(group) = analysis.same.iter().find(|group| group.contains(id)) {
+                        let mut choices = vec![String::new()];
+                        choices.extend(
+                            group
+                                .iter()
+                                .filter(|other| *other != id)
+                                .filter_map(|other| fsm.state(other))
+                                .map(|other| other.name.clone()),
+                        );
+                        fields.push(Field {
+                            key: "merge".to_owned(),
+                            label: "merge into".to_owned(),
+                            hint: "a state that is the same".to_owned(),
+                            choices,
+                            ..Field::default()
+                        });
+                    }
+                }
                 return Properties {
                     title: format!("state {}", state.name),
                     id: id.clone(),
-                    fields: crate::fsm_edit::state_fields(module, state),
+                    fields,
                 };
             }
             if let Some(transition) = fsm.transitions.iter().find(|each| each.id == *id) {
@@ -3007,6 +3152,25 @@ impl Editor {
     /// refused, says why in the message and returns false.
     pub fn set(&mut self, id: &str, key: &str, value: &str) -> bool {
         self.message = None;
+        // A state merged into one that is the same as it.
+        if key == "merge" {
+            let module = self.document.module();
+            let into = module
+                .fsm
+                .as_ref()
+                .and_then(|fsm| fsm.states.iter().find(|state| state.name == value.trim()));
+            let made = match into {
+                Some(into) => crate::fsm_edit::merge(module, id, &into.id.clone()),
+                None => Err(format!("there is no state `{}`", value.trim())),
+            };
+            return match made {
+                Ok(next) => self.become_module(next),
+                Err(why) => {
+                    self.message = Some(why);
+                    false
+                }
+            };
+        }
         // A field of a state machine, a state or a transition.
         if let Some(made) = crate::fsm_edit::set(self.document.module(), id, key, value) {
             return match made {
@@ -3237,6 +3401,7 @@ impl Editor {
             .into_iter()
             .map(|text| Problem { text, at: None })
             .collect();
+        problems.extend(self.machine_problems());
         for instance in &module.instances {
             // A connection to a pin it does not have, as a file changed
             // by hand may hold: a gate given fewer inputs than are

@@ -195,6 +195,33 @@ try {
   expect("a state deleted and undone: unchanged", await page.getAttribute("#project-name", "data-dirty"), "false");
   expect("and drawn again", (await page.evaluate(() => document.querySelector("#schematic").dataset.items)) !== gone, true);
 
+  // ---- What trying it finds, as it is drawn ----
+
+  // none stays while din is 0.
+  await page.mouse.click(...(await point(10, 10)));
+  await settled();
+  expect("where none stays", await page.textContent('#properties [data-field="stays when"] output'), "din=0, and 1 of 2 ways in all");
+  // A state nothing goes to is never reached, and is said to be.
+  await drop("state", 40, 30, { name: "spare" });
+  expect("a state never reached", await problems(), ["state `spare` is never reached from the start, `none`"]);
+  // A transition to it from one_zero, after the one taken always, is
+  // never taken, and is said to be.
+  await link([26, 24], [40, 30], { when: "din" });
+  expect("a transition never taken", (await problems()).at(-1), "the transition from `one_zero` to `spare` is never taken: one before it is, wherever it would be");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  // From one, while din is 1, and back to none: reached, left, and
+  // nothing wrong.
+  await link([26, 10], [40, 30], { when: "din" });
+  await link([40, 30], [10, 10], {});
+  expect("reached and left", await problems(), ["nothing unfinished or wrong"]);
+  // Five steps undone, and it is as it was.
+  for (let step = 0; step < 5; step += 1) {
+    await page.keyboard.press("Control+z");
+  }
+  await settled();
+  expect("undone, nothing wrong", await problems(), ["nothing unfinished or wrong"]);
+
   await rm(join(out, name), { recursive: true, force: true });
   for (const [path, text] of Object.entries(saved)) {
     await mkdir(dirname(join(out, name, path)), { recursive: true });
