@@ -45,6 +45,9 @@ interface PaletteEntry {
   label: string;
   summary: string;
   group: string;
+  /// A block with its parameters set, such as `nand3`: shown when it is
+  /// looked for.
+  preset: boolean;
 }
 interface Field {
   key: string;
@@ -123,9 +126,17 @@ const folder = ref<Folder | null>(null);
 const lastFolder = ref<Folder | null>(null);
 const folders = hasFolders();
 
+// What is typed to find a block: any part of its name, or of what is
+// said of it.
+const paletteSearch = ref("");
+// The palette in its groups, in the order Rust lists them. With nothing
+// looked for, every block that is not a preset; with something, whatever
+// has it in its name or in what is said of it, presets among them.
 const groups = computed(() => {
-  const names = ["ports", "blocks", "modules"];
-  return names.map((name) => ({ name, entries: palette.value.filter((entry) => entry.group === name) })).filter((group) => group.entries.length > 0);
+  const wanted = paletteSearch.value.trim().toLowerCase();
+  const shown = palette.value.filter((entry) => (wanted === "" ? !entry.preset : entry.label.toLowerCase().includes(wanted) || entry.summary.toLowerCase().includes(wanted)));
+  const names = [...new Set(palette.value.map((entry) => entry.group))];
+  return names.map((name) => ({ name, entries: shown.filter((entry) => entry.group === name) })).filter((group) => group.entries.length > 0);
 });
 const hint = computed(() => {
   const now = status.value;
@@ -1090,14 +1101,16 @@ onBeforeUnmount(() => {
         </ul>
       </section>
       <section id="palette">
-        <template v-for="group in groups" :key="group.name">
-          <h2>{{ group.name }}</h2>
+        <input id="palette-search" v-model="paletteSearch" type="search" placeholder="find a block: nand3, parity…" spellcheck="false" title="Any part of a block's name, or of what it does. A gate and a number finds it with that many inputs, or that wide" />
+        <details v-for="group in groups" :key="group.name" open :data-group="group.name">
+          <summary>{{ group.name }}</summary>
           <div class="entries">
             <button v-for="entry in group.entries" :key="entry.tool" type="button" :data-tool="entry.tool" :class="{ on: status?.tool === entry.tool }" :title="entry.summary" @click="tool(entry.tool)">
               {{ entry.label }}
             </button>
           </div>
-        </template>
+        </details>
+        <p v-if="groups.length === 0" id="palette-none" class="note">nothing is called that</p>
       </section>
     </aside>
     <div id="sheet">
@@ -1539,6 +1552,21 @@ input::placeholder {
 #palette {
   flex: 1;
   border-bottom: none;
+}
+#palette-search {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 0.5rem;
+  font-size: 0.8rem;
+}
+#palette summary {
+  margin: 0 0 0.3rem;
+  color: #8b949e;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
 }
 #palette .entries {
   display: grid;

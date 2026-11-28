@@ -1,6 +1,6 @@
 # CReda Phase 5 Plan: The Library
 
-Agreed Nov 28, 2026, with three changes written in below. L0 is done; the rest is not started.
+Agreed Nov 28, 2026, with three changes written in below. L0 and L1 are done; the rest is not started.
 
 ## Outcome
 
@@ -81,6 +81,64 @@ The module was first called `library`, which is a word of Verilog's own, as `sma
 | How is a memory's contents kept? | A memory cell wants its contents as one value of as many bits as it has words by width, with X where nothing is given. An instance's parameters are numbers and names, so the contents are not a parameter; and the page already reads files other than modules, since phase 4's Verilog blocks | a file of hex words, `memory/<module>.<name>.hex`, named by a parameter of the instance and kept with the module that uses it, as a Verilog block's files are kept. Read, checked, saved and zipped with the rest |
 | Where do the modules that come with the tool live? | Nowhere yet. A project kept with the tool is built into the page already, as the sample counter is | a project in the repository, `library/`, checked like `tests/projects` and built in. Placing from it adds the module to the project in the same step that places the instance, as making a block does |
 | Is a switch or a lamp a block, or a port drawn another way? | A session drives the top module's inputs and nothing else, and what is on the sheet at the top is its ports. A block that drove a net inside would be a second way to do what an input does | a port, drawn another way: a port has how it is shown, plain, switch, button, clock, lamp or digit. It acts at the top, where a press on an input already changes it, and is a plain port in the files of a design that holds the module, and in its Verilog |
+
+## Gates at L1
+
+### One gate, as many inputs as it is given
+
+`and`, `or`, `xor`, `nand`, `nor` and `xnor` each have `INPUTS` beside `WIDTH`: a number from 2 to 8, 2 unless set. The pins are `A`, `B`, `C` and on down the left, and `Y` on the right. A gate of two is what it was, and its file says nothing of `INPUTS`.
+
+| When `INPUTS` is changed | What happens |
+| --- | --- |
+| Made more | pins are added below the others, which keep their places; the wires drawn stay where they are |
+| Made fewer | the last pins go. If one of them is connected it is refused, and the first such is named: "`nand1.C` is connected, and a `nand` of 2 inputs has no `C`: clear `C` in its properties first" |
+| Not a number from 2 to 8 | refused: "a `nand` has from 2 to 8 inputs, not `9`". It is a plain number, not an expression |
+
+`nand`, `nor` and `xnor` are new, and so is `buf`. One that inverts is drawn with a bubble where its output leaves the body, `not` among them.
+
+A gate of several inputs is lowered to a chain of cells of two, and one that inverts to those and a `$not`. The cell that drives the output has the instance's name, as the one cell of a gate of two always had; those before it are numbered under it, `g$1`.
+
+### A pin taken off what it is on
+
+There was no way to disconnect one pin: deleting a wire leaves the connection, as it should, and only deleting the block took it away. So a gate once wired could never have been made smaller. An instance's pins are now fields of its properties that can be set:
+
+- **cleared**, the pin is on nothing, and the wire that ended on it goes with it, in one step;
+- **given the name of a port or a net**, it is on that, moved from whatever it was on.
+
+A connection to a pin the block does not have as it is, which a file changed by hand may hold, is listed among the problems.
+
+### The palette
+
+In groups that fold, in place of one list: Ports, Gates, Reduce, Arithmetic, Compare, Select, Storage, Bus, and the project's Modules. A box above them finds a block by any part of its name or of what is said of it.
+
+A preset is a name for a block with a parameter set. There are 30, five for each gate: `nand3` and `nand4` for the number of inputs, and `nand16`, `nand32` and `nand64` for a bus. They are shown only when looked for, so the list is no longer for them, and any number of inputs from 3 to 8 can be typed as a name whether or not it is listed. What is placed is the one block.
+
+### Everywhere a block's pins are asked for
+
+A block's pins were a list fixed for the block. They are now what the block has for the parameters an instance gives, and each place that asked by the block's name asks with the instance: the pins on the sheet, the drawing, what the pointer is over, what is being placed, the width of a new net, the properties, making a block, and lowering. The file's form is as it was.
+
+### Checks
+
+| What | Result |
+| --- | --- |
+| A `nand` of two made three, eight, and two again | its pins and their places at each; the symbol as tall as its inputs; `INPUTS` in the file when it is not two, and not when it is |
+| An `and` of five with wires on the first, third and fifth, made fewer | refused at four, three, two and by clearing, naming the first connected pin that would go; made six, the wires are where they were |
+| A pin cleared; given a name; given another; given one that is not there | off, with its wire; on; moved in one step; refused |
+| A file with three connected and two inputs | not a circuit, and listed among the problems |
+| What each gate lowers to | one cell for two inputs, with the instance's name; a chain for more; a `$not` after for one that inverts |
+| The presets | `nand3`, `xor8`, `and16`, `nor64` are what they say; `nand2`, `nand9`, `add3` and others are not presets; every one listed places its block with one parameter set |
+| Drawn (`tests/golden/gates.txt`) | each of the six at 2, 3 and 8 inputs; one bubble on each that inverts and none on the others |
+| Against Verilog under Icarus (`cargo xtask blocks`) | 216 blocks as drawn: each of the six at 2 to 8 inputs and at 1, 3, 8, 33 and 64 bits, and `buf` and `not`. 24 random vectors each, 5,184 values, all the same |
+| Files kept before this | every project of `tests/projects` reads, is written the same, and matches Icarus, as CI has always held |
+| In a browser (`web/tests/gates.mjs`) | the groups; a search by name, by what a block does, and for what is not there; `nand3` placed by name and wired; five inputs, nine refused, two refused with wires on it, three again; simulated through all it matters: low only with all three high; `C` cleared and the gate made two |
+
+Deliberate breaks: 21, of which 17 against the native tests and 4 against Icarus: a gate's kind changed, the inversion left out, an input used twice in the chain, the buffer made an inverter. All were caught.
+
+### Left for later
+
+- The presets by number of inputs are for gates only until `mux`, `join` and `decoder` have a number too, at L2 and L3.
+- A gate turned on its side has its pins along the top; one of eight is then wide.
+- The search finds by words in what is said of a block, which is as good as those words are.
 
 ## Decisions this plan makes
 
@@ -288,7 +346,7 @@ L1 comes first: everything with `INPUTS` rests on it. L2, L3 and L4 follow in an
 | Milestone | Status |
 | --- | --- |
 | L0 | done Nov 28, 2026 |
-| L1 | not started |
+| L1 | done Nov 28, 2026 |
 | L2 | not started |
 | L3 | not started |
 | L4 | not started |

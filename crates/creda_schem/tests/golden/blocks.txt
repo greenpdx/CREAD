@@ -29,6 +29,7 @@ grid 0,0 every 8
 rect body 20,18 24x12
 line pin-open 16,24 20,24
 line pin-open 48,24 44,24
+marker bubble 45.6,24 r1.5
 == not at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x24
@@ -37,12 +38,40 @@ text kind 64,66.4 center 7.2 "not"
 line pin-open 32,48 40,48
 text pin-name 42.4,48 start 7.2 "A"
 line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
 text pin-name 85.6,48 end 7.2 "Y"
 == not at 40 pixels a unit
 grid 0,0 every 40
 rect body 100,90 120x60
 text name 160,70 center 28 "u1"
 text kind 160,166 center 18 "not"
+line pin-open 80,120 100,120
+text pin-name 106,120 start 18 "A"
+line pin-open 240,120 220,120
+marker bubble 228,120 r6.4
+text pin-name 214,120 end 18 "Y"
+== buf at 2 pixels a unit
+grid 0,0 every 16
+rect body 5,4.5 6x3
+== buf at 8 pixels a unit
+grid 0,0 every 8
+rect body 20,18 24x12
+line pin-open 16,24 20,24
+line pin-open 48,24 44,24
+== buf at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x24
+text name 64,28 center 11.2 "u1"
+text kind 64,66.4 center 7.2 "buf"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== buf at 40 pixels a unit
+grid 0,0 every 40
+rect body 100,90 120x60
+text name 160,70 center 28 "u1"
+text kind 160,166 center 18 "buf"
 line pin-open 80,120 100,120
 text pin-name 106,120 start 18 "A"
 line pin-open 240,120 220,120
@@ -139,6 +168,108 @@ text pin-name 106,120 start 18 "A"
 line pin-open 80,160 100,160
 text pin-name 106,160 start 18 "B"
 line pin-open 240,120 220,120
+text pin-name 214,120 end 18 "Y"
+== nand at 2 pixels a unit
+grid 0,0 every 16
+rect body 5,4.5 6x5
+== nand at 8 pixels a unit
+grid 0,0 every 8
+rect body 20,18 24x20
+line pin-open 16,24 20,24
+line pin-open 16,32 20,32
+line pin-open 48,24 44,24
+marker bubble 45.6,24 r1.5
+== nand at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x40
+text name 64,28 center 11.2 "u1"
+text kind 64,82.4 center 7.2 "nand"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== nand at 40 pixels a unit
+grid 0,0 every 40
+rect body 100,90 120x100
+text name 160,70 center 28 "u1"
+text kind 160,206 center 18 "nand"
+line pin-open 80,120 100,120
+text pin-name 106,120 start 18 "A"
+line pin-open 80,160 100,160
+text pin-name 106,160 start 18 "B"
+line pin-open 240,120 220,120
+marker bubble 228,120 r6.4
+text pin-name 214,120 end 18 "Y"
+== nor at 2 pixels a unit
+grid 0,0 every 16
+rect body 5,4.5 6x5
+== nor at 8 pixels a unit
+grid 0,0 every 8
+rect body 20,18 24x20
+line pin-open 16,24 20,24
+line pin-open 16,32 20,32
+line pin-open 48,24 44,24
+marker bubble 45.6,24 r1.5
+== nor at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x40
+text name 64,28 center 11.2 "u1"
+text kind 64,82.4 center 7.2 "nor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== nor at 40 pixels a unit
+grid 0,0 every 40
+rect body 100,90 120x100
+text name 160,70 center 28 "u1"
+text kind 160,206 center 18 "nor"
+line pin-open 80,120 100,120
+text pin-name 106,120 start 18 "A"
+line pin-open 80,160 100,160
+text pin-name 106,160 start 18 "B"
+line pin-open 240,120 220,120
+marker bubble 228,120 r6.4
+text pin-name 214,120 end 18 "Y"
+== xnor at 2 pixels a unit
+grid 0,0 every 16
+rect body 5,4.5 6x5
+== xnor at 8 pixels a unit
+grid 0,0 every 8
+rect body 20,18 24x20
+line pin-open 16,24 20,24
+line pin-open 16,32 20,32
+line pin-open 48,24 44,24
+marker bubble 45.6,24 r1.5
+== xnor at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x40
+text name 64,28 center 11.2 "u1"
+text kind 64,82.4 center 7.2 "xnor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== xnor at 40 pixels a unit
+grid 0,0 every 40
+rect body 100,90 120x100
+text name 160,70 center 28 "u1"
+text kind 160,206 center 18 "xnor"
+line pin-open 80,120 100,120
+text pin-name 106,120 start 18 "A"
+line pin-open 80,160 100,160
+text pin-name 106,160 start 18 "B"
+line pin-open 240,120 220,120
+marker bubble 228,120 r6.4
 text pin-name 214,120 end 18 "Y"
 == reduce_and at 2 pixels a unit
 grid 0,0 every 16

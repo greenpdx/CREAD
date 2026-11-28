@@ -605,25 +605,42 @@ impl Project {
     // ---- around the canvas ----
 
     /// What can be put down, as JSON: for each, the tool that does it,
-    /// a label, a line about it, and the group it belongs to.
+    /// a label, a line about it, the group it belongs to, and whether
+    /// it is a preset. In the order of the palette: its groups one
+    /// after another.
     pub fn palette(&self) -> String {
-        let entry = |tool: &str, label: &str, summary: &str, group: &str| json!({"tool": tool, "label": label, "summary": summary, "group": group});
+        // A preset is a block with its parameters set, such as `nand3`:
+        // offered when it is looked for, and not among the rest.
+        let entry = |tool: &str, summary: &str, group: &str, preset: bool| {
+            // A port is called for what it is, not for its tool.
+            let label = match tool {
+                "port:in" => "input",
+                "port:out" => "output",
+                other => other.trim_start_matches("port:"),
+            };
+            json!({"tool": tool, "label": label, "summary": summary, "group": group, "preset": preset})
+        };
         let mut list = vec![
             entry(
                 "port:in",
-                "input",
-                "a port the module takes a value in by",
-                "ports",
+                "an input: a port the module takes a value in by",
+                "Ports",
+                false,
             ),
             entry(
                 "port:out",
-                "output",
-                "a port the module gives a value out by",
-                "ports",
+                "an output: a port the module gives a value out by",
+                "Ports",
+                false,
             ),
+            entry("port:inout", "a port that goes both ways", "Ports", false),
         ];
         for block in library::blocks() {
-            list.push(entry(block.name, block.name, block.summary, "blocks"));
+            list.push(entry(block.name, block.summary, block.group, false));
+        }
+        for (name, block, summary) in library::presets() {
+            let group = library::block(block).map_or("Gates", |block| block.group);
+            list.push(entry(&name, &summary, group, true));
         }
         for name in self.editor().parts().modules() {
             if library::block(name).is_none() {
@@ -631,7 +648,7 @@ impl Project {
                     true => "a Verilog block of this project",
                     false => "a module of this project",
                 };
-                list.push(entry(name, name, what, "modules"));
+                list.push(entry(name, what, "Modules", false));
             }
         }
         Value::from(list).to_string()
@@ -1071,11 +1088,48 @@ mod tests {
 
         let palette = json(&project.palette());
         let palette = palette.as_array().unwrap();
-        assert_eq!(palette.len(), 2 + library::blocks().len());
+        // Three ports, every block, and every preset of a gate.
+        assert_eq!(
+            palette.len(),
+            3 + library::blocks().len() + library::presets().len()
+        );
         assert_eq!(
             palette[0],
-            json!({"tool": "port:in", "label": "input", "summary": "a port the module takes a value in by", "group": "ports"})
+            json!({"tool": "port:in", "label": "input", "summary": "an input: a port the module takes a value in by", "group": "Ports", "preset": false})
         );
+        // In groups, one after another, and a preset is marked as one.
+        let of = |tool: &str| palette.iter().find(|entry| entry["tool"] == tool).unwrap();
+        assert_eq!(
+            (&of("nand")["group"], &of("nand")["preset"]),
+            (&json!("Gates"), &json!(false))
+        );
+        assert_eq!(
+            of("nand3"),
+            &json!({"tool": "nand3", "label": "nand3", "summary": "nand with 3 inputs", "group": "Gates", "preset": true})
+        );
+        assert_eq!(of("xor64")["summary"], "xor of two buses of 64 bits");
+        assert_eq!(of("add")["group"], "Arithmetic");
+        assert_eq!(of("reg")["group"], "Storage");
+        let groups: Vec<&str> = palette
+            .iter()
+            .map(|entry| entry["group"].as_str().unwrap())
+            .collect();
+        let mut order = groups.clone();
+        order.dedup();
+        assert_eq!(order[0], "Ports");
+        assert!(order.contains(&"Gates") && order.contains(&"Bus"));
+        // A preset placed is the block it is, with the parameter set.
+        project.set_tool("nor4");
+        project.pointer_down(300.0, 300.0, 0, false);
+        project.pointer_up(300.0, 300.0);
+        let properties = json(&project.properties());
+        assert_eq!(properties["title"], "instance nor1");
+        let inputs = properties["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == "param:INPUTS");
+        assert_eq!(inputs.unwrap()["value"], "4");
     }
 
     #[test]

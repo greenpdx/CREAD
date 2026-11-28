@@ -42,6 +42,8 @@ pub enum Style {
     Unrouted,
     /// Where wires of one net join.
     Junction,
+    /// The bubble on the output of a gate that inverts.
+    Bubble,
     /// A wire end that touches nothing.
     Dangling,
     Port,
@@ -116,7 +118,7 @@ pub fn written(bits: &str) -> String {
 }
 
 impl Style {
-    pub const ALL: [Style; 33] = [
+    pub const ALL: [Style; 34] = [
         Style::Grid,
         Style::Body,
         Style::Name,
@@ -129,6 +131,7 @@ impl Style {
         Style::Bus,
         Style::Unrouted,
         Style::Junction,
+        Style::Bubble,
         Style::Dangling,
         Style::Port,
         Style::PortName,
@@ -166,6 +169,7 @@ impl Style {
             Style::Bus => "bus",
             Style::Unrouted => "unrouted",
             Style::Junction => "junction",
+            Style::Bubble => "bubble",
             Style::Dangling => "dangling",
             Style::Port => "port",
             Style::PortName => "port-name",
@@ -279,6 +283,8 @@ enum Thing {
         signals: Vec<Option<Id>>,
         /// What a constant holds, written in its body.
         value: Option<String>,
+        /// Whether it inverts, and has a bubble on its output.
+        bubble: bool,
     },
     Port {
         id: Id,
@@ -445,8 +451,7 @@ impl Scene {
         }
 
         for instance in &module.instances {
-            let (Some(place), Some(symbol)) =
-                (place_of(&instance.id), symbols.symbol(&instance.of))
+            let (Some(place), Some(symbol)) = (place_of(&instance.id), symbols.symbol_of(instance))
             else {
                 continue;
             };
@@ -467,6 +472,7 @@ impl Scene {
                 symbol,
                 name: instance.name.clone(),
                 kind: instance.of.clone(),
+                bubble: crate::library::block(&instance.of).is_some_and(|block| block.inverts),
                 value: {
                     // A parameter of the instance as a number here, or
                     // the block's default where it is not given.
@@ -811,6 +817,7 @@ impl Scene {
                     connected,
                     signals,
                     value,
+                    bubble,
                     ..
                 } => {
                     let (width, height) = (f64::from(symbol.width), f64::from(symbol.height));
@@ -901,6 +908,15 @@ impl Scene {
                             turned(place, dx + inward * stub, dy),
                             style,
                         );
+                        // A gate that inverts has a bubble where its
+                        // output leaves the body.
+                        if *bubble && pin.dir != Dir::In {
+                            items.push(Item::Marker {
+                                at: view.to_screen(turned(place, dx + inward * stub * 0.6, dy)),
+                                radius: (0.16 * zoom).max(1.5),
+                                style: Style::Bubble,
+                            });
+                        }
                         // Of a joiner the two that come in are named,
                         // to tell them apart.
                         if kind == "slice" || (small && pin.dir != Dir::In) {

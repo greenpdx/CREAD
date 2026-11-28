@@ -25,6 +25,7 @@ usage: cargo xtask <command>
   check [design]   build the references, then check creda against them
   project [name]   check a schematic project, or all of them
   conform [cell]   check cell kernels against the Yosys models under Icarus
+  blocks           check the blocks of the library against Verilog under Icarus
   import           check `creda import` on the project that has a Verilog block
   fuzz [count]     run random netlists on both engines and under Icarus
   wasm             build for WebAssembly and check it against the native build
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
         ["project"] => for_each_in("tests/projects", project),
         ["project", name] => project(name),
         ["import"] => imports(),
+        ["blocks"] => blocks(),
         ["conform"] => conform(None),
         ["conform", cell] => conform(Some(cell)),
         ["wasm"] => wasm(),
@@ -117,10 +119,28 @@ fn ci() -> Result<()> {
     for_each_design(check)?;
     for_each_in("tests/projects", project)?;
     imports()?;
+    blocks()?;
     wasm()?;
     // A short run: that the simulators agree, not how fast they are.
     bench(400)?;
     web()
+}
+
+/// The blocks of the library against Verilog under Icarus: every block,
+/// drawn, on random inputs, at every number of inputs it may have and
+/// at several widths.
+fn blocks() -> Result<()> {
+    run(cargo().args([
+        "test",
+        "--quiet",
+        "--package",
+        "creda_live",
+        "--test",
+        "blocks",
+        "--",
+        "--include-ignored",
+        "--nocapture",
+    ]))
 }
 
 /// `creda import`, on a copy of the project that has a Verilog block:
@@ -465,6 +485,10 @@ fn web() -> Result<()> {
         .current_dir(&app))?;
     println!("web: taps and joins in a browser");
     run(Command::new("node").arg("tests/taps.mjs").current_dir(&app))?;
+    println!("web: gates of several inputs in a browser");
+    run(Command::new("node")
+        .arg("tests/gates.mjs")
+        .current_dir(&app))?;
     println!("web: a Verilog block in a browser");
     run(Command::new("node")
         .arg("tests/verilog.mjs")

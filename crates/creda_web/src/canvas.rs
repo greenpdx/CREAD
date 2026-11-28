@@ -46,6 +46,7 @@ pub fn paint(style: Style) -> Paint {
             ..line("#8b949e", 1.0)
         },
         Style::Junction => line("#e6edf3", 1.0),
+        Style::Bubble => line("#e6edf3", 1.0),
         Style::Dangling => line("#f85149", 1.0),
         Style::Port | Style::PortName => line("#d2a8ff", 1.0),
         Style::Selected => line("#f0b72f", 2.0),

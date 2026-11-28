@@ -80,8 +80,28 @@ pub fn placed(place: &Place, dx: i32, dy: i32) -> (i32, i32) {
 
 /// Gives the symbol of whatever an instance is an instance of.
 pub trait Symbols {
-    /// The symbol of the block or module called `of`, if there is one.
+    /// The symbol of the block or module called `of`, if there is one,
+    /// as it is with its parameters at their defaults.
     fn symbol(&self, of: &str) -> Option<Symbol>;
+
+    /// The symbol of an instance: of what it is an instance of, with
+    /// the pins that has for the parameters the instance gives. A gate
+    /// has as many inputs as its instance says.
+    fn symbol_of(&self, instance: &Instance) -> Option<Symbol> {
+        match library::block(&instance.of) {
+            Some(block) => Some(block_symbol(&block, &instance.params)),
+            None => self.symbol(&instance.of),
+        }
+    }
+}
+
+/// The symbol of a block of the library with these parameters given.
+fn block_symbol(block: &library::Block, given: &BTreeMap<String, Expr>) -> Symbol {
+    let pins = block.pins_for(&block.numbers(given));
+    Symbol::from_pins(
+        pins.iter()
+            .map(|pin| (pin.name, pin.dir, pin.optional, pin.dir == Dir::In)),
+    )
 }
 
 /// The starter library alone.
@@ -128,14 +148,19 @@ pub struct Part {
 
 impl Part {
     fn of_block(block: &library::Block) -> Part {
+        Part::of_block_with(block, &BTreeMap::new())
+    }
+
+    /// A block as an instance that gives it these parameters has it.
+    fn of_block_with(block: &library::Block, given: &BTreeMap<String, Expr>) -> Part {
+        let pins = block.pins_for(&block.numbers(given));
         Part {
             params: block
                 .params
                 .iter()
                 .map(|(name, value)| ((*name).to_owned(), Expr::Int(*value)))
                 .collect(),
-            pins: block
-                .pins
+            pins: pins
                 .iter()
                 .map(|pin| {
                     (
@@ -146,7 +171,7 @@ impl Part {
                     )
                 })
                 .collect(),
-            left: block.pins.iter().map(|pin| pin.dir == Dir::In).collect(),
+            left: pins.iter().map(|pin| pin.dir == Dir::In).collect(),
         }
     }
 
@@ -232,6 +257,15 @@ impl Parts {
         }
     }
 
+    /// What an instance is an instance of, with the pins it has for the
+    /// parameters the instance gives.
+    pub fn part_of(&self, instance: &Instance) -> Option<Part> {
+        match library::block(&instance.of) {
+            Some(block) => Some(Part::of_block_with(&block, &instance.params)),
+            None => self.modules.get(&instance.of).cloned(),
+        }
+    }
+
     /// The names of the modules that may be placed, in order.
     pub fn modules(&self) -> impl Iterator<Item = &str> {
         let allowed = self
@@ -283,7 +317,7 @@ pub fn pin_points<'a>(module: &'a Module, symbols: &dyn Symbols) -> Vec<PinPoint
         }
     }
     for instance in &module.instances {
-        let (Some(place), Some(symbol)) = (place_of(&instance.id), symbols.symbol(&instance.of))
+        let (Some(place), Some(symbol)) = (place_of(&instance.id), symbols.symbol_of(instance))
         else {
             continue;
         };

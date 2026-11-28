@@ -110,7 +110,7 @@ pub fn make(
     let mut uses: BTreeMap<&str, Use> = BTreeMap::new();
     for instance in &moved {
         let part = parts
-            .part(&instance.of)
+            .part_of(instance)
             .ok_or_else(|| format!("there is no block or module named `{}`", instance.of))?;
         for (pin, signal) in &instance.conn {
             let dir = part.pins.iter().find(|(name, ..)| name == pin);
@@ -241,7 +241,7 @@ pub fn make(
         .collect();
     let corners = places.iter().flat_map(|place| {
         let of = moved.iter().find(|instance| instance.id == place.of);
-        let symbol = of.and_then(|instance| parts.symbol(&instance.of));
+        let symbol = of.and_then(|instance| parts.symbol_of(instance));
         let (width, height) = symbol.map_or((4, 2), |symbol| (symbol.width, symbol.height));
         [placed(place, 0, 0), placed(place, width, height)]
     });

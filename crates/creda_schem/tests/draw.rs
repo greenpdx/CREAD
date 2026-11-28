@@ -582,3 +582,30 @@ fn taps_and_a_joiner_draw_as_kept() {
     };
     assert_eq!([at("HIGH"), at("LOW"), at("Y")], [(0, 1), (0, 2), (4, 1)]);
 }
+
+#[test]
+fn gates_of_two_three_and_eight_inputs_draw_as_kept() {
+    let mut text = String::new();
+    for of in ["and", "or", "xor", "nand", "nor", "xnor"] {
+        for inputs in [2, 3, 8] {
+            let mut module = one(of, 0);
+            module.instances[0]
+                .params
+                .insert("INPUTS".into(), creda_schem::Expr::Int(inputs));
+            text += &format!("== {of} of {inputs} at 16 pixels a unit\n");
+            text += &dump(&scene(&module).draw(&view(16.0)));
+        }
+    }
+    golden("gates.txt", &text);
+    // One that inverts has a bubble, and one that does not has none; a
+    // gate of eight has eight names down its side.
+    let part = |title: &str| {
+        let from = text.find(title).unwrap();
+        let rest = &text[from + title.len()..];
+        rest[..rest.find("==").unwrap_or(rest.len())].to_owned()
+    };
+    assert_eq!(part("== nand of 3 ").matches("marker bubble").count(), 1);
+    assert_eq!(part("== and of 3 ").matches("marker bubble").count(), 0);
+    assert_eq!(part("== nor of 8 ").matches("text pin-name").count(), 9);
+    assert_eq!(part("== nor of 2 ").matches("text pin-name").count(), 3);
+}

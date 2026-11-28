@@ -161,7 +161,9 @@ fn the_selection_has_properties() {
     assert_eq!(field(fields, "note").value, "reset wins over enable");
     assert_eq!(field(fields, "D").value, "next");
     assert_eq!(field(fields, "CLK").value, "clk");
-    assert!(field(fields, "CLK").fixed);
+    // What a pin is on can be changed here, by name.
+    assert!(!field(fields, "CLK").fixed);
+    assert_eq!(field(fields, "CLK").key, "pin:CLK");
 
     // A wire shows the net it is of, or the port.
     click(&mut editor, 18.0, 8.0);
@@ -332,7 +334,8 @@ fn a_module_of_the_project_is_a_part() {
     let fields = editor.properties().fields;
     assert_eq!(field(&fields, "WIDTH").hint, "8");
     for pin in ["clk", "rst", "en", "q", "wrap"] {
-        assert_eq!(field(&fields, pin).value, "not connected");
+        assert_eq!(field(&fields, pin).value, "");
+        assert_eq!(field(&fields, pin).hint, "not connected");
     }
 
     // Its pins are where its ports put them: three in on the left, two

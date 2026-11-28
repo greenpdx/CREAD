@@ -1,0 +1,291 @@
+== and of 2 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x40
+text name 64,28 center 11.2 "u1"
+text kind 64,82.4 center 7.2 "and"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== and of 3 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x56
+text name 64,28 center 11.2 "u1"
+text kind 64,98.4 center 7.2 "and"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== and of 8 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x136
+text name 64,28 center 11.2 "u1"
+text kind 64,178.4 center 7.2 "and"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 32,96 40,96
+text pin-name 42.4,96 start 7.2 "D"
+line pin-open 32,112 40,112
+text pin-name 42.4,112 start 7.2 "E"
+line pin-open 32,128 40,128
+text pin-name 42.4,128 start 7.2 "F"
+line pin-open 32,144 40,144
+text pin-name 42.4,144 start 7.2 "G"
+line pin-open 32,160 40,160
+text pin-name 42.4,160 start 7.2 "H"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== or of 2 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x40
+text name 64,28 center 11.2 "u1"
+text kind 64,82.4 center 7.2 "or"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== or of 3 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x56
+text name 64,28 center 11.2 "u1"
+text kind 64,98.4 center 7.2 "or"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== or of 8 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x136
+text name 64,28 center 11.2 "u1"
+text kind 64,178.4 center 7.2 "or"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 32,96 40,96
+text pin-name 42.4,96 start 7.2 "D"
+line pin-open 32,112 40,112
+text pin-name 42.4,112 start 7.2 "E"
+line pin-open 32,128 40,128
+text pin-name 42.4,128 start 7.2 "F"
+line pin-open 32,144 40,144
+text pin-name 42.4,144 start 7.2 "G"
+line pin-open 32,160 40,160
+text pin-name 42.4,160 start 7.2 "H"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== xor of 2 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x40
+text name 64,28 center 11.2 "u1"
+text kind 64,82.4 center 7.2 "xor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== xor of 3 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x56
+text name 64,28 center 11.2 "u1"
+text kind 64,98.4 center 7.2 "xor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== xor of 8 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x136
+text name 64,28 center 11.2 "u1"
+text kind 64,178.4 center 7.2 "xor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 32,96 40,96
+text pin-name 42.4,96 start 7.2 "D"
+line pin-open 32,112 40,112
+text pin-name 42.4,112 start 7.2 "E"
+line pin-open 32,128 40,128
+text pin-name 42.4,128 start 7.2 "F"
+line pin-open 32,144 40,144
+text pin-name 42.4,144 start 7.2 "G"
+line pin-open 32,160 40,160
+text pin-name 42.4,160 start 7.2 "H"
+line pin-open 96,48 88,48
+text pin-name 85.6,48 end 7.2 "Y"
+== nand of 2 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x40
+text name 64,28 center 11.2 "u1"
+text kind 64,82.4 center 7.2 "nand"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== nand of 3 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x56
+text name 64,28 center 11.2 "u1"
+text kind 64,98.4 center 7.2 "nand"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== nand of 8 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x136
+text name 64,28 center 11.2 "u1"
+text kind 64,178.4 center 7.2 "nand"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 32,96 40,96
+text pin-name 42.4,96 start 7.2 "D"
+line pin-open 32,112 40,112
+text pin-name 42.4,112 start 7.2 "E"
+line pin-open 32,128 40,128
+text pin-name 42.4,128 start 7.2 "F"
+line pin-open 32,144 40,144
+text pin-name 42.4,144 start 7.2 "G"
+line pin-open 32,160 40,160
+text pin-name 42.4,160 start 7.2 "H"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== nor of 2 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x40
+text name 64,28 center 11.2 "u1"
+text kind 64,82.4 center 7.2 "nor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== nor of 3 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x56
+text name 64,28 center 11.2 "u1"
+text kind 64,98.4 center 7.2 "nor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== nor of 8 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x136
+text name 64,28 center 11.2 "u1"
+text kind 64,178.4 center 7.2 "nor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 32,96 40,96
+text pin-name 42.4,96 start 7.2 "D"
+line pin-open 32,112 40,112
+text pin-name 42.4,112 start 7.2 "E"
+line pin-open 32,128 40,128
+text pin-name 42.4,128 start 7.2 "F"
+line pin-open 32,144 40,144
+text pin-name 42.4,144 start 7.2 "G"
+line pin-open 32,160 40,160
+text pin-name 42.4,160 start 7.2 "H"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== xnor of 2 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x40
+text name 64,28 center 11.2 "u1"
+text kind 64,82.4 center 7.2 "xnor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== xnor of 3 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x56
+text name 64,28 center 11.2 "u1"
+text kind 64,98.4 center 7.2 "xnor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"
+== xnor of 8 at 16 pixels a unit
+grid 0,0 every 16
+rect body 40,36 48x136
+text name 64,28 center 11.2 "u1"
+text kind 64,178.4 center 7.2 "xnor"
+line pin-open 32,48 40,48
+text pin-name 42.4,48 start 7.2 "A"
+line pin-open 32,64 40,64
+text pin-name 42.4,64 start 7.2 "B"
+line pin-open 32,80 40,80
+text pin-name 42.4,80 start 7.2 "C"
+line pin-open 32,96 40,96
+text pin-name 42.4,96 start 7.2 "D"
+line pin-open 32,112 40,112
+text pin-name 42.4,112 start 7.2 "E"
+line pin-open 32,128 40,128
+text pin-name 42.4,128 start 7.2 "F"
+line pin-open 32,144 40,144
+text pin-name 42.4,144 start 7.2 "G"
+line pin-open 32,160 40,160
+text pin-name 42.4,160 start 7.2 "H"
+line pin-open 96,48 88,48
+marker bubble 91.2,48 r2.56
+text pin-name 85.6,48 end 7.2 "Y"

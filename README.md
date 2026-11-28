@@ -74,6 +74,11 @@ from its properties: "tap bits" takes a range such as `7:4`. Wires of
 several nets selected together can be joined into a bus, the one highest
 on the sheet its upper bits.
 
+The palette is in groups, with a box to find a block by name. A gate has as
+many inputs as its `INPUTS` says, from 2 to 8, and `nand3` or `xor16` typed
+in the box finds it with that many inputs or that wide. A pin is taken off
+what it is on by clearing its field in the block's properties.
+
 A component written in Verilog is brought into a project from the command
 line, with `creda import`, and is then in the palette like any block. Only
 synthesizable Verilog comes through. `?project=vblock` opens a design that

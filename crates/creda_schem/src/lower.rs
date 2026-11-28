@@ -318,15 +318,18 @@ impl Lowering<'_> {
                         block.name
                     )));
                 }
+                // The pins it has with the values it is given: a gate
+                // has as many inputs as it says.
+                let block_pins = block.pins_for(&params);
                 if let Some(unknown) = instance
                     .conn
                     .keys()
-                    .find(|pin| block.pins.iter().all(|each| each.name != *pin))
+                    .find(|pin| block_pins.iter().all(|each| each.name != *pin))
                 {
                     return Err(at(format!("a `{}` has no pin `{unknown}`", block.name)));
                 }
                 let mut pins: BTreeMap<&str, Vec<BitRef>> = BTreeMap::new();
-                for pin in &block.pins {
+                for pin in &block_pins {
                     let width = match pin.width.eval(&params) {
                         Ok(width @ 1..=MAX_WIDTH) => width,
                         Ok(width) => {
@@ -349,7 +352,12 @@ impl Lowering<'_> {
                         }
                     }
                 }
-                let cells = block_cells(&block, instance, &params, pins).map_err(at)?;
+                let mut fresh = |width: usize| {
+                    let range = lowered.wire_count..lowered.wire_count + width as u32;
+                    lowered.wire_count += width as u32;
+                    wires(range)
+                };
+                let cells = block_cells(&block, instance, &params, pins, &mut fresh).map_err(at)?;
                 lowered.instances.extend(cells);
                 continue;
             }
@@ -412,6 +420,7 @@ fn block_cells(
     instance: &Instance,
     params: &BTreeMap<String, u64>,
     mut pins: BTreeMap<&str, Vec<BitRef>>,
+    fresh: &mut dyn FnMut(usize) -> Vec<BitRef>,
 ) -> Result<Vec<ir::Instance>, String> {
     use ir::Dir::{In, Out};
     let name = instance.name.as_str();
@@ -450,7 +459,57 @@ fn block_cells(
         )
     };
 
+    // A gate of several inputs is a chain of cells of two: the first
+    // two inputs into the first, and each further input into the next.
+    // One that inverts has a `$not` after the last. The cell that drives
+    // the output has the instance's name, and those before it are
+    // numbered under it.
+    if block.many.is_some() {
+        let kind = match block.name {
+            "and" | "nand" => "$and",
+            "or" | "nor" => "$or",
+            _ => "$xor",
+        };
+        let count = param("INPUTS").clamp(2, crate::library::LETTERS.len() as u64) as usize;
+        let inputs: Vec<Vec<BitRef>> = crate::library::LETTERS[..count]
+            .iter()
+            .map(|letter| pin(letter))
+            .collect();
+        let y = pin("Y");
+        let two = |name: &str, a: Vec<BitRef>, b: Vec<BitRef>, y: Vec<BitRef>| {
+            let params = [
+                ("A_SIGNED", number(0)),
+                ("B_SIGNED", number(0)),
+                ("A_WIDTH", number(a.len() as u64)),
+                ("B_WIDTH", number(b.len() as u64)),
+                ("Y_WIDTH", number(y.len() as u64)),
+            ];
+            cell(
+                name,
+                kind,
+                &params,
+                vec![("A", In, a), ("B", In, b), ("Y", Out, y)],
+            )
+        };
+        let mut cells = Vec::new();
+        let mut so_far = inputs[0].clone();
+        for (step, next) in inputs[1..].iter().enumerate() {
+            let last = step + 2 == count && !block.inverts;
+            let (out, cell_name) = match last {
+                true => (y.clone(), name.to_owned()),
+                false => (fresh(y.len()), format!("{name}${}", step + 1)),
+            };
+            cells.push(two(&cell_name, so_far, next.clone(), out.clone()));
+            so_far = out;
+        }
+        if block.inverts {
+            cells.push(unary("$not", so_far, y));
+        }
+        return Ok(cells);
+    }
+
     let one = match block.name {
+        "buf" => unary("$pos", pin("A"), pin("Y")),
         "const" => {
             let value = constant("the value", param("VALUE"), param("WIDTH"))?;
             let bits: Vec<BitRef> = value.bits().map(BitRef::Const).collect();
@@ -459,7 +518,7 @@ fn block_cells(
         "not" => unary("$not", pin("A"), pin("Y")),
         "reduce_and" => unary("$reduce_and", pin("A"), pin("Y")),
         "reduce_or" => unary("$reduce_or", pin("A"), pin("Y")),
-        "and" | "or" | "xor" | "add" | "sub" | "eq" => {
+        "add" | "sub" | "eq" => {
             binary(&format!("${}", block.name), 0, pin("A"), pin("B"), pin("Y"))
         }
         "lt" => binary(

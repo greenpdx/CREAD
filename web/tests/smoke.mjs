@@ -656,13 +656,16 @@ try {
   expect("the sample is as saved", await isDirty(), "false");
   expect("the sample has no problems", await texts("#problems li"), ["nothing unfinished or wrong"]);
   expect("the module list", await texts("#modules li .name"), ["counter"]);
-  expect("the palette has the ports and blocks", (await texts("#palette button")).slice(0, 4), ["input", "output", "const", "not"]);
+  expect("the palette has the ports and blocks", (await texts("#palette button")).slice(0, 6).map((text) => text.trim()), ["input", "output", "inout", "const", "not", "buf"]);
 
   // The properties of the register, one of them changed by typing.
   await page.click('#tools [data-tool="select"]');
   await press(24, 9.5);
   expect("the panel is about the register", await page.textContent("#properties h2"), "instance count");
-  expect("its block and a connection", await texts("#properties output"), ["reg", "clk", "next", "en", "rst", "q"]);
+  // What it is an instance of is fixed. What each pin is on can be
+  // changed, and is a field.
+  const pinsOn = () => page.evaluate(() => ["CLK", "D", "EN", "RST", "Q"].map((pin) => document.querySelector(`#properties [data-field="pin:${pin}"] input`)?.value));
+  expect("its block and its connections", [await texts("#properties output"), await pinsOn()], [["reg"], ["clk", "next", "en", "rst", "q"]]);
   const name = page.locator('#properties [data-field="name"] input');
   await name.fill("state");
   await name.press("Enter");

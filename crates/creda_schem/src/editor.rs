@@ -609,19 +609,35 @@ impl Editor {
         }
     }
 
+    /// What a name of the palette places: a block or module of that
+    /// name with nothing set, or, for a preset such as `nand3`, the
+    /// block it is with its parameters set.
+    fn placed_as(name: &str) -> (String, BTreeMap<String, Expr>) {
+        match crate::library::preset(name) {
+            Some((block, set)) => (
+                block.name.to_owned(),
+                set.into_iter()
+                    .map(|(name, value)| (name.to_owned(), Expr::Int(value)))
+                    .collect(),
+            ),
+            None => (name.to_owned(), BTreeMap::new()),
+        }
+    }
+
     /// Puts down an instance of a block where the pointer is.
     fn place(&mut self, block: &str, more: bool) {
         if let Some(why) = self.parts.refused(block) {
             self.message = Some(why.to_owned());
             return;
         }
-        if self.parts.symbol(block).is_none() {
+        let (of, params) = Self::placed_as(block);
+        if self.parts.symbol(&of).is_none() {
             self.message = Some(format!("there is no block `{block}`"));
             return;
         }
         let id = self.new_id('u', &[]);
         let name = Self::new_name(
-            block,
+            &of,
             self.module()
                 .instances
                 .iter()
@@ -630,8 +646,8 @@ impl Editor {
         let instance = Instance {
             id: id.clone(),
             name,
-            of: block.to_owned(),
-            params: BTreeMap::new(),
+            of,
+            params,
             conn: BTreeMap::new(),
             note: String::new(),
         };
@@ -842,9 +858,8 @@ impl Editor {
             let of = module
                 .instances
                 .iter()
-                .find(|instance| instance.id == place.of)
-                .map(|instance| instance.of.as_str());
-            let symbol = of.and_then(|of| self.parts.symbol(of))?;
+                .find(|instance| instance.id == place.of);
+            let symbol = of.and_then(|of| self.parts.symbol_of(of))?;
             let turned = crate::model::Place {
                 rot: (place.rot + 90) % 360,
                 ..place.clone()
@@ -1022,7 +1037,7 @@ impl Editor {
     fn pin_width(&self, instance: &str, pin: &str) -> Expr {
         let module = self.document.module();
         let found = module.instances.iter().find(|each| each.id == instance);
-        let part = found.and_then(|instance| self.parts.part(&instance.of));
+        let part = found.and_then(|instance| self.parts.part_of(instance));
         let (Some(instance), Some(part)) = (found, part) else {
             return Expr::Int(1);
         };
@@ -1517,7 +1532,16 @@ impl Editor {
         }
         match &self.tool {
             Tool::Place(block) => {
-                if let Some(symbol) = self.parts.symbol(block) {
+                let (of, params) = Self::placed_as(block);
+                let ghost = Instance {
+                    id: Id::new(),
+                    name: String::new(),
+                    of,
+                    params,
+                    conn: BTreeMap::new(),
+                    note: String::new(),
+                };
+                if let Some(symbol) = self.parts.symbol_of(&ghost) {
                     let (x, y, rot) = self.place_at();
                     let place = crate::model::Place {
                         of: String::new(),
@@ -2195,7 +2219,7 @@ impl Editor {
                 text("name", "name", &instance.name),
                 fixed("of", &instance.of),
             ];
-            let part = self.parts.part(&instance.of);
+            let part = self.parts.part_of(instance);
             for (name, default) in part.iter().flat_map(|part| &part.params) {
                 let value = instance.params.get(name).map(Expr::to_string);
                 fields.push(Field {
@@ -2209,8 +2233,13 @@ impl Editor {
             }
             fields.push(text("note", "note", &instance.note));
             for (pin, ..) in part.iter().flat_map(|part| &part.pins) {
+                // What each pin is on, by name. It can be put on another
+                // port or net by its name, or on nothing.
                 let on = instance.conn.get(pin).map(|id| self.signal_name(id));
-                fields.push(fixed(pin, on.as_deref().unwrap_or("not connected")));
+                fields.push(Field {
+                    hint: "not connected".to_owned(),
+                    ..text(&format!("pin:{pin}"), pin, on.as_deref().unwrap_or(""))
+                });
             }
             return Properties {
                 title: format!("instance {}", instance.name),
@@ -2219,6 +2248,44 @@ impl Editor {
             };
         }
         signal(id)
+    }
+
+    /// The block an instance is of, if it is one with as many inputs as
+    /// its instance says.
+    fn gate_of(&self, id: &str) -> Option<crate::library::Block> {
+        let instances = &self.document.module().instances;
+        let instance = instances.iter().find(|each| each.id == id)?;
+        crate::library::block(&instance.of).filter(|block| block.many.is_some())
+    }
+
+    /// The value to give `INPUTS` of a gate for what was typed: a
+    /// number it may have, or nothing for the fewest. Refused, with
+    /// why, if it is not one, or if a pin that would go is connected.
+    fn inputs_as(&self, id: &str, typed: &str) -> Result<Option<Expr>, String> {
+        let block = self.gate_of(id).expect("asked of a gate");
+        let (least, most) = block.many.expect("a gate");
+        let instances = &self.document.module().instances;
+        let instance = instances.iter().find(|each| each.id == id).expect("found");
+        let count = match typed {
+            "" => least,
+            typed => match typed.parse::<u64>() {
+                Ok(count) if (least..=most).contains(&count) => count,
+                _ => {
+                    return Err(format!(
+                        "a `{}` has from {least} to {most} inputs, not `{typed}`",
+                        block.name
+                    ));
+                }
+            },
+        };
+        let going = &crate::library::LETTERS[count as usize..];
+        if let Some(pin) = going.iter().find(|pin| instance.conn.contains_key(**pin)) {
+            return Err(format!(
+                "`{}.{pin}` is connected, and a `{}` of {count} inputs has no `{pin}`: clear `{pin}` in its properties first",
+                instance.name, block.name
+            ));
+        }
+        Ok((count != least).then_some(Expr::Int(count)))
     }
 
     /// Sets a field of [`Editor::properties`], as one step. If it is
@@ -2309,6 +2376,74 @@ impl Editor {
                 id: (!id.is_empty()).then(|| id.to_owned()),
                 note: value.to_owned(),
             }),
+            (_, Some(("pin", pin))) => {
+                let instance = module.instances.iter().find(|each| each.id == id);
+                let connected = instance.is_some_and(|instance| instance.conn.contains_key(pin));
+                // Taken off what it is on, and the wires that end on it
+                // with it: a wire left reaching a pin that is on
+                // nothing would show a connection there is not.
+                let was_on = instance.and_then(|instance| instance.conn.get(pin));
+                let label = instance.map(|instance| format!("{}.{pin}", instance.name));
+                let at = self
+                    .scene
+                    .pins()
+                    .iter()
+                    .find(|each| Some(&each.label) == label.as_ref());
+                let at = at.map(|pin| pin.at);
+                let ends_here = |wire: &&Wire| {
+                    Some(&wire.net) == was_on
+                        && (wire.path.first().copied() == at || wire.path.last().copied() == at)
+                };
+                let mut off: Vec<Command> = match connected && at.is_some() {
+                    true => module
+                        .geometry
+                        .wires
+                        .iter()
+                        .filter(ends_here)
+                        .map(|wire| Command::RemoveWire {
+                            id: wire.id.clone(),
+                        })
+                        .collect(),
+                    false => Vec::new(),
+                };
+                if connected {
+                    off.push(Command::Disconnect {
+                        instance: id.to_owned(),
+                        pin: pin.to_owned(),
+                    });
+                }
+                // By the name of a port or a net, or nothing to take
+                // it off whatever it is on.
+                let port = module.ports.iter().find(|port| port.name == value);
+                let net = module.nets.iter().find(|net| net.name == value);
+                let signal = port.map(|port| &port.id).or(net.map(|net| &net.id));
+                let group: Vec<Command> = match (value, signal) {
+                    ("", _) => off,
+                    (_, Some(signal)) => {
+                        let on = Command::Connect {
+                            instance: id.to_owned(),
+                            pin: pin.to_owned(),
+                            signal: signal.clone(),
+                        };
+                        off.into_iter().chain([on]).collect()
+                    }
+                    (_, None) => {
+                        self.message = Some(format!("there is no port or net called `{value}`"));
+                        return false;
+                    }
+                };
+                return group.is_empty() || self.apply(&group);
+            }
+            (_, Some(("param", "INPUTS"))) if self.gate_of(id).is_some() => {
+                match self.inputs_as(id, value) {
+                    Ok(value) => Ok(Command::SetParam {
+                        instance: id.to_owned(),
+                        name: "INPUTS".to_owned(),
+                        value,
+                    }),
+                    Err(why) => Err(why),
+                }
+            }
             (_, Some(("param", name))) => match value {
                 "" => Ok(None),
                 value => expr(value).map(Some),
@@ -2365,6 +2500,21 @@ impl Editor {
             .map(|text| Problem { text, at: None })
             .collect();
         for instance in &module.instances {
+            // A connection to a pin it does not have, as a file changed
+            // by hand may hold: a gate given fewer inputs than are
+            // connected.
+            if let Some(part) = self.parts.part_of(instance) {
+                let has = |pin: &String| part.pins.iter().any(|(name, ..)| name == pin);
+                for pin in instance.conn.keys().filter(|pin| !has(pin)) {
+                    problems.push(Problem {
+                        text: format!(
+                            "instance `{}` is connected at `{pin}`, a pin a `{}` does not have as it is",
+                            instance.name, instance.of
+                        ),
+                        at: None,
+                    });
+                }
+            }
             if self.parts.part(&instance.of).is_none() {
                 problems.push(Problem {
                     text: format!(

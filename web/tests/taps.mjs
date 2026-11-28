@@ -65,10 +65,10 @@ try {
   await setField("tap", "11:8");
   expect("past the end of the bus is refused, with the widths", [await page.textContent("#hint"), (await status()).instances], ["bits 11 to 8 are past the end of `q`, which is 8 bits wide", 4]);
   await setField("tap", "3:0");
-  expect("a tap, selected", [await title(), await field("param:OFFSET"), await field("param:WIDTH"), await field("Y")], ["instance tap1", "0", "4", "q_3_0"]);
+  expect("a tap, selected", [await title(), await field("param:OFFSET"), await field("param:WIDTH"), await field("pin:Y")], ["instance tap1", "0", "4", "q_3_0"]);
   await selectQ();
   await setField("tap", "7:4");
-  expect("and another", [await title(), await field("param:OFFSET"), await field("Y"), (await status()).instances], ["instance tap2", "4", "q_7_4", 6]);
+  expect("and another", [await title(), await field("param:OFFSET"), await field("pin:Y"), (await status()).instances], ["instance tap2", "4", "q_7_4", 6]);
   await page.click("#fit");
   await settled();
 
@@ -95,7 +95,7 @@ try {
   await setField("join", "next");
   expect("a name that is taken is refused", await page.textContent("#hint"), "there is already a port or net `next`");
   await setField("join", "swapped");
-  expect("a joiner: the higher on the sheet is its upper bits", [await title(), await field("HIGH"), await field("LOW"), await field("Y")], ["instance join1", "q_3_0", "q_7_4", "swapped"]);
+  expect("a joiner: the higher on the sheet is its upper bits", [await title(), await field("pin:HIGH"), await field("pin:LOW"), await field("pin:Y")], ["instance join1", "q_3_0", "q_7_4", "swapped"]);
   await page.click("#fit");
   await settled();
   const after = await texts("#problems li:not(.none)");
