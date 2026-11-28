@@ -18,6 +18,7 @@ pub mod index;
 pub mod layout;
 pub mod library;
 pub mod lower;
+pub mod lower_fsm;
 pub mod model;
 pub mod reshape;
 pub mod symbol;

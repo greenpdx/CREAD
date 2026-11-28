@@ -350,7 +350,7 @@ const TOGGLE_FSM: &str = r#"Module(
 "#;
 
 #[test]
-fn a_state_machine_is_kept_in_format_6_and_not_yet_simulated() {
+fn a_state_machine_is_kept_in_format_6_and_checked() {
     let dir = project_dir("project_fsm", TOGGLE_FSM);
     let path = dir.to_str().unwrap();
     // Written as format 1, it is format 6 once tidied.
@@ -367,10 +367,18 @@ fn a_state_machine_is_kept_in_format_6_and_not_yet_simulated() {
         fs::read_to_string(dir.join("modules/toggle.ron")).unwrap(),
         TOGGLE_FSM
     );
-    let (ok, _, stderr) = creda(&["check", path]);
-    assert!(!ok);
+    let (ok, stdout, stderr) = creda(&["check", path]);
+    assert!(ok, "{stderr}");
     assert!(
-        stderr.contains("it is a state machine, which cannot be simulated yet"),
-        "{stderr}"
+        stdout.starts_with("ok: project `demo`, top `toggle`"),
+        "{stdout}"
+    );
+    // It is not a drawing of blocks, and is not laid out as one.
+    let (ok, stdout, _) = creda(&["lay-out", path]);
+    assert!(ok);
+    assert_eq!(stdout, "0 modules drawn\n");
+    assert_eq!(
+        fs::read_to_string(dir.join("modules/toggle.ron")).unwrap(),
+        TOGGLE_FSM
     );
 }

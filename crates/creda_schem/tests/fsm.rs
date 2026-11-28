@@ -158,19 +158,26 @@ fn what_is_wrong_with_a_state_machine_is_said() {
 }
 
 #[test]
-fn a_state_machine_is_not_yet_simulated() {
+fn a_state_machine_lowers_to_a_register_of_its_state_and_its_logic() {
     let project = creda_schem::model::Project {
         name: "d".into(),
         top: "detector".into(),
         modules: BTreeMap::from([("detector".to_owned(), detector())]),
     };
-    let error = creda_schem::lower::lower(&project).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("it is a state machine, which cannot be simulated yet"),
-        "{error}"
-    );
+    let design = creda_schem::lower::lower(&project).unwrap();
+    let module = &design.modules[design.top];
+    // Four states in two bits, the register reset on the clock.
+    let state = module.nets.iter().find(|net| net.name == "state").unwrap();
+    assert_eq!(state.bits.len(), 2);
+    let flops: Vec<&str> = module
+        .instances
+        .iter()
+        .map(|cell| cell.kind.as_str())
+        .filter(|kind| kind.contains("ff"))
+        .collect();
+    assert_eq!(flops, ["$sdff"]);
+    let ports: Vec<&str> = module.ports.iter().map(|port| port.name.as_str()).collect();
+    assert_eq!(ports, ["clk", "rst", "din", "found"]);
 }
 
 /// A name a state may have, with what a file must take care over.
@@ -305,4 +312,24 @@ proptest! {
         prop_assert_eq!(&read, &module);
         prop_assert_eq!(write_module(&read), written);
     }
+}
+
+#[test]
+fn each_encoding_gives_each_state_its_code() {
+    use creda_schem::lower_fsm::codes;
+    let mut fsm = detector().fsm.unwrap();
+    // Five states: three bits, or five for one-hot.
+    let mut fifth = fsm.states[0].clone();
+    fifth.id = "s_five".into();
+    fifth.name = "five".into();
+    fsm.states.push(fifth);
+    assert_eq!(codes(&fsm), (3, vec![0, 1, 2, 3, 4]));
+    fsm.encoding = Encoding::Gray;
+    assert_eq!(codes(&fsm), (3, vec![0b000, 0b001, 0b011, 0b010, 0b110]));
+    fsm.encoding = Encoding::OneHot;
+    assert_eq!(codes(&fsm), (5, vec![1, 2, 4, 8, 16]));
+    // One state is one bit, whatever the encoding.
+    fsm.states.truncate(1);
+    fsm.encoding = Encoding::Binary;
+    assert_eq!(codes(&fsm), (1, vec![0]));
 }

@@ -5,7 +5,7 @@ circles, transitions as arrows between them, each arrow with the condition that 
 it. It is placed in a schematic like any module, simulated with the rest, written as
 Verilog, and checked against Icarus as everything else is.
 
-Status: F1 and F2 done; F3 to F7 not started.
+Status: F1 to F3 done; F4 to F7 not started.
 
 ## What a state machine is here
 
@@ -106,3 +106,26 @@ alone, so Icarus works with the widths CReda gives.
 
 Deliberate breaks: 11. One was missed: a guard that kept `<` from being read as the start
 of `<<`, which the shifts, binding tighter, already take. It did nothing and is gone.
+
+## F3: done
+
+`crates/creda_schem/src/lower_fsm.rs` lowers a machine to cells: a register of the
+state's code (`$dff`, `$sdff` or `$adff`, the reset either way up), a `$eq` of it with
+each state's whole code, the next state by a `$mux` for each transition from the last
+to the first, and each output likewise over what the state sets and the default. The
+register is a net called `state`. A code no state has is no state: the machine stays in
+it, or with `safe` goes to its start, and its outputs are their defaults.
+
+The states are chosen among by a `$mux` each, not one `$pmux`. With the state unknown,
+as at power-up, a `$pmux` gives X; a `$mux` gives what its two sides agree on, as
+Verilog's `case` does where every branch gives the same. The detector's `found` is 0 at
+time 0 in Icarus while `din` is 0, and is in CReda too.
+
+| Check | Where |
+| --- | --- |
+| `tests/projects/fsm`: two detectors of 1011, one reset on the clock, one at once and low, and a count of what one finds, against `tests/designs/fsm` under Icarus: 9 signals, power-up X and 0, both engines | `cargo xtask project` |
+| 300 machines made at random (up to seven states, every reset, every encoding, safe or not, outputs of states and of transitions), each against Verilog the test writes by its own path, a `case` on the state's number: 120,234 steps of one input each, the same | `creda_live/tests/fsm.rs`, in `cargo xtask blocks` |
+| The detector stepped by hand; each encoding's codes; a safe machine leaves a code no state has, another stays | `creda_live/tests/fsm.rs`, `creda_schem/tests/fsm.rs` |
+| `creda check` takes a machine; `creda lay-out` leaves one alone | `creda_cli/tests/cli.rs` |
+
+Deliberate breaks: 11, each caught.

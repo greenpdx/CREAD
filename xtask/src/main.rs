@@ -132,8 +132,9 @@ fn ci() -> Result<()> {
 /// drawn, on random inputs, at every number of inputs it may have and
 /// at several widths.
 fn blocks() -> Result<()> {
-    // The blocks, and the conditions and values of state machines.
-    for test in ["blocks", "conditions"] {
+    // The blocks; the conditions and values of state machines, and the
+    // machines.
+    for test in ["blocks", "conditions", "fsm"] {
         run(cargo().args([
             "test",
             "--quiet",

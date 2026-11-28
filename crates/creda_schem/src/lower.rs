@@ -82,12 +82,12 @@ fn wires(range: std::ops::Range<u32>) -> Vec<BitRef> {
     range.map(BitRef::Wire).collect()
 }
 
-fn number(value: u64) -> Param {
+pub(crate) fn number(value: u64) -> Param {
     Param::Bits(Value::from_u64(32, value))
 }
 
 /// One cell of the netlist.
-fn cell(
+pub(crate) fn cell(
     name: &str,
     kind: &str,
     params: &[(&str, Param)],
@@ -129,12 +129,6 @@ impl Lowering<'_> {
         };
         if let Some(problem) = module.problems().first() {
             return Err(fail(name, problem.clone()));
-        }
-        if module.fsm.is_some() {
-            return Err(fail(
-                name,
-                "it is a state machine, which cannot be simulated yet".to_owned(),
-            ));
         }
         // A Verilog block is a netlist already: its modules join the
         // design as they are, once.
@@ -277,6 +271,12 @@ impl Lowering<'_> {
                 src: None,
             });
             signals.insert(id, (range, name));
+        }
+
+        // A state machine is its cells, and has no instances.
+        if let Some(fsm) = &module.fsm {
+            crate::lower_fsm::lower(module, fsm, &mut lowered).map_err(fail)?;
+            return Ok(lowered);
         }
 
         for instance in &module.instances {

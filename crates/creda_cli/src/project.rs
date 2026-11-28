@@ -484,7 +484,8 @@ pub fn lay_out(dir: &Path) -> Result<(), String> {
     let mut drawn = 0;
     for (name, module) in &project.modules {
         let empty = module.geometry.places.is_empty() && module.geometry.wires.is_empty();
-        if !empty || module.verilog.is_some() {
+        // A Verilog block and a state machine are not drawings of blocks.
+        if !empty || module.verilog.is_some() || module.fsm.is_some() {
             continue;
         }
         let mut module = module.clone();
