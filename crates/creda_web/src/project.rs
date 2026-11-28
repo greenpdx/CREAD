@@ -75,6 +75,23 @@ const VBLOCK: [(&str, &str); 4] = [
     ),
 ];
 
+/// The design of `tests/projects/regfile`: a ram written on the clock
+/// and read at two addresses at once, its first words from its file.
+const REGFILE: [(&str, &str); 3] = [
+    (
+        "creda.toml",
+        include_str!("../../../tests/projects/regfile/creda.toml"),
+    ),
+    (
+        "modules/regfile.ron",
+        include_str!("../../../tests/projects/regfile/modules/regfile.ron"),
+    ),
+    (
+        "memory/regfile.mem.hex",
+        include_str!("../../../tests/projects/regfile/memory/regfile.mem.hex"),
+    ),
+];
+
 /// The key of the field that makes a block of what is selected.
 const MAKE_BLOCK: &str = "make-block";
 
@@ -129,10 +146,24 @@ pub fn read_files(
             Some((name.to_owned(), source, netlist.clone()))
         })
         .collect();
-    let project = read_project_with(&project_file.1, &modules, &blocks)?;
+    let mut project = read_project_with(&project_file.1, &modules, &blocks)?;
+    // The contents of memories, a file each.
+    let memories: Vec<(String, String)> = files
+        .iter()
+        .filter_map(|(path, text)| {
+            let name = path.strip_prefix(root)?.strip_prefix("memory/")?;
+            (name.ends_with(".hex") && !name.contains('/')).then(|| (name.to_owned(), text.clone()))
+        })
+        .collect();
+    creda_schem::file::read_memories(&mut project, &memories)?;
     let kept = kept
         .into_iter()
         .map(|(file, text)| (format!("verilog/{file}"), text))
+        .chain(
+            memories
+                .into_iter()
+                .map(|(file, text)| (format!("memory/{file}"), text)),
+        )
         .collect();
     Ok((project, project_file.1.clone(), modules, kept))
 }
@@ -335,6 +366,7 @@ impl Project {
                 }
             }
         }
+        files.extend(creda_schem::file::memory_files(&project));
         files
     }
 
@@ -416,6 +448,9 @@ impl Project {
                 .map(|(path, text)| (path.to_owned(), text.to_owned()))
                 .to_vec(),
             "vblock" => VBLOCK
+                .map(|(path, text)| (path.to_owned(), text.to_owned()))
+                .to_vec(),
+            "regfile" => REGFILE
                 .map(|(path, text)| (path.to_owned(), text.to_owned()))
                 .to_vec(),
             other => {
@@ -1762,17 +1797,21 @@ mod tests {
 
         // Renamed, its two files go under the new name, and the
         // module that places it follows.
-        project.rename("store", "ram").unwrap();
+        project.rename("store", "words").unwrap();
         assert_eq!(
             project.removed_files(),
             ["verilog/store.json", "verilog/store.v"]
         );
         assert_eq!(
             project.changed_files(),
-            ["modules/vblock.ron", "verilog/ram.json", "verilog/ram.v"]
+            [
+                "modules/vblock.ron",
+                "verilog/words.json",
+                "verilog/words.v"
+            ]
         );
         assert_eq!(
-            project.file("verilog/ram.json"),
+            project.file("verilog/words.json"),
             project.saved.get("verilog/store.json").cloned()
         );
         assert_eq!(json(&project.problems()), json!([]), "still a circuit");

@@ -485,6 +485,7 @@ fn web() -> Result<()> {
         .current_dir(&app))?;
     println!("web: taps and joins in a browser");
     run(Command::new("node").arg("tests/taps.mjs").current_dir(&app))?;
+    run(Command::new("node").arg("tests/join.mjs").current_dir(&app))?;
     println!("web: gates of several inputs in a browser");
     run(Command::new("node")
         .arg("tests/gates.mjs")
@@ -492,6 +493,10 @@ fn web() -> Result<()> {
     println!("web: a Verilog block in a browser");
     run(Command::new("node")
         .arg("tests/verilog.mjs")
+        .current_dir(&app))?;
+    println!("web: a memory and its file in a browser");
+    run(Command::new("node")
+        .arg("tests/memory.mjs")
         .current_dir(&app))?;
     // What is drawn is what is simulated: the browser draws two designs
     // and saves them, and each must then behave as its Verilog does.

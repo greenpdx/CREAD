@@ -1837,8 +1837,7 @@ impl Editor {
 
     /// Joins the nets that have wires or ports selected into a bus of
     /// this name: the one highest on the sheet is its upper bits, and
-    /// so on down. A `join` takes two, so more than two are joined by
-    /// one after another.
+    /// so on down. One `join`, with as many inputs as there are nets.
     fn join(&mut self, name: &str) -> bool {
         let name = name.trim();
         let signals = self.selected_signals();
@@ -1858,7 +1857,7 @@ impl Editor {
             return false;
         }
         let module = self.document.module();
-        let mut names: Vec<String> = module
+        let names: Vec<String> = module
             .ports
             .iter()
             .map(|port| port.name.clone())
@@ -1880,123 +1879,124 @@ impl Editor {
             (Expr::Int(a), Expr::Int(b)) => Expr::Int(a + b),
             _ => Expr::Add(Box::new(a.clone()), Box::new(b.clone())),
         };
-        let mut instance_names: Vec<String> = module
-            .instances
-            .iter()
-            .map(|each| each.name.clone())
-            .collect();
-        // To the right of what is joined, level with the top of it.
+        if signals.len() > 8 {
+            self.message = Some(format!(
+                "a `join` takes up to 8, and {} are selected: join some of them first",
+                signals.len()
+            ));
+            return false;
+        }
+        let instance_name = Self::new_name(
+            "join",
+            module.instances.iter().map(|each| each.name.as_str()),
+        );
+        // To the right of what is joined, its first pin level with the
+        // highest of them.
         let right = signals.iter().map(|(_, at)| at.0).max().unwrap_or(0);
-
-        // From the bottom up: the lowest is the lowest bits.
-        let mut order = signals.clone();
-        order.reverse();
-        // The IDs and names of what will be made: for each joiner, its
-        // own, its net's, and three wires'.
+        let top = signals.iter().map(|(_, at)| at.1).min().unwrap_or(0);
+        let count = signals.len();
+        // One joiner, as many inputs as there are nets: the highest on
+        // the sheet is its first input, the upper bits. Its own ID, its
+        // net's, and a wire for each input and one out.
         let mut made: Vec<Id> = Vec::new();
-        for kind in ['u', 'n', 'w', 'w', 'w'].repeat(order.len() - 1) {
+        let kinds = ['u', 'n']
+            .into_iter()
+            .chain(std::iter::repeat_n('w', count + 1));
+        for kind in kinds {
             let id = self.new_id(kind, &made);
             made.push(id);
         }
-        let mut step_names = Vec::new();
-        for step in 1..order.len() {
-            let net_name = match step + 1 == order.len() {
-                true => name.to_owned(),
-                false => Self::new_name(&format!("{name}_"), names.iter().map(String::as_str)),
-            };
-            names.push(net_name.clone());
-            let instance_name = Self::new_name("join", instance_names.iter().map(String::as_str));
-            instance_names.push(instance_name.clone());
-            step_names.push((net_name, instance_name));
+        let (instance, net) = (made[0].clone(), made[1].clone());
+        let total = signals
+            .iter()
+            .map(|(id, _)| width_of(id))
+            .reduce(|a, b| sum(&a, &b))
+            .expect("two or more");
+        let letters = &crate::library::LETTERS[..count];
+        let mut params = BTreeMap::new();
+        if count != 2 {
+            params.insert("INPUTS".to_owned(), Expr::Int(count as u64));
         }
-        // Everything to do, with the joiners `along` to the right of
-        // where the wires end, with wires to them or without.
+        let mut conn = BTreeMap::from([("Y".to_owned(), net.clone())]);
+        for ((signal, _), (letter, width)) in signals
+            .iter()
+            .zip(letters.iter().zip(crate::library::JOIN_WIDTHS))
+        {
+            params.insert(width.to_owned(), width_of(signal));
+            conn.insert((*letter).to_owned(), signal.clone());
+        }
+        // Everything to do, with the joiner `along` to the right of
+        // where the wires end, with wires to it or without.
         let build = |along: i32, wires: bool| -> Vec<Command> {
-            let mut group = Vec::new();
-            let (mut low, mut low_at) = order[0].clone();
-            let mut low_width = width_of(&low);
-            for (step, (high, high_at)) in order.iter().enumerate().skip(1) {
-                let ids = &made[(step - 1) * 5..step * 5];
-                let (instance, net) = (ids[0].clone(), ids[1].clone());
-                let (net_name, instance_name) = step_names[step - 1].clone();
-                let high_width = width_of(high);
-                let width = sum(&low_width, &high_width);
-                // Level with the upper of the two, so that its wire
-                // runs straight in.
-                let at = (right + along + 8 * (step as i32 - 1), high_at.1 - 1);
-                group.extend([
-                    Command::AddNet {
-                        net: Net {
-                            id: net.clone(),
-                            name: net_name,
-                            width: width.clone(),
-                            note: String::new(),
-                        },
+            let at = (right + along, top - 1);
+            let mut group = vec![
+                Command::AddNet {
+                    net: Net {
+                        id: net.clone(),
+                        name: name.to_owned(),
+                        width: total.clone(),
+                        note: String::new(),
                     },
-                    Command::AddInstance {
-                        instance: Instance {
-                            id: instance.clone(),
-                            name: instance_name,
-                            of: "join".to_owned(),
-                            params: BTreeMap::from([
-                                ("LOW_WIDTH".to_owned(), low_width.clone()),
-                                ("HIGH_WIDTH".to_owned(), high_width),
-                            ]),
-                            conn: BTreeMap::from([
-                                ("LOW".to_owned(), low.clone()),
-                                ("HIGH".to_owned(), high.clone()),
-                                ("Y".to_owned(), net.clone()),
-                            ]),
-                            note: String::new(),
-                        },
+                },
+                Command::AddInstance {
+                    instance: Instance {
+                        id: instance.clone(),
+                        name: instance_name.clone(),
+                        of: "join".to_owned(),
+                        params: params.clone(),
+                        conn: conn.clone(),
+                        note: String::new(),
                     },
-                    Command::SetPlace {
-                        of: instance,
-                        place: Some((at.0, at.1, 0)),
-                    },
-                ]);
-                // A wire to each of its pins from where the net was
-                // picked up: along, then up or down clear of the pins,
-                // then in. And a short one out of the last.
-                let pins = [
-                    (high.clone(), *high_at, (at.0, at.1 + 1), &ids[2]),
-                    (low.clone(), low_at, (at.0, at.1 + 2), &ids[3]),
-                ];
-                for (signal, from, to, id) in pins {
-                    let turn = to.0 - 2;
-                    let mut path = vec![from, (turn, from.1), (turn, to.1), to];
-                    path.dedup();
-                    if wires && path.len() >= 2 {
-                        group.push(Command::AddWire {
-                            wire: Wire {
-                                id: id.clone(),
-                                net: signal,
-                                path,
-                                hand: false,
-                            },
-                        });
-                    }
-                }
-                if wires && step + 1 == order.len() {
+                },
+                Command::SetPlace {
+                    of: instance.clone(),
+                    place: Some((at.0, at.1, 0)),
+                },
+            ];
+            if !wires {
+                return group;
+            }
+            // A wire to each pin from where its net was picked up:
+            // along, up or down in a column of its own clear of the
+            // pins, then in. And a short one out.
+            for (row, (signal, from)) in signals.iter().enumerate() {
+                let to = (at.0, at.1 + 1 + row as i32);
+                let turn = to.0 - 2 - row as i32;
+                let mut path = vec![*from, (turn, from.1), (turn, to.1), to];
+                path.dedup();
+                if path.len() >= 2 {
                     group.push(Command::AddWire {
                         wire: Wire {
-                            id: ids[4].clone(),
-                            net: net.clone(),
-                            path: vec![(at.0 + 4, at.1 + 1), (at.0 + 6, at.1 + 1)],
+                            id: made[2 + row].clone(),
+                            net: signal.clone(),
+                            path,
                             hand: false,
                         },
                     });
                 }
-                (low, low_at, low_width) = (net, (at.0 + 4, at.1 + 1), width);
             }
+            group.push(Command::AddWire {
+                wire: Wire {
+                    id: made[2 + count].clone(),
+                    net: net.clone(),
+                    path: vec![(at.0 + 4, at.1 + 1), (at.0 + 6, at.1 + 1)],
+                    hand: false,
+                },
+            });
             group
         };
         // Nearest first, with its wires; further along where something
         // is in the way; and at the last without wires.
-        let tries = [4, 8, 12, 18, 26];
+        let tries = [
+            4 + count as i32,
+            10 + count as i32,
+            16 + count as i32,
+            26,
+            36,
+        ];
         let mut groups: Vec<Vec<Command>> = tries.iter().map(|along| build(*along, true)).collect();
         groups.extend(tries.iter().map(|along| build(*along, false)));
-        let last = made[(order.len() - 2) * 5].clone();
+        let last = instance.clone();
         match self.apply_first(groups) {
             Some(_) => {
                 self.selection = BTreeSet::from([last]);
@@ -2222,6 +2222,25 @@ impl Editor {
             let part = self.parts.part_of(instance);
             for (name, default) in part.iter().flat_map(|part| &part.params) {
                 let value = instance.params.get(name).map(Expr::to_string);
+                // A choice is shown by the name of what it is, while it
+                // is a plain number.
+                let chosen = match instance.params.get(name) {
+                    None => Some(default),
+                    Some(value @ Expr::Int(_)) => Some(value),
+                    Some(_) => None,
+                };
+                let named = crate::library::choices(name).filter(|_| self.is_block(instance));
+                if let (Some(names), Some(Expr::Int(chosen))) = (named, chosen)
+                    && let Some(shown) = names.get(*chosen as usize)
+                {
+                    {
+                        fields.push(Field {
+                            choices: names.iter().map(|name| (*name).to_owned()).collect(),
+                            ..text(&format!("param:{name}"), name, shown)
+                        });
+                        continue;
+                    }
+                }
                 fields.push(Field {
                     hint: default.to_string(),
                     ..text(
@@ -2250,42 +2269,97 @@ impl Editor {
         signal(id)
     }
 
-    /// The block an instance is of, if it is one with as many inputs as
-    /// its instance says.
-    fn gate_of(&self, id: &str) -> Option<crate::library::Block> {
-        let instances = &self.document.module().instances;
-        let instance = instances.iter().find(|each| each.id == id)?;
-        crate::library::block(&instance.of).filter(|block| block.many.is_some())
+    /// True if the instance is of a block of the library, and not of a
+    /// module of the project that has the same name.
+    fn is_block(&self, instance: &Instance) -> bool {
+        crate::library::block(&instance.of).is_some()
     }
 
-    /// The value to give `INPUTS` of a gate for what was typed: a
-    /// number it may have, or nothing for the fewest. Refused, with
-    /// why, if it is not one, or if a pin that would go is connected.
-    fn inputs_as(&self, id: &str, typed: &str) -> Result<Option<Expr>, String> {
-        let block = self.gate_of(id).expect("asked of a gate");
-        let (least, most) = block.many.expect("a gate");
-        let instances = &self.document.module().instances;
-        let instance = instances.iter().find(|each| each.id == id).expect("found");
-        let count = match typed {
-            "" => least,
-            typed => match typed.parse::<u64>() {
-                Ok(count) if (least..=most).contains(&count) => count,
-                _ => {
-                    return Err(format!(
-                        "a `{}` has from {least} to {most} inputs, not `{typed}`",
-                        block.name
-                    ));
-                }
-            },
+    /// The value to give a parameter of an instance for what was typed:
+    /// an expression, or nothing for its default. For a block of the
+    /// library whose pins follow from the parameter, it is refused,
+    /// with why, if a pin that would go is connected; and the number of
+    /// inputs or outputs of a block that has as many as it is told is a
+    /// plain number it may have.
+    fn param_as(&self, id: &str, name: &str, typed: &str) -> Result<Option<Expr>, String> {
+        // The name of a choice is not an expression.
+        let named = crate::library::choices(name)
+            .and_then(|names| names.iter().position(|each| *each == typed));
+        let parsed = match (typed, named) {
+            ("", _) => None,
+            (_, Some(number)) => Some(Expr::Int(number as u64)),
+            (typed, None) => Some(Expr::parse(typed).map_err(|error| error.to_string())?),
         };
-        let going = &crate::library::LETTERS[count as usize..];
-        if let Some(pin) = going.iter().find(|pin| instance.conn.contains_key(**pin)) {
-            return Err(format!(
-                "`{}.{pin}` is connected, and a `{}` of {count} inputs has no `{pin}`: clear `{pin}` in its properties first",
-                instance.name, block.name
-            ));
+        let instances = &self.document.module().instances;
+        let instance = instances.iter().find(|each| each.id == id);
+        let block = instance.and_then(|instance| crate::library::block(&instance.of));
+        let (Some(instance), Some(block)) = (instance, block) else {
+            return Ok(parsed);
+        };
+        let mut value = parsed;
+        // A choice by its name is kept as nothing when it is the
+        // default.
+        if let Some(number) = named {
+            let default = block.params.iter().find(|(each, _)| *each == name);
+            if default.is_some_and(|(_, value)| *value == number as u64) {
+                value = None;
+            }
         }
-        Ok((count != least).then_some(Expr::Int(count)))
+        let counted = block.many.filter(|(param, ..)| *param == name);
+        if let Some((_, least, most)) = counted {
+            let what = if name == "OUTPUTS" {
+                "outputs"
+            } else {
+                "inputs"
+            };
+            let count = match typed {
+                "" => least,
+                typed => match typed.parse::<u64>() {
+                    Ok(count) if (least..=most).contains(&count) => count,
+                    _ => {
+                        return Err(format!(
+                            "a `{}` has from {least} to {most} {what}, not `{typed}`",
+                            block.name
+                        ));
+                    }
+                },
+            };
+            value = (count != least).then_some(Expr::Int(count));
+        }
+        // The pins it has now, and those it would have.
+        let mut given = instance.params.clone();
+        match &value {
+            Some(value) => given.insert(name.to_owned(), value.clone()),
+            None => given.remove(name),
+        };
+        let names = |given: &BTreeMap<String, Expr>| -> Vec<&'static str> {
+            let pins = block.pins_for(&block.numbers(given));
+            pins.into_iter().map(|pin| pin.name).collect()
+        };
+        let (before, after) = (names(&instance.params), names(&given));
+        let going = before.iter().filter(|pin| !after.contains(pin));
+        let Some(pin) = going
+            .into_iter()
+            .find(|pin| instance.conn.contains_key(**pin))
+        else {
+            return Ok(value);
+        };
+        let without = match counted {
+            Some(_) => {
+                let what = if name == "OUTPUTS" {
+                    "outputs"
+                } else {
+                    "inputs"
+                };
+                let count = block.count(&block.numbers(&given));
+                format!("a `{}` of {count} {what} has no `{pin}`", block.name)
+            }
+            None => format!("the `{}` would then have no `{pin}`", block.name),
+        };
+        Err(format!(
+            "`{}.{pin}` is connected, and {without}: clear `{pin}` in its properties first",
+            instance.name
+        ))
     }
 
     /// Sets a field of [`Editor::properties`], as one step. If it is
@@ -2434,25 +2508,14 @@ impl Editor {
                 };
                 return group.is_empty() || self.apply(&group);
             }
-            (_, Some(("param", "INPUTS"))) if self.gate_of(id).is_some() => {
-                match self.inputs_as(id, value) {
-                    Ok(value) => Ok(Command::SetParam {
+            (_, Some(("param", name))) => {
+                self.param_as(id, name, value)
+                    .map(|value| Command::SetParam {
                         instance: id.to_owned(),
-                        name: "INPUTS".to_owned(),
+                        name: name.to_owned(),
                         value,
-                    }),
-                    Err(why) => Err(why),
-                }
+                    })
             }
-            (_, Some(("param", name))) => match value {
-                "" => Ok(None),
-                value => expr(value).map(Some),
-            }
-            .map(|value| Command::SetParam {
-                instance: id.to_owned(),
-                name: name.to_owned(),
-                value,
-            }),
             (_, Some(("default", name))) => {
                 let mut params = module.params.clone();
                 match value {

@@ -338,11 +338,13 @@ fn the_palette_has_names_for_a_gate_with_its_parameters_set() {
     }
     // Every one the palette lists is one, and places what it says.
     let listed = presets();
-    assert_eq!(listed.len(), 6 * 5);
+    // Five for each gate; three each for the mux, the decoder and the
+    // encoder; two for the join.
+    assert_eq!(listed.len(), 6 * 5 + 3 * 3 + 2);
     let mut editor = editor();
     for (number, (name, block, _)) in listed.iter().enumerate() {
         assert_eq!(set(name).map(|found| found.0), Some(*block), "{name}");
-        let id = place(&mut editor, name, 10, 4 + 12 * number as i32);
+        let id = place(&mut editor, name, 10, 4 + 22 * number as i32);
         let instance = editor
             .module()
             .instances
@@ -382,4 +384,25 @@ fn the_palette_has_names_for_a_gate_with_its_parameters_set() {
             block.group
         );
     }
+}
+
+/// A project kept from before a block of the library had the name of
+/// one of its modules is refused, not read as the block.
+#[test]
+fn a_module_with_the_name_of_a_new_block_is_refused() {
+    let module = |name: &str| {
+        format!(
+            r#"Module(name: "{name}", note: "", params: [], ports: [], instances: [], nets: [], geometry: Geometry(places: [], wires: []))"#
+        )
+    };
+    let project = "name = \"old\"\ntop = \"old\"\nformat = 1\n";
+    let files = [
+        ("old.ron".to_owned(), module("old")),
+        ("mux.ron".to_owned(), module("mux")),
+    ];
+    let error = creda_schem::file::read_project_with(project, &files, &[]).unwrap_err();
+    assert_eq!(
+        error,
+        "the module `mux` has the name of a block of the library, and would be taken for it: rename it, its file and where it is placed, to open the project"
+    );
 }

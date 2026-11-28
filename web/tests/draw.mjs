@@ -331,9 +331,9 @@ try {
   await block("sub", 12, 9, { name: "difference", ...word });
   await block("and", 12, 14, { name: "both", ...word });
   await block("xor", 12, 19, { name: "either", ...word });
-  await block("mux2", 24, 6, { name: "arith", ...word });
-  await block("mux2", 24, 16, { name: "bitwise", ...word });
-  await block("mux2", 34, 10, { name: "result", ...word });
+  await block("mux", 24, 6, { name: "arith", ...word });
+  await block("mux", 24, 16, { name: "bitwise", ...word });
+  await block("mux", 34, 10, { name: "result", ...word });
   await block("slice", 12, 26, { name: "op0", "param:IN_WIDTH": 2 });
   await block("slice", 12, 30, { name: "op1", "param:IN_WIDTH": 2, "param:OFFSET": 1 });
   await block("const", 34, 18, { name: "nothing", ...word });

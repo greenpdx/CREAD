@@ -205,7 +205,7 @@ fn wires_are_joined_into_a_bus_the_upper_bits_at_the_top() {
     // The one higher on the sheet is the upper bits: the count's two
     // halves change places.
     assert_eq!(
-        (join.conn["HIGH"].as_str(), join.conn["LOW"].as_str()),
+        (join.conn["A"].as_str(), join.conn["B"].as_str()),
         (low_half.as_str(), high_half.as_str())
     );
     let bus = module
@@ -233,7 +233,7 @@ fn wires_are_joined_into_a_bus_the_upper_bits_at_the_top() {
 }
 
 #[test]
-fn three_are_joined_by_two_joiners_and_widths_add_up() {
+fn three_are_joined_by_one_joiner_and_widths_add_up() {
     let mut editor = editor();
     // A wire of each: a bus whose width is the module's parameter, and
     // two single bits.
@@ -241,32 +241,43 @@ fn three_are_joined_by_two_joiners_and_widths_add_up() {
     editor.select_also("w_clk");
     editor.select_also("w_rst");
     assert!(editor.set("", "join", "all"), "{:?}", editor.message());
-    let module = editor.module();
+    let module = editor.module().clone();
     let joins: Vec<_> = module
         .instances
         .iter()
         .filter(|each| each.of == "join")
         .collect();
-    assert_eq!(joins.len(), 2);
+    // One joiner, of three.
+    assert_eq!(joins.len(), 1);
+    let join = joins[0];
+    assert_eq!(join.params["INPUTS"].to_string(), "3");
     let all = module.nets.iter().find(|net| net.name == "all").unwrap();
     // In terms of the parameter still, so that it follows it.
     assert!(all.width.to_string().contains("WIDTH"), "{}", all.width);
     assert_eq!(all.width.eval(&module.default_params()), Ok(10));
-    assert!(
-        module.nets.iter().any(|net| net.name == "all_1"),
-        "the bus between the two"
-    );
-    assert_eq!(lowered(module), Ok(6));
+    assert_eq!(lowered(&module), Ok(6), "two cells for a join of three");
     // The top of the three on the sheet is the top bits. Each is taken
     // where its wire ends furthest right: `clk` at the register's
     // first pin, `next` at its second, `rst` at its fourth.
-    let last = joins.iter().find(|join| join.conn["Y"] == all.id).unwrap();
-    assert_eq!(last.conn["HIGH"], "p_clk");
-    let first = joins.iter().find(|join| join.conn["Y"] != all.id).unwrap();
     assert_eq!(
-        (first.conn["HIGH"].as_str(), first.conn["LOW"].as_str()),
-        ("n_next", "p_rst")
+        [
+            join.conn["A"].as_str(),
+            join.conn["B"].as_str(),
+            join.conn["C"].as_str()
+        ],
+        ["p_clk", "n_next", "p_rst"]
     );
+    assert_eq!(join.params["B_WIDTH"].to_string(), "WIDTH");
+    // Its properties have a width for each input it has, and no more.
+    editor.select(&join.id.clone());
+    let widths: Vec<String> = editor
+        .properties()
+        .fields
+        .into_iter()
+        .filter(|field| field.label.ends_with("_WIDTH"))
+        .map(|field| field.label)
+        .collect();
+    assert_eq!(widths, ["A_WIDTH", "B_WIDTH", "C_WIDTH"]);
 }
 
 #[test]
@@ -285,7 +296,7 @@ fn the_upper_bits_are_the_higher_on_the_sheet_wherever_along_it() {
         .find(|each| each.of == "join")
         .unwrap();
     assert_eq!(
-        (join.conn["HIGH"].as_str(), join.conn["LOW"].as_str()),
+        (join.conn["A"].as_str(), join.conn["B"].as_str()),
         ("p_q", "p_rst")
     );
 }

@@ -40,7 +40,8 @@ export async function allowed(folder: Folder, ask: boolean): Promise<boolean> {
 }
 
 /// The text files of a project's folder: `creda.toml`, what is in
-/// `modules/`, and the Verilog blocks of `verilog/`, each with its
+/// `modules/`, the Verilog blocks of `verilog/` and the memories of
+/// `memory/`, each with its
 /// path from the folder.
 export async function readFolder(folder: Folder): Promise<{ paths: string[]; texts: string[] }> {
   const paths: string[] = [];
@@ -72,21 +73,26 @@ export async function readFolder(folder: Folder): Promise<{ paths: string[]; tex
     await read(`modules/${name}`, handle);
   }
   // Verilog blocks: for each, the Verilog and the netlist made of it.
-  try {
-    const verilog = await folder.getDirectoryHandle("verilog");
-    const blocks: [string, FileSystemFileHandle][] = [];
-    for await (const [name, handle] of verilog.entries()) {
-      if (handle.kind === "file" && (name.endsWith(".json") || name.endsWith(".v"))) {
-        blocks.push([name, handle]);
+  // And the contents of memories, a file of hex words each.
+  const within = async (dir: string, ends: string[]) => {
+    try {
+      const inside = await folder.getDirectoryHandle(dir);
+      const kept: [string, FileSystemFileHandle][] = [];
+      for await (const [name, handle] of inside.entries()) {
+        if (handle.kind === "file" && ends.some((end) => name.endsWith(end))) {
+          kept.push([name, handle]);
+        }
       }
+      kept.sort(([a], [b]) => (a < b ? -1 : 1));
+      for (const [name, handle] of kept) {
+        await read(`${dir}/${name}`, handle);
+      }
+    } catch {
+      // A project without any has no such folder.
     }
-    blocks.sort(([a], [b]) => (a < b ? -1 : 1));
-    for (const [name, handle] of blocks) {
-      await read(`verilog/${name}`, handle);
-    }
-  } catch {
-    // A project without any has no such folder.
-  }
+  };
+  await within("verilog", [".json", ".v"]);
+  await within("memory", [".hex"]);
   return { paths, texts };
 }
 

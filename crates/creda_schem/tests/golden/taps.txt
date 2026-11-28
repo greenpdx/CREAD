@@ -23,9 +23,9 @@ rect body 404.23,171.1 29.73x41.29
 text name 419.1,162.84 center 11.56 "join1"
 text value 419.1,191.74 center 8.26 "[4:0]"
 line pin 386.06,183.48 404.23,183.48
-text pin-name 388.54,178.53 start 7.43 "HIGH"
+text pin-name 388.54,178.53 start 7.43 "A"
 line pin 386.06,200 404.23,200
-text pin-name 388.54,195.05 start 7.43 "LOW"
+text pin-name 388.54,195.05 start 7.43 "B"
 line pin 452.13,183.48 433.96,183.48
 line port 88.77,166.97 72.26,166.97
 text port-name 68.13,166.97 end 11.56 "q"

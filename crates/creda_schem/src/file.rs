@@ -81,7 +81,21 @@ impl<'de> Deserialize<'de> for Expr {
 /// Reads a module file. The error, if any, starts with the line and
 /// column.
 pub fn read_module(text: &str) -> Result<Module, String> {
-    ron::from_str(text).map_err(|error| error.to_string())
+    let mut module: Module = ron::from_str(text).map_err(|error| error.to_string())?;
+    // A `join` had two inputs, `HIGH` and `LOW`, before it had as many
+    // as it is given, `A` the upper bits. One kept from then is read as
+    // what it is now.
+    for instance in module.instances.iter_mut().filter(|each| each.of == "join") {
+        for (was, is) in [("HIGH", "A"), ("LOW", "B")] {
+            if let Some(signal) = instance.conn.remove(was) {
+                instance.conn.insert(is.to_owned(), signal);
+            }
+            if let Some(width) = instance.params.remove(&format!("{was}_WIDTH")) {
+                instance.params.insert(format!("{is}_WIDTH"), width);
+            }
+        }
+    }
+    Ok(module)
 }
 
 /// True if the text has a comment outside a string. A save would lose it.
@@ -337,6 +351,19 @@ pub fn read_project_with(
             project.top
         ));
     }
+    // A module may not have the name of a block of the library: it
+    // would be placed and simulated as the block. One kept from before
+    // the library had a block of that name is refused, not read as the
+    // block.
+    if let Some(name) = project
+        .modules
+        .keys()
+        .find(|name| crate::library::block(name).is_some())
+    {
+        return Err(format!(
+            "the module `{name}` has the name of a block of the library, and would be taken for it: rename it, its file and where it is placed, to open the project"
+        ));
+    }
     Ok(project)
 }
 
@@ -371,6 +398,89 @@ pub fn write_project_file(file: &ProjectFile) -> String {
         quoted(&file.top),
         file.format
     )
+}
+
+/// Where the contents of a memory are kept in a project: by the name of
+/// its module and of its instance.
+pub fn memory_path(module: &str, instance: &str) -> String {
+    format!("memory/{module}.{instance}.hex")
+}
+
+/// Puts the contents of memories into the modules they belong to: each
+/// is a file of `memory/`, named `module.instance.hex`, and its text.
+/// A file for an instance there is not is refused, with which.
+pub fn read_memories(project: &mut Project, files: &[(String, String)]) -> Result<(), String> {
+    for (file, text) in files {
+        let at = |what: String| format!("memory/{file}: {what}");
+        let named = file
+            .strip_suffix(".hex")
+            .and_then(|name| name.split_once('.'));
+        let Some((module_name, instance_name)) = named else {
+            return Err(at("not a name of the form `module.instance.hex`".to_owned()));
+        };
+        let Some(module) = project.modules.get_mut(module_name) else {
+            return Err(at(format!("there is no module `{module_name}`")));
+        };
+        let instance = module
+            .instances
+            .iter()
+            .find(|each| each.name == instance_name);
+        let Some(instance) = instance else {
+            return Err(at(format!(
+                "there is no instance `{instance_name}` in `{module_name}`"
+            )));
+        };
+        module.memories.insert(instance.id.clone(), text.clone());
+    }
+    Ok(())
+}
+
+/// The files of the contents of a project's memories, by their paths:
+/// of each instance there still is.
+pub fn memory_files(project: &Project) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for (name, module) in &project.modules {
+        for (id, text) in &module.memories {
+            if let Some(instance) = module.instances.iter().find(|each| each.id == *id) {
+                files.push((memory_path(name, &instance.name), text.clone()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// The contents of a memory of `size` words of `width` bits, from the
+/// text of its file: hex words, the first at address 0, any number to a
+/// line, with `_` in them as wished and `//` to the end of a line a
+/// comment. A word of `x` is unknown. Words past those given are
+/// unknown too, and power up as the simulation does.
+pub fn read_memory(text: &str, width: u32, size: u64) -> Result<creda_core::Value, String> {
+    use creda_core::{Bit, Value};
+    let mut words: Vec<Value> = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.split("//").next().unwrap_or("");
+        for word in line.split_whitespace() {
+            let at = |what: String| format!("line {}: {what}", number + 1);
+            if words.len() as u64 >= size {
+                return Err(at(format!("more than the {size} words it holds")));
+            }
+            let digits: String = word.chars().filter(|c| *c != '_').collect();
+            if digits.eq_ignore_ascii_case("x") {
+                words.push(Value::filled(width, Bit::X));
+                continue;
+            }
+            let value = u128::from_str_radix(&digits, 16)
+                .ok()
+                .filter(|value| width >= 128 || value >> width == 0)
+                .ok_or_else(|| at(format!("`{word}` is not a word of {width} bits in hex")))?;
+            let low = Value::from_u64(width.min(64), value as u64);
+            let high = Value::from_u64(width.saturating_sub(64), (value >> 64) as u64);
+            words.push(Value::concat([&low, &high]));
+        }
+    }
+    let rest = Value::filled((size - words.len() as u64) as u32 * width, Bit::X);
+    Ok(Value::concat(words.iter().chain([&rest])))
 }
 
 #[cfg(test)]

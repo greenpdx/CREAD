@@ -357,7 +357,9 @@ impl Lowering<'_> {
                     lowered.wire_count += width as u32;
                     wires(range)
                 };
-                let cells = block_cells(&block, instance, &params, pins, &mut fresh).map_err(at)?;
+                let memory = module.memories.get(&instance.id).map(String::as_str);
+                let cells =
+                    block_cells(&block, instance, &params, pins, memory, &mut fresh).map_err(at)?;
                 lowered.instances.extend(cells);
                 continue;
             }
@@ -420,6 +422,7 @@ fn block_cells(
     instance: &Instance,
     params: &BTreeMap<String, u64>,
     mut pins: BTreeMap<&str, Vec<BitRef>>,
+    memory: Option<&str>,
     fresh: &mut dyn FnMut(usize) -> Vec<BitRef>,
 ) -> Result<Vec<ir::Instance>, String> {
     use ir::Dir::{In, Out};
@@ -427,6 +430,7 @@ fn block_cells(
     let param = |name: &str| params[name];
     // The optional pins of a register, taken first: they may be absent.
     let (enable, reset) = (pins.remove("EN"), pins.remove("RST"));
+    let second = pins.remove("RADDR2");
     let mut pin = |name: &str| pins.remove(name).expect("checked connected");
     // A value that must fit the width it is given.
     let constant = |what: &str, value: u64, width: u64| -> Result<Value, String> {
@@ -464,13 +468,13 @@ fn block_cells(
     // One that inverts has a `$not` after the last. The cell that drives
     // the output has the instance's name, and those before it are
     // numbered under it.
-    if block.many.is_some() {
+    if crate::library::GATES.contains(&block.name) {
         let kind = match block.name {
             "and" | "nand" => "$and",
             "or" | "nor" => "$or",
             _ => "$xor",
         };
-        let count = param("INPUTS").clamp(2, crate::library::LETTERS.len() as u64) as usize;
+        let count = block.count(params);
         let inputs: Vec<Vec<BitRef>> = crate::library::LETTERS[..count]
             .iter()
             .map(|letter| pin(letter))
@@ -508,8 +512,246 @@ fn block_cells(
         return Ok(cells);
     }
 
+    // The other blocks that are more than one cell.
+    let zeros = |width: usize| -> Vec<BitRef> {
+        let value = Value::zeros(width as u32);
+        value.bits().map(BitRef::Const).collect()
+    };
+    let numbered = |value: u64, width: usize| -> Vec<BitRef> {
+        let value = Value::from_u64(width as u32, value);
+        value.bits().map(BitRef::Const).collect()
+    };
+    let arith = |name: &str, kind: &str, a: Vec<BitRef>, b: Vec<BitRef>, y: Vec<BitRef>| {
+        let params = [
+            ("A_SIGNED", number(0)),
+            ("B_SIGNED", number(0)),
+            ("A_WIDTH", number(a.len() as u64)),
+            ("B_WIDTH", number(b.len() as u64)),
+            ("Y_WIDTH", number(y.len() as u64)),
+        ];
+        cell(
+            name,
+            kind,
+            &params,
+            vec![("A", In, a), ("B", In, b), ("Y", Out, y)],
+        )
+    };
+    match block.name {
+        // With a carry: A and B added one bit wider, and the carry in
+        // added to that. The top bit of the result is the carry out.
+        "add" if param("CARRY") != 0 => {
+            let (a, b, carry_in) = (pin("A"), pin("B"), pin("CIN"));
+            let mut out = pin("Y");
+            out.extend(pin("COUT"));
+            let first = fresh(out.len());
+            return Ok(vec![
+                arith(&format!("{name}$1"), "$add", a, b, first.clone()),
+                arith(name, "$add", first, carry_in, out),
+            ]);
+        }
+        // Its inputs side by side, the first the upper bits: from the
+        // last up, each put above what is below it.
+        "join" => {
+            let count = block.count(params);
+            let inputs: Vec<Vec<BitRef>> = crate::library::LETTERS[..count]
+                .iter()
+                .map(|letter| pin(letter))
+                .collect();
+            let y = pin("Y");
+            let mut cells = Vec::new();
+            let mut below = inputs[count - 1].clone();
+            for (step, above) in inputs[..count - 1].iter().rev().enumerate() {
+                let last = step + 2 == count;
+                let (out, cell_name) = match last {
+                    true => (y.clone(), name.to_owned()),
+                    false => (
+                        fresh(below.len() + above.len()),
+                        format!("{name}${}", step + 1),
+                    ),
+                };
+                let params = [
+                    ("A_WIDTH", number(below.len() as u64)),
+                    ("B_WIDTH", number(above.len() as u64)),
+                ];
+                let conns = vec![
+                    ("A", In, below),
+                    ("B", In, above.clone()),
+                    ("Y", Out, out.clone()),
+                ];
+                cells.push(cell(&cell_name, "$concat", &params, conns));
+                below = out;
+            }
+            return Ok(cells);
+        }
+        // Which input is 1, the last if several are: nothing to begin
+        // with, and each input in turn, if it is 1, its own number in
+        // place of what the ones before it gave.
+        "encoder" => {
+            let count = block.count(params);
+            let inputs: Vec<Vec<BitRef>> = crate::library::LETTERS[..count]
+                .iter()
+                .map(|letter| pin(letter))
+                .collect();
+            let (y, any) = (pin("Y"), pin("ANY"));
+            let all: Vec<BitRef> = inputs.iter().flatten().cloned().collect();
+            let reduce = [
+                ("A_SIGNED", number(0)),
+                ("A_WIDTH", number(all.len() as u64)),
+                ("Y_WIDTH", number(1)),
+            ];
+            let mut cells = vec![cell(
+                &format!("{name}$any"),
+                "$reduce_or",
+                &reduce,
+                vec![("A", In, all), ("Y", Out, any)],
+            )];
+            let mut so_far = zeros(y.len());
+            for (step, input) in inputs.iter().enumerate().skip(1) {
+                let last = step + 1 == count;
+                let (out, cell_name) = match last {
+                    true => (y.clone(), name.to_owned()),
+                    false => (fresh(y.len()), format!("{name}${step}")),
+                };
+                let conns = vec![
+                    ("A", In, so_far),
+                    ("B", In, numbered(step as u64, y.len())),
+                    ("S", In, input.clone()),
+                    ("Y", Out, out.clone()),
+                ];
+                cells.push(cell(
+                    &cell_name,
+                    "$mux",
+                    &[("WIDTH", number(y.len() as u64))],
+                    conns,
+                ));
+                so_far = out;
+            }
+            return Ok(cells);
+        }
+        _ => {}
+    }
+
     let one = match block.name {
         "buf" => unary("$pos", pin("A"), pin("Y")),
+        "reduce_xor" => unary("$reduce_xor", pin("A"), pin("Y")),
+        "neg" => unary("$neg", pin("A"), pin("Y")),
+        "mul" => binary(
+            "$mul",
+            u64::from(param("SIGNED") != 0),
+            pin("A"),
+            pin("B"),
+            pin("Y"),
+        ),
+        "shl" => arith(name, "$shl", pin("A"), pin("B"), pin("Y")),
+        // The amount is never signed; what is shifted may be, and then
+        // its sign comes in at the top.
+        "shr" => {
+            let signed = param("SIGNED") != 0;
+            let (a, b, y) = (pin("A"), pin("B"), pin("Y"));
+            let params = [
+                ("A_SIGNED", number(u64::from(signed))),
+                ("B_SIGNED", number(0)),
+                ("A_WIDTH", number(a.len() as u64)),
+                ("B_WIDTH", number(b.len() as u64)),
+                ("Y_WIDTH", number(y.len() as u64)),
+            ];
+            let kind = if signed { "$sshr" } else { "$shr" };
+            cell(
+                name,
+                kind,
+                &params,
+                vec![("A", In, a), ("B", In, b), ("Y", Out, y)],
+            )
+        }
+        "ne" => binary("$ne", 0, pin("A"), pin("B"), pin("Y")),
+        "le" => binary(
+            "$le",
+            u64::from(param("SIGNED") != 0),
+            pin("A"),
+            pin("B"),
+            pin("Y"),
+        ),
+        "extend" => {
+            let (from, to) = (param("IN_WIDTH"), param("WIDTH"));
+            if to < from {
+                return Err(format!(
+                    "it would make its input of {from} bits narrower, {to} bits: a tap does that"
+                ));
+            }
+            let params = [
+                ("A_SIGNED", number(u64::from(param("SIGNED") != 0))),
+                ("A_WIDTH", number(from)),
+                ("Y_WIDTH", number(to)),
+            ];
+            cell(
+                name,
+                "$pos",
+                &params,
+                vec![("A", In, pin("A")), ("Y", Out, pin("Y"))],
+            )
+        }
+        // Two inputs are the cell there is for two. More are a table
+        // of as many words as the select can name, the inputs first
+        // and zeros after them.
+        "mux" => {
+            let count = block.count(params);
+            let inputs: Vec<Vec<BitRef>> = crate::library::LETTERS[..count]
+                .iter()
+                .map(|letter| pin(letter))
+                .collect();
+            let (select, y) = (pin("S"), pin("Y"));
+            let width = y.len();
+            match count {
+                2 => {
+                    let conns = vec![
+                        ("A", In, inputs[0].clone()),
+                        ("B", In, inputs[1].clone()),
+                        ("S", In, select),
+                        ("Y", Out, y),
+                    ];
+                    cell(name, "$mux", &[("WIDTH", number(width as u64))], conns)
+                }
+                _ => {
+                    let words = 1usize << select.len();
+                    let mut table: Vec<BitRef> = inputs.into_iter().flatten().collect();
+                    table.extend(zeros((words - count) * width));
+                    let params = [
+                        ("WIDTH", number(width as u64)),
+                        ("S_WIDTH", number(select.len() as u64)),
+                    ];
+                    let conns = vec![("A", In, table), ("S", In, select), ("Y", Out, y)];
+                    cell(name, "$bmux", &params, conns)
+                }
+            }
+        }
+        // One bit, EN or a constant 1, sent to the output that A names.
+        // The outputs past the last it has go nowhere.
+        "decoder" => {
+            let count = block.count(params);
+            let select = pin("A");
+            let words = 1usize << select.len();
+            let mut outs: Vec<BitRef> = crate::library::OUTS[..count]
+                .iter()
+                .flat_map(|name| pin(name))
+                .collect();
+            outs.extend(fresh(words - count));
+            let data = enable.clone().unwrap_or_else(|| numbered(1, 1));
+            let params = [
+                ("WIDTH", number(1)),
+                ("S_WIDTH", number(select.len() as u64)),
+            ];
+            let conns = vec![("A", In, data), ("S", In, select), ("Y", Out, outs)];
+            cell(name, "$demux", &params, conns)
+        }
+        "tristate" => {
+            let enable = enable.clone().ok_or("input pin `EN` is not connected")?;
+            let conns = vec![
+                ("A", In, pin("A")),
+                ("EN", In, enable),
+                ("Y", Out, pin("Y")),
+            ];
+            cell(name, "$tribuf", &[("WIDTH", number(param("WIDTH")))], conns)
+        }
         "const" => {
             let value = constant("the value", param("VALUE"), param("WIDTH"))?;
             let bits: Vec<BitRef> = value.bits().map(BitRef::Const).collect();
@@ -557,47 +799,167 @@ fn block_cells(
                 vec![("A", In, pin("A")), ("Y", Out, pin("Y"))],
             )
         }
-        "join" => {
-            let params = [
-                ("A_WIDTH", number(param("LOW_WIDTH"))),
-                ("B_WIDTH", number(param("HIGH_WIDTH"))),
-            ];
-            cell(
-                name,
-                "$concat",
-                &params,
-                vec![
-                    ("A", In, pin("LOW")),
-                    ("B", In, pin("HIGH")),
-                    ("Y", Out, pin("Y")),
-                ],
-            )
-        }
         "reg" => {
-            // Which flop depends on which of the optional pins are used.
+            // Which flop depends on which of the optional pins are used,
+            // and whether its reset waits for the clock.
             let width = param("WIDTH");
-            let mut params = vec![("WIDTH", number(width)), ("CLK_POLARITY", number(1))];
+            let rising = u64::from(param("FALLING") == 0);
+            let at_once = param("ASYNC") != 0;
+            let mut params = vec![("WIDTH", number(width)), ("CLK_POLARITY", number(rising))];
             let mut conns = vec![("CLK", In, pin("CLK"))];
             if let Some(reset) = reset.clone() {
                 let value = constant("the reset value", param("RESET_VALUE"), width)?;
-                params.extend([
-                    ("SRST_POLARITY", number(1)),
-                    ("SRST_VALUE", Param::Bits(value)),
-                ]);
-                conns.push(("SRST", In, reset));
+                let (polarity, value_name, port) = match at_once {
+                    true => ("ARST_POLARITY", "ARST_VALUE", "ARST"),
+                    false => ("SRST_POLARITY", "SRST_VALUE", "SRST"),
+                };
+                params.extend([(polarity, number(1)), (value_name, Param::Bits(value))]);
+                conns.push((port, In, reset));
             }
             if let Some(enable) = enable.clone() {
                 params.push(("EN_POLARITY", number(1)));
                 conns.push(("EN", In, enable));
             }
             conns.extend([("D", In, pin("D")), ("Q", Out, pin("Q"))]);
-            let kind = match (reset.is_some(), enable.is_some()) {
-                (false, false) => "$dff",
-                (false, true) => "$dffe",
-                (true, false) => "$sdff",
-                (true, true) => "$sdffe",
+            let kind = match (reset.is_some(), at_once, enable.is_some()) {
+                (false, _, false) => "$dff",
+                (false, _, true) => "$dffe",
+                (true, false, false) => "$sdff",
+                (true, false, true) => "$sdffe",
+                (true, true, false) => "$adff",
+                (true, true, true) => "$adffe",
             };
             cell(name, kind, &params, conns)
+        }
+        "latch" => {
+            let enable = enable.clone().ok_or("input pin `EN` is not connected")?;
+            let params = [
+                ("WIDTH", number(param("WIDTH"))),
+                ("EN_POLARITY", number(1)),
+            ];
+            let conns = vec![
+                ("EN", In, enable),
+                ("D", In, pin("D")),
+                ("Q", Out, pin("Q")),
+            ];
+            cell(name, "$dlatch", &params, conns)
+        }
+        "sr_latch" => {
+            let params = [
+                ("WIDTH", number(param("WIDTH"))),
+                ("SET_POLARITY", number(1)),
+                ("CLR_POLARITY", number(1)),
+            ];
+            let conns = vec![
+                ("SET", In, pin("S")),
+                ("CLR", In, pin("R")),
+                ("Q", Out, pin("Q")),
+            ];
+            cell(name, "$sr", &params, conns)
+        }
+        "ram" | "rom" => {
+            let (width, abits) = (param("WIDTH"), param("ADDR_WIDTH"));
+            if abits > 20 {
+                return Err(format!(
+                    "{abits} address bits is more than a memory here may have, 20"
+                ));
+            }
+            let size = 1u64 << abits;
+            let init = match memory {
+                Some(text) => crate::file::read_memory(text, width as u32, size)
+                    .map_err(|error| format!("its contents: {error}"))?,
+                None => Value::filled((size * width) as u32, creda_core::Bit::X),
+            };
+            let bits = |count: u64, value: u64| Param::Bits(Value::from_u64(count as u32, value));
+            let ones = |count: u64| Param::Bits(Value::filled(count as u32, creda_core::Bit::One));
+            let unknown = |count: u64| Param::Bits(Value::filled(count as u32, creda_core::Bit::X));
+            let one = numbered(1, 1);
+            let zero = zeros(1);
+            // Its read ports: an address each, and the data each gives.
+            let mut reads = Vec::new();
+            let (write, clocked) = match block.name {
+                "ram" => {
+                    if second.is_none() && instance.conn.contains_key("RDATA2") {
+                        return Err(
+                            "`RDATA2` is connected and `RADDR2` is not: the second read needs an address"
+                                .to_owned(),
+                        );
+                    }
+                    reads.push((pin("RADDR"), pin("RDATA")));
+                    let data2 = pin("RDATA2");
+                    if let Some(address) = second.clone() {
+                        reads.push((address, data2));
+                    }
+                    let clock = pin("CLK");
+                    let enable: Vec<BitRef> =
+                        std::iter::repeat_n(pin("WE")[0], width as usize).collect();
+                    let write = (clock.clone(), enable, pin("WADDR"), pin("WDATA"));
+                    (Some(write), (param("READ") != 0).then_some(clock))
+                }
+                _ => {
+                    reads.push((pin("ADDR"), pin("DATA")));
+                    (None, None)
+                }
+            };
+            let count = reads.len() as u64;
+            let writes = u64::from(write.is_some());
+            let read_clock: Vec<BitRef> = (0..count)
+                .flat_map(|_| clocked.clone().unwrap_or_else(|| zero.clone()))
+                .collect();
+            let repeat = |bit: &Vec<BitRef>, count: u64| -> Vec<BitRef> {
+                (0..count).flat_map(|_| bit.clone()).collect()
+            };
+            let params = [
+                ("MEMID", Param::Str(format!("\\{name}"))),
+                ("SIZE", number(size)),
+                ("OFFSET", number(0)),
+                ("ABITS", number(abits)),
+                ("WIDTH", number(width)),
+                ("INIT", Param::Bits(init)),
+                ("RD_PORTS", number(count)),
+                (
+                    "RD_CLK_ENABLE",
+                    bits(count, if clocked.is_some() { u64::MAX } else { 0 }),
+                ),
+                ("RD_CLK_POLARITY", ones(count)),
+                ("RD_TRANSPARENCY_MASK", bits(count * writes, 0)),
+                ("RD_COLLISION_X_MASK", bits(count * writes, 0)),
+                ("RD_WIDE_CONTINUATION", bits(count, 0)),
+                ("RD_CE_OVER_SRST", bits(count, 0)),
+                ("RD_ARST_VALUE", unknown(count * width)),
+                ("RD_SRST_VALUE", unknown(count * width)),
+                ("RD_INIT_VALUE", unknown(count * width)),
+                ("WR_PORTS", number(writes)),
+                ("WR_CLK_ENABLE", ones(writes)),
+                ("WR_CLK_POLARITY", ones(writes)),
+                ("WR_PRIORITY_MASK", bits(writes * writes, 0)),
+                ("WR_WIDE_CONTINUATION", bits(writes, 0)),
+            ];
+            let (write_clock, write_enable, write_address, write_data) = write.unwrap_or_default();
+            let conns = vec![
+                ("RD_CLK", In, read_clock),
+                ("RD_EN", In, repeat(&one, count)),
+                ("RD_ARST", In, repeat(&zero, count)),
+                ("RD_SRST", In, repeat(&zero, count)),
+                (
+                    "RD_ADDR",
+                    In,
+                    reads
+                        .iter()
+                        .flat_map(|(address, _)| address.clone())
+                        .collect(),
+                ),
+                (
+                    "RD_DATA",
+                    Out,
+                    reads.iter().flat_map(|(_, data)| data.clone()).collect(),
+                ),
+                ("WR_CLK", In, write_clock),
+                ("WR_EN", In, write_enable),
+                ("WR_ADDR", In, write_address),
+                ("WR_DATA", In, write_data),
+            ];
+            cell(name, "$mem_v2", &params, conns)
         }
         other => return Err(format!("the block `{other}` has no lowering")),
     };

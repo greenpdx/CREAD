@@ -19,6 +19,9 @@ struct Files {
     /// The Verilog blocks: for each, its name, its Verilog, and the
     /// netlist made of it, from `verilog/`.
     verilog: Vec<(String, String, String)>,
+    /// The contents of memories, from `memory/`: each file's name and
+    /// its text.
+    memory: Vec<(String, String)>,
 }
 
 fn read_files(dir: &Path) -> Result<Files, String> {
@@ -57,16 +60,32 @@ fn read_files(dir: &Path) -> Result<Files, String> {
             Ok((name, source.unwrap_or_default(), netlist))
         })
         .collect::<Result<_, String>>()?;
+    let memory_dir = dir.join("memory");
+    let mut kept: Vec<String> = match fs::read_dir(&memory_dir) {
+        Ok(entries) => entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".hex"))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    kept.sort();
+    let memory = kept
+        .into_iter()
+        .map(|name| Ok((name.clone(), read(memory_dir.join(&name))?)))
+        .collect::<Result<_, String>>()?;
     Ok(Files {
         project,
         modules,
         verilog,
+        memory,
     })
 }
 
 fn read(dir: &Path) -> Result<(Files, Project), String> {
     let files = read_files(dir)?;
-    let project = read_project_with(&files.project, &files.modules, &files.verilog)
+    let mut project = read_project_with(&files.project, &files.modules, &files.verilog)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    file::read_memories(&mut project, &files.memory)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok((files, project))
 }

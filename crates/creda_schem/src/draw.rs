@@ -500,10 +500,14 @@ impl Scene {
                             Some(range(high, low))
                         }
                         "join" => {
-                            let (low, high) = (number("LOW_WIDTH", 1), number("HIGH_WIDTH", 1));
-                            let top = low
-                                .zip(high)
-                                .and_then(|(low, high)| (low + high).checked_sub(1));
+                            // As wide together as the inputs it has.
+                            let count = number("INPUTS", 2).unwrap_or(2).clamp(2, 8) as usize;
+                            let widths = &crate::library::JOIN_WIDTHS[..count];
+                            let total = widths
+                                .iter()
+                                .map(|name| number(name, 1))
+                                .try_fold(0u64, |sum, width| Some(sum + width?));
+                            let top = total.and_then(|total| total.checked_sub(1));
                             Some(range(top, Some(0)))
                         }
                         _ => None,

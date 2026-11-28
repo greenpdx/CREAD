@@ -140,6 +140,83 @@ Deliberate breaks: 21, of which 17 against the native tests and 4 against Icarus
 - A gate turned on its side has its pins along the top; one of eight is then wide.
 - The search finds by words in what is said of a block, which is as good as those words are.
 
+## Arithmetic, compare, bus and select at L2 and L3
+
+### What there is now
+
+| Group | New | How it is lowered |
+| --- | --- | --- |
+| Gates | `tristate` | `$tribuf`. Several may drive one net; with none enabled the net is `z` |
+| Reduce | `reduce_xor` | `$reduce_xor` |
+| Arithmetic | `neg`, `mul` (twice as wide, `SIGNED`), `shl`, `shr` (`SIGNED` keeps the sign), carry on `add` | `$neg`, `$mul`, `$shl`, `$shr` or `$sshr`. An `add` with `CARRY` has `CIN` and `COUT`, and is two `$add`: A and B one bit wider, then the carry in |
+| Compare | `ne`, `le` | `$ne`, `$le` |
+| Select | `mux` of 2 to 16, `decoder` of 2 to 16 outputs, `encoder` of 2 to 16 inputs | `$mux` for two and `$bmux` for more, zeros past the last input; `$demux` of `EN`, or of 1 without it; for the encoder, a `$reduce_or` for `ANY` and a chain of `$mux`, the last input that is 1 winning |
+| Bus | `join` of 2 to 8, `extend` | a chain of `$concat`, `A` the upper bits; `$pos`, with zeros or the sign above |
+
+The amount of a shift is as wide as it takes to count the bits, and a mux's select as wide as it takes to name its inputs: `clog2` of them.
+
+Presets for these: `mux4`, `mux8`, `mux16`, `decoder4` and so on, `encoder4`, and `join3`, `join4`. A number is how many inputs or outputs, never a width, so `mux16` is sixteen inputs.
+
+### A join of several
+
+The join made one `join` of two for each pair, so four nets made three joiners. It now makes one, with an input for each net: the highest on the sheet is `A`, the upper bits. Its properties have a width for each input it has, and no more. More than eight are refused, with how many were selected.
+
+A joiner had `HIGH` and `LOW`. One in a file kept from before is read as `A` and `B`, with their widths, and written so; `tests/golden/taps.txt`, kept from H6, reads and draws as it did.
+
+### `mux2`
+
+The plan said a `mux2` would be read as a `mux` of two and written as `mux` from then on. It is not written so. The kept projects `levels` and `mini_alu` have one, and rewriting would change their files the moment they were opened and saved, though nothing in them was changed. So `mux2` stays a block, read, simulated and written as it was, and not offered in the palette, where `mux` of two is what is placed.
+
+### A module named as a block now is
+
+A project may have a module of its own named `mux`, `ram`, `latch` or any of the 18 names that are blocks now and were not. Lowering takes a library block before a module of the same name, so such a project would have simulated as something else without a word. It is now refused when read: "the module `mux` has the name of a block of the library, and would be taken for it: rename it, its file and where it is placed, to open the project". None of the projects kept here has one.
+
+## Storage at L4
+
+| Block | Pins | Parameters | Lowered to |
+| --- | --- | --- | --- |
+| `reg` | `CLK`, `D`, `EN` and `RST` optional; `Q` | `FALLING` and `ASYNC` beside `WIDTH` and `RESET_VALUE` | `$dff`, `$dffe`, `$sdff`, `$sdffe`, `$adff`, `$adffe`, with the clock's polarity |
+| `latch` | `D`, `EN`; `Q` | `WIDTH` | `$dlatch` |
+| `sr_latch` | `S`, `R`; `Q`, bit by bit | `WIDTH` | `$sr`, clear winning |
+| `ram` | `CLK`, `WE`, `WADDR`, `WDATA`, `RADDR`, `RADDR2` optional; `RDATA`, `RDATA2` | `WIDTH`, `ADDR_WIDTH` (up to 20), `READ` | one `$mem_v2` with one write port and one or two read ports |
+| `rom` | `ADDR`; `DATA` | `WIDTH`, `ADDR_WIDTH` | one `$mem_v2` with one read port and none to write |
+
+A read on the clock gives the word as it was before the write of the same edge; a read at once gives it as it is after.
+
+`FALLING`, `ASYNC`, `READ`, `SIGNED` and `CARRY` are shown in the properties as a choice by name, "rising edge" or "falling edge", and kept in the file as 0 or 1, or not at all when it is the default. A number may still be typed. One set to an expression is shown as it is written.
+
+### A memory's contents
+
+A file of hex words in the project, `memory/<module>.<instance>.hex`: the first word at address 0, any number to a line, `_` within a word as wished, `//` to the end of a line a comment, and `x` for a word not known. Words not given power up as the simulation does. A word too wide, a word that is not hex, or more words than the memory holds is refused with its line. A file for an instance that is not there is refused with which.
+
+The command line reads them, the page reads them from a folder or a zip and writes them back, and a kept project of the page can have them. In the project they are kept by the instance's ID, so a memory renamed keeps its contents and they are written under its new name. `tests/projects/regfile` is a ram of 16 words whose first four are in `memory/regfile.mem.hex`, against `tests/designs/regfile`.
+
+### Checks at L2, L3 and L4
+
+| What | Result |
+| --- | --- |
+| Arithmetic, compare and bus against Icarus | 131 blocks as drawn: each at widths from 2 to 64, signed and not where there is the choice, `mul` up to 32, `extend` from 1 to 64 bits, taps anywhere along a bus, `join` of 2 to 8 inputs of different widths, constants. 3,144 sets of inputs, all the same |
+| Select against Icarus | 92 blocks: `mux` at every count from 2 to 16 and three widths, `decoder` at every count with its enable and without, `encoder` at every count, and `mux2`. 3,680 sets of inputs, all the same |
+| Gates against Icarus | as at L1, with `tristate` at three widths: 219 blocks, 5,256 sets |
+| Storage against Icarus | 57 blocks run through 200 steps each, one input changing at a time and the clock most often: every kind of register at each edge, with and without its enable and its reset, the reset at once checked between edges; `latch` and `sr_latch`; `ram` read at once and on the clock, with one read port and two; `rom`; at widths of 1 to 33 bits, with words from a file and words not given. 11,400 steps, all the same |
+| Two `tristate` on one net | it carries the one enabled, and is `z` with neither |
+| A ram, natively | its file's words at once; a word not given is 0 or unknown as power-up says; written at one address while two are read, the new word after the edge and not before; a wrong file refused with its line |
+| `tests/projects/regfile` | matches its design under Icarus on every signal, at both power-ups and with both engines |
+| Choices | a register's edge and reset set by name, kept as numbers, the default kept as nothing, an expression shown as written |
+| A second read port | `RDATA2` wired without `RADDR2` is refused |
+| A module named `mux` | the project is refused, saying why |
+| In a browser (`web/tests/join.mjs`) | the count tapped two bits at a time, and the four taps joined by one joiner of four, in the order drawn: 0x25 gives 0x58 |
+| In a browser (`web/tests/memory.mjs`) | `?project=regfile`: `READ` shown as a choice; the file's words read at once; a write and two reads in one cycle; saved to a zip with `memory/regfile.mem.hex`, opened in a fresh page, and the file's words still there |
+
+Deliberate breaks: 43. 20 against Icarus, each in what a block is lowered to: a shift's sign, the carry, a join's order, an encoder's numbers and its `ANY`, what a mux gives past its last input, a decoder with no enable, a sign extended, `le`, `ne`, `reduce_xor`, `neg`, a signed product, a register's edge and its reset at once, a latch's enable, set and reset changed over, a read on the clock, the second read port, the contents of the file. The rest against the native tests, the `regfile` project and the browser: the memory file's reader, where its files are written and read, the choices by name, a module named as a block, a join's widths, the number of a joiner's inputs, a joiner kept from before, the second read without its address, `mux2` in the palette, presets. All were caught in the end. Three were missed at first, and each said something: the break runner took a browser test that crashed for one that passed; a choice's name was made a number in two places, now one; and a test of a renamed memory had only the memory on the sheet, so could not tell its instance from the first, and now has another block placed before it.
+
+### Left for later
+
+- A memory's contents can be read and saved, but not changed in the page; that needs an editor for them.
+- A `ram` of more than 20 address bits is refused: its contents are one value in the simulator, and a million words is as far as that goes well.
+- Making a block of a selection does not yet carry a memory's contents into the new module.
+- A preset to place `lt` with its inputs changed over, as greater than, is not made yet.
+
 ## Decisions this plan makes
 
 Each was a suggestion until the plan was agreed, and stands as changed above.
@@ -347,9 +424,9 @@ L1 comes first: everything with `INPUTS` rests on it. L2, L3 and L4 follow in an
 | --- | --- |
 | L0 | done Nov 28, 2026 |
 | L1 | done Nov 28, 2026 |
-| L2 | not started |
-| L3 | not started |
-| L4 | not started |
+| L2 | done Nov 28, 2026 |
+| L3 | done Nov 28, 2026 |
+| L4 | done Nov 28, 2026 |
 | L5 | not started |
 | L6 | not started |
 | L7 | not started |

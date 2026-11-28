@@ -95,7 +95,7 @@ try {
   await setField("join", "next");
   expect("a name that is taken is refused", await page.textContent("#hint"), "there is already a port or net `next`");
   await setField("join", "swapped");
-  expect("a joiner: the higher on the sheet is its upper bits", [await title(), await field("pin:HIGH"), await field("pin:LOW"), await field("pin:Y")], ["instance join1", "q_3_0", "q_7_4", "swapped"]);
+  expect("a joiner: the higher on the sheet is its upper bits", [await title(), await field("pin:A"), await field("pin:B"), await field("pin:Y")], ["instance join1", "q_3_0", "q_7_4", "swapped"]);
   await page.click("#fit");
   await settled();
   const after = await texts("#problems li:not(.none)");

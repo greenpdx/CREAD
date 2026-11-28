@@ -233,7 +233,7 @@ try {
   await port("out", 30, 7, { name: "y", width: "W" });
   await block("add", 10, 3, { name: "plus", "param:WIDTH": "W" });
   await block("sub", 10, 9, { name: "minus", "param:WIDTH": "W" });
-  await block("mux2", 20, 6, { name: "pick", "param:WIDTH": "W" });
+  await block("mux", 20, 6, { name: "pick", "param:WIDTH": "W" });
   await wire([[2, 4], [10, 4]]);
   await wire([[6, 4], [6, 10], [10, 10]]);
   await wire([[2, 8], [8, 8], [8, 5], [10, 5]]);
@@ -327,7 +327,7 @@ try {
     const y = (row) => row + down;
     await block("add", 12, y(3), { name: `plus${bits}`, "param:WIDTH": bits });
     await block("sub", 12, y(9), { name: `minus${bits}`, "param:WIDTH": bits });
-    await block("mux2", 22, y(6), { name: `pick${bits}`, "param:WIDTH": bits });
+    await block("mux", 22, y(6), { name: `pick${bits}`, "param:WIDTH": bits });
     await block("reg", 32, y(6), { name: `hold${bits}`, "param:WIDTH": bits });
     await block("reduce_or", 40, y(13), { name: `some${bits}`, "param:WIDTH": bits });
     await block("not", 46, y(13), { name: `none${bits}` });

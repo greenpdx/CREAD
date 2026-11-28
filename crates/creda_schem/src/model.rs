@@ -209,6 +209,11 @@ pub struct Module {
     /// kept in files of its own, not in a module's file.
     #[serde(skip)]
     pub verilog: Option<crate::verilog::Imported>,
+    /// The contents of each memory of the module, by the ID of its
+    /// instance: the text of a file of hex words, kept in `memory/` and
+    /// named by the module and the instance.
+    #[serde(skip)]
+    pub memories: BTreeMap<Id, String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]

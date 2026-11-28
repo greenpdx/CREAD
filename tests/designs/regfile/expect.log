@@ -1,0 +1,8 @@
+given 0 and 1: 0f 1e
+given 2 and 3: 2d 3c
+write 4, read 0 and 3: 0f 3c
+write 5, read 1 and 4: 1e 41
+write 6, read 2 and 5: 2d 51
+write 7, read 3 and 6: 3c 61
+1 written over: c3 71
+and kept: c3 71

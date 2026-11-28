@@ -564,13 +564,18 @@ fn taps_and_a_joiner_draw_as_kept() {
         !text.contains("\"slice\"") && !text.contains("\"join\""),
         "{text}"
     );
-    // A joiner's pins are named, the upper bits at the top; a tap's
-    // two are not.
-    assert!(
-        text.contains("\"HIGH\"") && text.contains("\"LOW\""),
-        "{text}"
-    );
-    assert!(!text.contains("\"A\"") && !text.contains("\"Y\""), "{text}");
+    // A joiner's inputs are named, the upper bits at the top, `A`; a
+    // tap's two pins are not, nor a joiner's output. The text here was
+    // written when a joiner had `HIGH` and `LOW`, and is read as it is
+    // now.
+    let named: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(" pin-name "))
+        .map(|line| line.rsplit(' ').next().unwrap())
+        .collect();
+    assert_eq!(named, ["\"A\"", "\"B\""], "{text}");
+    assert_eq!(module.instances[2].conn["A"], "n_bit");
+    assert_eq!(module.instances[2].conn["B"], "n_high");
     let at = |name: &str| {
         let symbol = creda_schem::symbol::Symbols::symbol(&LibrarySymbols, "join").unwrap();
         let pin = symbol
@@ -580,7 +585,7 @@ fn taps_and_a_joiner_draw_as_kept() {
             .unwrap();
         (pin.dx, pin.dy)
     };
-    assert_eq!([at("HIGH"), at("LOW"), at("Y")], [(0, 1), (0, 2), (4, 1)]);
+    assert_eq!([at("A"), at("B"), at("Y")], [(0, 1), (0, 2), (4, 1)]);
 }
 
 #[test]

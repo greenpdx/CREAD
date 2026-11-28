@@ -76,8 +76,16 @@ on the sheet its upper bits.
 
 The palette is in groups, with a box to find a block by name. A gate has as
 many inputs as its `INPUTS` says, from 2 to 8, and `nand3` or `xor16` typed
-in the box finds it with that many inputs or that wide. A pin is taken off
-what it is on by clearing its field in the block's properties.
+in the box finds it with that many inputs or that wide. A `mux` has 2 to 16
+inputs, a `decoder` 2 to 16 outputs, and a `join` 2 to 8 inputs (`mux4`,
+`decoder8`, `join3`). A pin is taken off what it is on by clearing its field
+in the block's properties.
+
+Storage: a `reg` on either edge, its reset on the clock or at once; `latch`
+and `sr_latch`; a `ram` written on the clock and read at two addresses at
+once or on the clock; a `rom`. A memory's first words are kept in the
+project as a file of hex words, `memory/<module>.<instance>.hex`.
+`?project=regfile` opens a ram whose first words are in one.
 
 A component written in Verilog is brought into a project from the command
 line, with `creda import`, and is then in the palette like any block. Only

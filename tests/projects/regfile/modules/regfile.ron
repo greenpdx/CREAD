@@ -1,0 +1,42 @@
+Module(
+  name: "regfile",
+  note: "A register file: a ram of 16 words of 8 bits, written on the clock and read at two addresses at once. Its first words are in memory/regfile.mem.hex. The regfile of tests/designs/regfile.",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_we", name: "we", dir: In, width: 1),
+    Port(id: "p_waddr", name: "waddr", dir: In, width: 4),
+    Port(id: "p_wdata", name: "wdata", dir: In, width: 8),
+    Port(id: "p_raddr", name: "raddr", dir: In, width: 4),
+    Port(id: "p_raddr2", name: "raddr2", dir: In, width: 4),
+    Port(id: "p_rdata", name: "rdata", dir: Out, width: 8),
+    Port(id: "p_rdata2", name: "rdata2", dir: Out, width: 8),
+  ],
+  instances: [
+    Inst(id: "u_mem", name: "mem", of: "ram", params: {"ADDR_WIDTH": 4, "WIDTH": 8}, conn: {"CLK": "p_clk", "RADDR": "p_raddr", "RADDR2": "p_raddr2", "RDATA": "p_rdata", "RDATA2": "p_rdata2", "WADDR": "p_waddr", "WDATA": "p_wdata", "WE": "p_we"}),
+  ],
+  nets: [],
+  geometry: Geometry(
+    places: [
+      Place(of: "p_clk", x: 2, y: 3, rot: 0),
+      Place(of: "p_raddr", x: 2, y: 7, rot: 0),
+      Place(of: "p_raddr2", x: 2, y: 8, rot: 0),
+      Place(of: "p_rdata", x: 26, y: 3, rot: 0),
+      Place(of: "p_rdata2", x: 26, y: 4, rot: 0),
+      Place(of: "p_waddr", x: 2, y: 5, rot: 0),
+      Place(of: "p_wdata", x: 2, y: 6, rot: 0),
+      Place(of: "p_we", x: 2, y: 4, rot: 0),
+      Place(of: "u_mem", x: 14, y: 2, rot: 0),
+    ],
+    wires: [
+      Wire(id: "w_clk", net: "p_clk", path: [(2, 3), (14, 3)]),
+      Wire(id: "w_raddr", net: "p_raddr", path: [(2, 7), (14, 7)]),
+      Wire(id: "w_raddr2", net: "p_raddr2", path: [(2, 8), (14, 8)]),
+      Wire(id: "w_rdata", net: "p_rdata", path: [(18, 3), (26, 3)]),
+      Wire(id: "w_rdata2", net: "p_rdata2", path: [(18, 4), (26, 4)]),
+      Wire(id: "w_waddr", net: "p_waddr", path: [(2, 5), (14, 5)]),
+      Wire(id: "w_wdata", net: "p_wdata", path: [(2, 6), (14, 6)]),
+      Wire(id: "w_we", net: "p_we", path: [(2, 4), (14, 4)]),
+    ],
+  ),
+)

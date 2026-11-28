@@ -156,7 +156,7 @@ impl Part {
         let pins = block.pins_for(&block.numbers(given));
         Part {
             params: block
-                .params
+                .params_for(&block.numbers(given))
                 .iter()
                 .map(|(name, value)| ((*name).to_owned(), Expr::Int(*value)))
                 .collect(),
