@@ -111,7 +111,7 @@ try {
   // two cycles; then counting for five, idle for three, counting for
   // 250, and one more. Registers power up as X, as in the reference.
   {
-    const { page, errors, sim, timeIs, output, cycles, turn, clock } = await open("");
+    const { page, errors, sim, timeIs, output, cycles, turn, clock } = await open("?project=counter");
     await page.click("#sim-toggle");
     await timeIs(0);
     expect("registers power up as X", await page.inputValue("#sim-powerup"), "x");
@@ -184,7 +184,7 @@ try {
 
   // ---- The counter, flat out ----
   {
-    const counter = await open("");
+    const counter = await open("?project=counter");
     await counter.page.click("#sim-toggle");
     await counter.timeIs(0);
     await counter.clock("clk");
@@ -225,7 +225,7 @@ try {
 
   // ---- A waveform of a million cycles ----
   {
-    const long = await open("");
+    const long = await open("?project=counter");
     const { page, sim, settled } = long;
     await page.click("#sim-toggle");
     await long.timeIs(0);

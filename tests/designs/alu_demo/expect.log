@@ -1,0 +1,38 @@
+5, 3, op 1: y 8 zero 0 neg 1 carry 0 overflow 0
+5, 3, op 2: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 3: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 4: y 6 zero 0 neg 0 carry 0 overflow 0
+5, 3, op 5: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 6: y 7 zero 0 neg 0 carry 0 overflow 0
+5, 3, op 7: y 1 zero 0 neg 0 carry 0 overflow 0
+5, 3, op 8: y 2 zero 0 neg 0 carry 1 overflow 0
+5, 3, op 9: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 10: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 11: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 12: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 13: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 14: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 15: y 0 zero 1 neg 0 carry 0 overflow 0
+5, 3, op 0: y 8 zero 0 neg 1 carry 0 overflow 1
+12, 7, op 1: y 0 zero 1 neg 0 carry 0 overflow 0
+12, 7, op 2: y 1 zero 0 neg 0 carry 0 overflow 0
+12, 7, op 3: y 0 zero 1 neg 0 carry 0 overflow 0
+12, 7, op 4: y b zero 0 neg 1 carry 0 overflow 0
+12, 7, op 5: y 1 zero 0 neg 0 carry 0 overflow 0
+12, 7, op 6: y f zero 0 neg 1 carry 0 overflow 0
+12, 7, op 7: y 4 zero 0 neg 0 carry 0 overflow 0
+12, 7, op 8: y 5 zero 0 neg 0 carry 1 overflow 1
+12, 7, op 9: y 0 zero 1 neg 0 carry 0 overflow 0
+12, 7, op 10: y 0 zero 1 neg 0 carry 0 overflow 0
+12, 7, op 11: y 0 zero 1 neg 0 carry 0 overflow 0
+12, 7, op 12: y 0 zero 1 neg 0 carry 0 overflow 0
+12, 7, op 13: y f zero 0 neg 1 carry 0 overflow 0
+12, 7, op 14: y 0 zero 1 neg 0 carry 0 overflow 0
+12, 7, op 15: y 0 zero 1 neg 0 carry 0 overflow 0
+12, 7, op 0: y 3 zero 0 neg 0 carry 1 overflow 0
+2, 1, op 0: y 3
+1, c, op 0: y d
+3, 5, op 0: y 8
+1, 6, op 0: y 7
+d, 4, op 0: y 1
+0, a, op 0: y a

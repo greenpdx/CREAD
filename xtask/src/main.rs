@@ -504,6 +504,8 @@ fn web() -> Result<()> {
     run(Command::new("node")
         .arg("tests/panel.mjs")
         .current_dir(&app))?;
+    println!("web: the ALU demo the page opens with, in a browser");
+    run(Command::new("node").arg("tests/demo.mjs").current_dir(&app))?;
     println!("web: the menu of a right click in a browser");
     run(Command::new("node").arg("tests/menu.mjs").current_dir(&app))?;
     println!("web: the ALU in a browser");

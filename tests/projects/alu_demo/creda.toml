@@ -1,0 +1,4 @@
+name = "alu_demo"
+top = "alu_demo"
+format = 5
+power_up = "zero"

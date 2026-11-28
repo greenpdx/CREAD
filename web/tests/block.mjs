@@ -28,7 +28,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
   page.on("dialog", (dialog) => void dialog.accept());
-  await page.goto(url);
+  await page.goto(`${url}?project=counter`);
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
 
   const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));

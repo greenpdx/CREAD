@@ -66,7 +66,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
 
-  await page.goto(url);
+  await page.goto(`${url}?project=counter`);
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
 
   expect("cross-origin isolated", await page.evaluate(() => globalThis.crossOriginIsolated), true);

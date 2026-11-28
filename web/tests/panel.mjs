@@ -27,7 +27,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
   page.on("dialog", (dialog) => void dialog.accept());
-  await page.goto(url);
+  await page.goto(`${url}?project=counter`);
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
   const box = await page.locator("#schematic").boundingBox();
 
@@ -205,7 +205,7 @@ try {
   const zip = Buffer.concat(await (await download.createReadStream()).toArray());
   expect("the zip has the project and its two modules", ["creda.toml", "modules/main.ron", "modules/counter.ron"].every((name) => zip.includes(name)), true);
   // Read back in a fresh page: each is a port, shown as it was.
-  await page.goto(url);
+  await page.goto(`${url}?project=counter`);
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
   await page.setInputFiles("#zip-input", { name: "panel.zip", mimeType: "application/zip", buffer: zip });
   await page.waitForFunction(() => document.querySelector('#modules [data-module="main"]') !== null, null, { timeout: 5000 }).catch(() => {});

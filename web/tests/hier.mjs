@@ -45,7 +45,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
   page.on("dialog", (dialog) => void dialog.accept());
-  await page.goto(base);
+  await page.goto(`${base}?project=counter`);
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
   const box = await page.locator("#schematic").boundingBox();
 

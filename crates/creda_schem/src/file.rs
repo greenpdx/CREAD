@@ -27,7 +27,7 @@ use crate::model::{Dir, Module, Project, Radix, Show, Side};
 
 /// The version of the file format this code writes. A project written by
 /// a later version says so in `creda.toml`.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 
 /// The format a project is written in: the lowest that holds what it
 /// has, so that a project without what a later format added is still
@@ -328,10 +328,21 @@ pub struct ProjectFile {
     pub top: String,
     /// The version of the file format the project is written in.
     pub format: u32,
+    /// How its registers power up when it is simulated in the page, if
+    /// not as X: `"zero"`. A project that says so is in format 5.
+    #[serde(default)]
+    pub power_up: Option<String>,
 }
 
 pub fn read_project_file(text: &str) -> Result<ProjectFile, String> {
     let file: ProjectFile = toml::from_str(text).map_err(|error| error.to_string())?;
+    if let Some(other) = file
+        .power_up
+        .as_deref()
+        .filter(|each| !matches!(*each, "x" | "zero"))
+    {
+        return Err(format!("power_up is \"x\" or \"zero\", not \"{other}\""));
+    }
     match file.format {
         1..=FORMAT => Ok(file),
         other => Err(format!(
@@ -412,12 +423,16 @@ fn read_drawn(project_file: &str, modules: &[(String, String)]) -> Result<Projec
 }
 
 pub fn write_project_file(file: &ProjectFile) -> String {
-    format!(
+    let mut text = format!(
         "name = {}\ntop = {}\nformat = {}\n",
         quoted(&file.name),
         quoted(&file.top),
         file.format
-    )
+    );
+    if let Some(power_up) = &file.power_up {
+        text.push_str(&format!("power_up = {}\n", quoted(power_up)));
+    }
+    text
 }
 
 /// Where the contents of a memory are kept in a project: by the name of
@@ -639,6 +654,7 @@ mod tests {
             name: "my \"first\"".into(),
             top: "counter".into(),
             format: 1,
+            power_up: None,
         };
         let text = write_project_file(&file);
         assert_eq!(
@@ -648,13 +664,30 @@ mod tests {
         assert_eq!(read_project_file(&text).unwrap(), file);
         let error = read_project_file("name = \"x\"\ntop = \"y\"\nformat = 9\n").unwrap_err();
         assert!(
-            error.contains("format 9") && error.contains("up to format 4"),
+            error.contains("format 9") && error.contains("up to format 5"),
             "{error}"
         );
         assert!(
             read_project_file("name = \"x\"\n")
                 .unwrap_err()
                 .contains("top")
+        );
+        // How it powers up, kept and read again; only x or zero.
+        let zero = ProjectFile {
+            format: 5,
+            power_up: Some("zero".into()),
+            ..file
+        };
+        let text = write_project_file(&zero);
+        assert!(
+            text.ends_with("format = 5\npower_up = \"zero\"\n"),
+            "{text}"
+        );
+        assert_eq!(read_project_file(&text).unwrap(), zero);
+        assert!(
+            read_project_file("name = \"x\"\ntop = \"y\"\nformat = 5\npower_up = \"one\"\n")
+                .unwrap_err()
+                .contains("not \"one\"")
         );
     }
 }

@@ -77,6 +77,23 @@ const VBLOCK: [(&str, &str); 4] = [
 
 /// The design of `tests/projects/regfile`: a ram written on the clock
 /// and read at two addresses at once, its first words from its file.
+/// What the page opens with: a 4-bit ALU whose operation a 4-bit counter
+/// chooses, so that two values go through every operation in turn.
+const ALU_DEMO: [(&str, &str); 3] = [
+    (
+        "creda.toml",
+        include_str!("../../../tests/projects/alu_demo/creda.toml"),
+    ),
+    (
+        "modules/alu_demo.ron",
+        include_str!("../../../tests/projects/alu_demo/modules/alu_demo.ron"),
+    ),
+    (
+        "modules/counter.ron",
+        include_str!("../../../tests/projects/alu_demo/modules/counter.ron"),
+    ),
+];
+
 const REGFILE: [(&str, &str); 3] = [
     (
         "creda.toml",
@@ -262,6 +279,9 @@ pub struct Project {
     saved: BTreeMap<String, String>,
     /// What the person should know about the files that were opened.
     notes: Vec<String>,
+    /// Whether its registers power up as 0 when it is simulated, as its
+    /// `creda.toml` may say; else as X.
+    power_up_zero: bool,
 }
 
 impl Project {
@@ -276,6 +296,8 @@ impl Project {
         seed: u64,
     ) -> Result<Project, String> {
         let (project, project_file, modules, verilog) = read_files(files)?;
+        let power_up_zero = creda_schem::file::read_project_file(&project_file)
+            .is_ok_and(|file| file.power_up.as_deref() == Some("zero"));
 
         let mut saved = BTreeMap::from([("creda.toml".to_owned(), project_file)]);
         let mut notes = Vec::new();
@@ -298,7 +320,12 @@ impl Project {
             }
         }
         let work = Workspace::open_with(&project, Some(library_project()), width, height, seed)?;
-        Ok(Project { work, saved, notes })
+        Ok(Project {
+            work,
+            saved,
+            notes,
+            power_up_zero,
+        })
     }
 
     /// A new project of one empty module.
@@ -308,6 +335,7 @@ impl Project {
             work,
             saved: BTreeMap::new(),
             notes: Vec::new(),
+            power_up_zero: false,
         };
         // Nothing has been drawn, so there is nothing yet to lose. The
         // first save to a folder writes every file whatever this says.
@@ -432,7 +460,11 @@ impl Project {
         let project_file = ProjectFile {
             name: project.name.clone(),
             top: project.top.clone(),
-            format: format_of(project.modules.values()),
+            format: match self.power_up_zero {
+                true => 5,
+                false => format_of(project.modules.values()),
+            },
+            power_up: self.power_up_zero.then(|| "zero".to_owned()),
         };
         let mut files =
             BTreeMap::from([("creda.toml".to_owned(), write_project_file(&project_file))]);
@@ -534,6 +566,9 @@ impl Project {
             "vblock" => VBLOCK
                 .map(|(path, text)| (path.to_owned(), text.to_owned()))
                 .to_vec(),
+            "alu_demo" => ALU_DEMO
+                .map(|(path, text)| (path.to_owned(), text.to_owned()))
+                .to_vec(),
             "regfile" => REGFILE
                 .map(|(path, text)| (path.to_owned(), text.to_owned()))
                 .to_vec(),
@@ -544,6 +579,13 @@ impl Project {
             }
         };
         Project::load(&files, width, height, seed as u64).map_err(|error| JsError::new(&error))
+    }
+
+    /// The demo the page opens with: the ALU and the counter that
+    /// chooses its operation.
+    pub fn demo(width: f64, height: f64, seed: f64) -> Project {
+        let files = ALU_DEMO.map(|(path, text)| (path.to_owned(), text.to_owned()));
+        Project::load(&files, width, height, seed as u64).expect("the demo is a sound project")
     }
 
     /// The sample counter.
@@ -650,6 +692,12 @@ impl Project {
     pub fn mark_saved(&mut self) {
         self.saved = self.files();
         self.notes.clear();
+    }
+
+    /// Whether the project's registers power up as 0 when it is
+    /// simulated, as its `creda.toml` says; else as X.
+    pub fn powers_up_zero(&self) -> bool {
+        self.power_up_zero
     }
 
     /// True if a file would be written or removed by a save.
@@ -1227,6 +1275,22 @@ mod tests {
 
     fn json(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn the_demo_opens_whole_and_sound() {
+        let project = Project::demo(1280.0, 720.0, 1.0);
+        assert!(!project.dirty());
+        // Its counter counts from the start, with no reset pressed.
+        assert!(project.powers_up_zero());
+        assert!(!sample().powers_up_zero());
+        assert_eq!(project.problems(), "[]");
+        assert_eq!(project.file("modules/alu_demo.ron").unwrap(), ALU_DEMO[1].1);
+        // The counter is the library's own.
+        assert_eq!(
+            ALU_DEMO[2].1,
+            include_str!("../../../library/modules/counter.ron")
+        );
     }
 
     #[test]

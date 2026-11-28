@@ -435,6 +435,10 @@ pub fn fmt(dir: &Path, check: bool) -> Result<(), String> {
         file::read_project_file(&files.project).map_err(|e| format!("creda.toml: {e}"))?;
     // The lowest format that holds what the project has.
     project_file.format = file::format_of(project.modules.values());
+    // How it powers up is format 5.
+    if project_file.power_up.is_some() {
+        project_file.format = project_file.format.max(5);
+    }
     let mut wanted = vec![(
         "creda.toml".to_owned(),
         files.project.clone(),

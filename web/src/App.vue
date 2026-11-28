@@ -323,7 +323,8 @@ function resize() {
     // of that many leaves of a hundred.
     const [grid, registers, nested] = [made("grid"), made("registers"), made("nested")];
     // `?project=levels` opens a project kept with the application: a
-    // design of three levels.
+    // design of three levels; `?project=counter`, the counter the page
+    // once opened with. With none, it opens with the ALU demo.
     const kept = new URLSearchParams(location.search).get("project");
     project = grid
       ? Project.grid(Number(grid[1]), Number(grid[2]), width, height, Date.now())
@@ -333,7 +334,7 @@ function resize() {
           ? Project.nested(Number(nested[1]), Number(nested[2]), width, height, Date.now())
           : kept
             ? Project.kept(kept, width, height, Date.now())
-          : Project.sample(width, height, Date.now());
+          : Project.demo(width, height, Date.now());
   }
   repaint();
 }
@@ -710,7 +711,8 @@ async function openSim() {
     const keep = (sim.value?.inputs ?? []).filter((input) => input.keep !== null).map((input): [string, string] => [input.name, input.keep as string]);
     simCircuit = circuit;
     try {
-      show(await simulator.open(paths, texts, sim.value?.zero ?? false, keep));
+      // As the project says it powers up, the first time.
+      show(await simulator.open(paths, texts, sim.value?.zero ?? project?.powers_up_zero() ?? false, keep));
       simError.value = "";
       // An input shown as a clock is one from the start.
       for (const name of JSON.parse(project.shown_clocks()) as string[]) {

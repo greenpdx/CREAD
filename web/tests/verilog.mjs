@@ -214,7 +214,7 @@ try {
   expect("the zip has the block's two files and both modules", ["modules/one.ron", "modules/vblock.ron", "verilog/store.json", "verilog/store.v"].every((name) => zip.includes(name)), true);
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/`);
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
-  expect("a page loaded afresh has the sample, with no Verilog", await texts("#modules li .name"), ["counter"]);
+  expect("a page loaded afresh has the demo, with no Verilog", await texts("#modules li .name"), ["alu_demo", "counter"]);
   await page.setInputFiles("#zip-input", { name: "vblock.zip", mimeType: "application/zip", buffer: zip });
   await page.waitForFunction(() => document.querySelectorAll("#modules li").length === 3, null, { timeout: 5000 }).catch(() => {});
   await settled();

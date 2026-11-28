@@ -121,7 +121,7 @@ try {
   expect("the zip has the module and the memory's file", ["creda.toml", "modules/regfile.ron", "memory/regfile.mem.hex"].every((name) => zip.includes(name)), true);
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/`);
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
-  expect("a page loaded afresh has the sample", await texts("#modules li .name"), ["counter"]);
+  expect("a page loaded afresh has the demo", await texts("#modules li .name"), ["alu_demo", "counter"]);
   await page.setInputFiles("#zip-input", { name: "regfile.zip", mimeType: "application/zip", buffer: zip });
   await page.waitForFunction(() => document.querySelector("#modules li .name")?.textContent === "regfile", null, { timeout: 5000 }).catch(() => {});
   await settled();
