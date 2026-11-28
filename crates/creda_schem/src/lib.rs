@@ -10,6 +10,7 @@ pub mod edit;
 pub mod editor;
 pub mod expr;
 pub mod file;
+pub mod fsm;
 pub mod generate;
 pub mod geometry;
 pub mod index;

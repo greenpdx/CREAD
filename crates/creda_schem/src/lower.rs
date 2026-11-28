@@ -130,6 +130,12 @@ impl Lowering<'_> {
         if let Some(problem) = module.problems().first() {
             return Err(fail(name, problem.clone()));
         }
+        if module.fsm.is_some() {
+            return Err(fail(
+                name,
+                "it is a state machine, which cannot be simulated yet".to_owned(),
+            ));
+        }
         // A Verilog block is a netlist already: its modules join the
         // design as they are, once.
         if let Some(imported) = &module.verilog {

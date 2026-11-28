@@ -146,6 +146,7 @@ fn module() -> impl Strategy<Value = Module> {
                 geometry: Geometry { places, wires },
                 verilog: None,
                 memories: Default::default(),
+                fsm: None,
             },
         )
 }

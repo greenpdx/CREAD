@@ -5,7 +5,7 @@ circles, transitions as arrows between them, each arrow with the condition that 
 it. It is placed in a schematic like any module, simulated with the rest, written as
 Verilog, and checked against Icarus as everything else is.
 
-Status: F1 to F7 not started.
+Status: F1 done; F2 to F7 not started.
 
 ## What a state machine is here
 
@@ -67,3 +67,19 @@ and a commit, as in phase 5.
   merged, in F4.)
 - Counters and data inside a state machine (an "extended" machine). Data paths stay
   in schematics, with the machine choosing what they do.
+
+## F1: done
+
+`crates/creda_schem/src/fsm.rs` holds the machine; `Module.fsm` holds one, read and
+written as `fsm: Fsm(...)` with no `Some`, what is at its default left out. A file with a
+machine is format 6. Until F3, lowering refuses one: "it is a state machine, which cannot
+be simulated yet".
+
+| Check | Where |
+| --- | --- |
+| The 1011 detector read, written back byte for byte, its IDs the module's | `tests/fsm.rs` |
+| Each refusal: repeated and empty names, IDs, transitions to and from nowhere, no start, the clock and reset not inputs of one bit or the same, outputs that are not outputs, a machine that is a drawing too | `tests/fsm.rs` |
+| 1,000 machines made at random, of up to six states, read back the same | `tests/fsm.rs` |
+| `creda fmt` makes a project with one format 6; `creda check` says it cannot be simulated yet | `creda_cli/tests/cli.rs` |
+
+Deliberate breaks: 14, each caught.

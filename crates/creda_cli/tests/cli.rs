@@ -319,3 +319,58 @@ fn fmt_rewrites_a_file_as_creda_writes_it() {
     );
     assert!(creda(&["fmt", "--check", path]).0);
 }
+
+/// A module that is a state machine: two states taking turns.
+const TOGGLE_FSM: &str = r#"Module(
+  name: "toggle",
+  params: [],
+  ports: [
+    Port(id: "p_clk", name: "clk", dir: In, width: 1),
+    Port(id: "p_q", name: "q", dir: Out, width: 1),
+  ],
+  instances: [],
+  nets: [],
+  fsm: Fsm(
+    clock: "p_clk",
+    start: "s_off",
+    states: [
+      State(id: "s_off", name: "off", x: 4, y: 4),
+      State(id: "s_on", name: "on", x: 12, y: 4, outputs: {"p_q": "1"}),
+    ],
+    transitions: [
+      Transition(id: "t_a", from: "s_off", to: "s_on"),
+      Transition(id: "t_b", from: "s_on", to: "s_off"),
+    ],
+  ),
+  geometry: Geometry(
+    places: [],
+    wires: [],
+  ),
+)
+"#;
+
+#[test]
+fn a_state_machine_is_kept_in_format_6_and_not_yet_simulated() {
+    let dir = project_dir("project_fsm", TOGGLE_FSM);
+    let path = dir.to_str().unwrap();
+    // Written as format 1, it is format 6 once tidied.
+    let (ok, _, stderr) = creda(&["fmt", "--check", path]);
+    assert!(!ok);
+    assert!(stderr.contains("creda.toml"), "{stderr}");
+    assert!(creda(&["fmt", path]).0);
+    assert!(
+        fs::read_to_string(dir.join("creda.toml"))
+            .unwrap()
+            .contains("format = 6")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("modules/toggle.ron")).unwrap(),
+        TOGGLE_FSM
+    );
+    let (ok, _, stderr) = creda(&["check", path]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("it is a state machine, which cannot be simulated yet"),
+        "{stderr}"
+    );
+}

@@ -274,6 +274,11 @@ pub struct Module {
     /// named by the module and the instance.
     #[serde(skip)]
     pub memories: BTreeMap<Id, String>,
+    /// What the module is, if it is a state machine and not a drawing
+    /// of blocks. It then has ports and the machine, and nothing else.
+    /// A file with one is in format 6.
+    #[serde(default, deserialize_with = "crate::fsm::some")]
+    pub fsm: Option<crate::fsm::Fsm>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -346,11 +351,13 @@ impl Module {
         let instances = self.instances.iter().map(|instance| instance.id.as_str());
         let wires = self.geometry.wires.iter().map(|wire| wire.id.as_str());
         let probes = self.probes.iter().map(|probe| probe.id.as_str());
+        let fsm = self.fsm.iter().flat_map(|fsm| fsm.ids());
         ports
             .chain(nets)
             .chain(instances)
             .chain(wires)
             .chain(probes)
+            .chain(fsm)
     }
 
     /// The module's parameters at their default values. A default that
@@ -518,6 +525,9 @@ impl Module {
                     ));
                 }
             }
+        }
+        if let Some(fsm) = &self.fsm {
+            problems.extend(crate::fsm::problems(self, fsm, &mut seen));
         }
         problems
     }

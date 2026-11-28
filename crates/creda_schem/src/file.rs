@@ -23,11 +23,13 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 
 use crate::expr::Expr;
-use crate::model::{Dir, Module, Project, Radix, Show, Side};
+use std::collections::BTreeMap;
+
+use crate::model::{Dir, Id, Module, Project, Radix, Show, Side};
 
 /// The version of the file format this code writes. A project written by
 /// a later version says so in `creda.toml`.
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 
 /// The format a project is written in: the lowest that holds what it
 /// has, so that a project without what a later format added is still
@@ -42,7 +44,9 @@ pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
         let inside = module.probes.iter().any(|probe| !probe.is_own());
         let shown = module.ports.iter().any(|port| port.show != Show::Plain)
             || module.probes.iter().any(|probe| probe.radix == Radix::Op);
-        if shown {
+        if module.fsm.is_some() {
+            6
+        } else if shown {
             4
         } else if sided || inside || module.verilog.is_some() {
             3
@@ -160,6 +164,90 @@ fn note(text: &str) -> String {
     } else {
         format!(", note: {}", quoted(text))
     }
+}
+
+/// A map of IDs to text, as `{"p_y": "1", "p_z": "a & b"}`.
+fn text_map(map: &BTreeMap<Id, String>) -> String {
+    let entries: Vec<String> = map
+        .iter()
+        .map(|(id, text)| format!("{}: {}", quoted(id), quoted(text)))
+        .collect();
+    format!("{{{}}}", entries.join(", "))
+}
+
+/// A module's state machine, a state or a transition to a line, what is
+/// as it is by default left out.
+fn write_fsm(out: &mut String, fsm: &crate::fsm::Fsm) {
+    use crate::fsm::{Encoding, ResetKind};
+    out.push_str("  fsm: Fsm(\n");
+    writeln!(out, "    clock: {},", quoted(&fsm.clock)).unwrap();
+    if let Some(reset) = &fsm.reset {
+        let kind = match reset.kind {
+            ResetKind::Sync => "",
+            ResetKind::Async => ", kind: Async",
+        };
+        let low = if reset.low { ", low: true" } else { "" };
+        writeln!(
+            out,
+            "    reset: Reset(port: {}{kind}{low}),",
+            quoted(&reset.port)
+        )
+        .unwrap();
+    }
+    writeln!(out, "    start: {},", quoted(&fsm.start)).unwrap();
+    match fsm.encoding {
+        Encoding::Binary => {}
+        Encoding::Gray => out.push_str("    encoding: Gray,\n"),
+        Encoding::OneHot => out.push_str("    encoding: OneHot,\n"),
+    }
+    if fsm.safe {
+        out.push_str("    safe: true,\n");
+    }
+    if !fsm.defaults.is_empty() {
+        writeln!(out, "    defaults: {},", text_map(&fsm.defaults)).unwrap();
+    }
+    let outputs = |map: &BTreeMap<Id, String>| match map.is_empty() {
+        true => String::new(),
+        false => format!(", outputs: {}", text_map(map)),
+    };
+    let list = |out: &mut String, name: &str, records: Vec<String>| {
+        if records.is_empty() {
+            writeln!(out, "    {name}: [],").unwrap();
+            return;
+        }
+        writeln!(out, "    {name}: [").unwrap();
+        for record in records {
+            writeln!(out, "      {record},").unwrap();
+        }
+        out.push_str("    ],\n");
+    };
+    let states = fsm.states.iter().map(|state| {
+        format!(
+            "State(id: {}, name: {}, x: {}, y: {}{}{})",
+            quoted(&state.id),
+            quoted(&state.name),
+            state.x,
+            state.y,
+            outputs(&state.outputs),
+            note(&state.note)
+        )
+    });
+    list(out, "states", states.collect());
+    let transitions = fsm.transitions.iter().map(|transition| {
+        let when = match transition.when.is_empty() {
+            true => String::new(),
+            false => format!(", when: {}", quoted(&transition.when)),
+        };
+        format!(
+            "Transition(id: {}, from: {}, to: {}{when}{})",
+            quoted(&transition.id),
+            quoted(&transition.from),
+            quoted(&transition.to),
+            outputs(&transition.outputs)
+        )
+    });
+    list(out, "transitions", transitions.collect());
+    out.push_str("  ),\n");
 }
 
 /// Writes a module file. Ports and parameters stay in their declared
@@ -283,6 +371,10 @@ pub fn write_module(module: &Module) -> String {
             )
         });
         list(&mut out, "  ", "probes", probes.collect());
+    }
+
+    if let Some(fsm) = &module.fsm {
+        write_fsm(&mut out, fsm);
     }
 
     out.push_str("  geometry: Geometry(\n");
@@ -664,7 +756,7 @@ mod tests {
         assert_eq!(read_project_file(&text).unwrap(), file);
         let error = read_project_file("name = \"x\"\ntop = \"y\"\nformat = 9\n").unwrap_err();
         assert!(
-            error.contains("format 9") && error.contains("up to format 5"),
+            error.contains("format 9") && error.contains("up to format 6"),
             "{error}"
         );
         assert!(
