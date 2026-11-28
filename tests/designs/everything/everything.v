@@ -268,27 +268,100 @@ module eth_rx (input clk, input rst, input rx_dv, input [7:0] rxd,
   assign error = state == PREAMBLE && rx_dv && rxd != 8'hd5 && rxd != 8'h55;
 endmodule
 
-// A UART receiver, a bit for each tick: the start bit, eight bits, least
-// first, and the stop bit, which if 0 is a framing error.
-module uart_rx (input clk, input rst, input tick, input rx,
-    output reg [7:0] data, output valid, output error);
-  localparam IDLE = 0, START = 1, BITS = 2, STOP = 3;
-  reg [1:0] state;
-  reg [2:0] count;
+// A UART receiver: 16 ticks a bit, from a divider of the clock; the line
+// taken through two registers, reset to it idle; the start bit checked at its middle, then
+// each bit sampled sixteen ticks on, in its middle; 8 data bits, least
+// first, a parity bit if PARITY is 1 (even) or 2 (odd), and STOP stop
+// bits. A byte is held in data, avail until read; ready for the first
+// cycle it is there; overrun if it comes while the last is unread.
+module uart_rx #(parameter DIVIDER = 4, parameter PARITY = 0, parameter STOP = 1) (
+    input clk, input rst, input rx, input read,
+    output reg [7:0] data, output reg avail, output reg ready,
+    output frame_err, output parity_err, output overrun);
+  localparam IDLE = 0, START = 1, BITS = 2, PAR = 3, STOP1 = 4, STOP2 = 5;
+  reg [15:0] div;
+  wire tick = div == DIVIDER - 1;
+  always @(posedge clk) if (rst || (tick)) div <= 0; else div <= div + 1;
+  // The line through two registers, reset to it idle, at 1.
+  reg first, line;
   always @(posedge clk)
-    if (rst) begin state <= IDLE; count <= 0; data <= 0; end
+    if (rst) begin first <= 1; line <= 1; end
+    else begin first <= rx; line <= first; end
+  reg [2:0] state;
+  reg [3:0] ticks;
+  reg [2:0] bits;
+  reg [7:0] word;
+  reg acc;
+  wire sample = tick && ticks == 15;
+  wire at_mid = tick && ticks == 7;
+  wire clear = state == IDLE || (state == START && at_mid && !line);
+  wire shift = state == BITS && sample;
+  wire done = sample && line && ((state == STOP1 && STOP != 2) || state == STOP2);
+  assign frame_err = sample && !line && (state == STOP1 || state == STOP2);
+  assign parity_err = state == PAR && sample && ((acc ^ line) != (PARITY == 2));
+  assign overrun = done && avail;
+  always @(posedge clk) begin
+    if (rst) state <= IDLE;
     else case (state)
-      IDLE: begin count <= 0; if (!rx) state <= START; end
-      START: if (tick) state <= rx ? IDLE : BITS;
-      BITS: if (tick) begin
-        data <= {rx, data[7:1]};
-        count <= count + 1;
-        if (count == 7) state <= STOP;
-      end
-      STOP: if (tick) state <= IDLE;
+      IDLE: if (!line) state <= START;
+      START: if (at_mid) state <= line ? IDLE : BITS;
+      BITS: if (sample && bits == 7) state <= PARITY != 0 ? PAR : STOP1;
+      PAR: if (sample) state <= STOP1;
+      STOP1: if (sample) state <= (line && STOP == 2) ? STOP2 : IDLE;
+      STOP2: if (sample) state <= IDLE;
+      default: state <= IDLE;
     endcase
-  assign valid = state == STOP && tick && rx;
-  assign error = state == STOP && tick && !rx;
+    if (rst || clear) begin ticks <= 0; bits <= 0; acc <= 0; end
+    else begin
+      if (tick) ticks <= ticks + 1;
+      if (shift) begin bits <= bits + 1; acc <= acc ^ line; end
+    end
+    if (rst) word <= 0; else if (shift) word <= {line, word[7:1]};
+    if (rst) data <= 0; else if (done) data <= word;
+    if (rst) ready <= 0; else ready <= done;
+    if (rst || read) avail <= 0; else if (done) avail <= 1;
+  end
+endmodule
+
+// A UART sender of the same frames: start, when not busy, sends data_in;
+// done for the cycle it ends.
+module uart_tx #(parameter DIVIDER = 4, parameter PARITY = 0, parameter STOP = 1) (
+    input clk, input rst, input start, input [7:0] data_in,
+    output tx, output busy, output done);
+  localparam IDLE = 0, START = 1, BITS = 2, PAR = 3, STOP1 = 4, STOP2 = 5;
+  reg [15:0] div;
+  wire tick = div == DIVIDER - 1;
+  always @(posedge clk) if (rst || tick) div <= 0; else div <= div + 1;
+  reg [2:0] state;
+  reg [3:0] ticks;
+  reg [2:0] bits;
+  reg [7:0] word;
+  reg pbit;
+  wire sample = tick && ticks == 15;
+  wire load = state == IDLE && start;
+  wire shift = state == BITS && sample;
+  assign done = sample && ((state == STOP1 && STOP != 2) || state == STOP2);
+  assign busy = state != IDLE;
+  assign tx = state == START ? 1'b0 : state == BITS ? word[0] : state == PAR ? pbit : 1'b1;
+  always @(posedge clk) begin
+    if (rst) state <= IDLE;
+    else case (state)
+      IDLE: if (start) state <= START;
+      START: if (sample) state <= BITS;
+      BITS: if (sample && bits == 7) state <= PARITY != 0 ? PAR : STOP1;
+      PAR: if (sample) state <= STOP1;
+      STOP1: if (sample) state <= STOP == 2 ? STOP2 : IDLE;
+      STOP2: if (sample) state <= IDLE;
+      default: state <= IDLE;
+    endcase
+    if (rst || load) begin ticks <= 0; bits <= 0; end
+    else begin
+      if (tick) ticks <= ticks + 1;
+      if (shift) bits <= bits + 1;
+    end
+    if (rst) word <= 0; else if (load) word <= data_in; else if (shift) word <= {1'b0, word[7:1]};
+    if (rst) pbit <= 0; else if (load) pbit <= (^data_in) ^ (PARITY == 2);
+  end
 endmodule
 
 // An SPI master, mode 0, a byte at a time: loaded on start, the top bit
@@ -364,13 +437,14 @@ module everything (
     output [6:0] segments, output [3:0] bcd_q, output bcd_carry,
     output [7:0] rdata1, output [7:0] rdata2,
     input walk, input can_valid, input can_bit, input [1:0] op, input in_valid, input out_ready,
-    input rx_dv, input [7:0] rxd, input btick, input rx, input spi_start, input [7:0] spi_data, input miso,
+    input rx_dv, input [7:0] rxd, input uart_start, input [7:0] uart_byte, input uart_glitch, input uart_read, input spi_start, input [7:0] spi_data, input miso,
     input i2c_start, input [7:0] i2c_data, input sda_in,
     output tl_red, output tl_yellow, output tl_green, output tl_cross, output found, output stuff,
     output pc_write, output ir_write, output mem_read, output mem_write, output reg_write, output mem_to_reg,
     output alu_from_imm, output branch, output in_ready, output out_valid, output load_main, output load_skid,
     output from_skid, output data_valid, output sof, output eof, output eth_error,
-    output [7:0] uart_data, output uart_valid, output uart_error,
+    output uart_line, output uart_busy, output uart_done, output [7:0] uart_data, output uart_avail,
+    output uart_ready, output uart_frame_err, output uart_parity_err, output uart_overrun,
     output sclk, output mosi, output cs_n, output spi_busy, output spi_done, output [7:0] spi_data_out,
     output scl, output sda, output i2c_done, output i2c_nack
 );
@@ -398,7 +472,14 @@ module everything (
   skid_buffer u_skid (.clk(clk), .rst(rst), .in_valid(in_valid), .out_ready(out_ready), .in_ready(in_ready),
       .out_valid(out_valid), .load_main(load_main), .load_skid(load_skid), .from_skid(from_skid));
   eth_rx u_eth (.clk(clk), .rst(rst), .rx_dv(rx_dv), .rxd(rxd), .data_valid(data_valid), .sof(sof), .eof(eof), .error(eth_error));
-  uart_rx u_uart (.clk(clk), .rst(rst), .tick(btick), .rx(rx), .data(uart_data), .valid(uart_valid), .error(uart_error));
+  // A sender into a receiver, the line between them flipped where
+  // uart_glitch is 1.
+  wire uart_wire = uart_line ^ uart_glitch;
+  uart_tx #(.DIVIDER(2), .PARITY(1), .STOP(2)) u_uart_tx (.clk(clk), .rst(rst), .start(uart_start), .data_in(uart_byte),
+      .tx(uart_line), .busy(uart_busy), .done(uart_done));
+  uart_rx #(.DIVIDER(2), .PARITY(1), .STOP(2)) u_uart_rx (.clk(clk), .rst(rst), .rx(uart_wire), .read(uart_read),
+      .data(uart_data), .avail(uart_avail), .ready(uart_ready), .frame_err(uart_frame_err),
+      .parity_err(uart_parity_err), .overrun(uart_overrun));
   spi_master u_spi (.clk(clk), .rst(rst), .start(spi_start), .data_in(spi_data), .miso(miso), .sclk(sclk), .mosi(mosi),
       .cs_n(cs_n), .busy(spi_busy), .done(spi_done), .data_out(spi_data_out));
   i2c_write u_i2c (.clk(clk), .rst(rst), .start(i2c_start), .data_in(i2c_data), .sda_in(sda_in), .scl(scl), .sda(sda),

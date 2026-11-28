@@ -81,7 +81,9 @@ fn every_module_of_the_library_is_drawn_whole() {
             "t_ff",
             "traffic_light",
             "uart_rx",
-            "uart_rx_control"
+            "uart_rx_control",
+            "uart_tx",
+            "uart_tx_control"
         ]
     );
     // The seven segments' words are the library's own file.

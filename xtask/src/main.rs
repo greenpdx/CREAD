@@ -133,8 +133,8 @@ fn ci() -> Result<()> {
 /// at several widths.
 fn blocks() -> Result<()> {
     // The blocks; the conditions and values of state machines, and the
-    // machines.
-    for test in ["blocks", "conditions", "fsm"] {
+    // machines; and the protocols of the library, put to work.
+    for test in ["blocks", "conditions", "fsm", "protocols"] {
         run(cargo().args([
             "test",
             "--quiet",

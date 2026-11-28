@@ -12,7 +12,7 @@ and is checked against it under Icarus on every port. And each is checked talkin
 itself: a UART's sender to its receiver, an SPI master to a slave, an I2C master to a
 slave, CAN controllers to each other on one bus.
 
-Status: P1 to P4 not started.
+Status: P1 done; P2 to P4 not started.
 
 ## A line that is shared
 
@@ -41,3 +41,29 @@ Each milestone ends with deliberate breaks, `cargo xtask ci`, and a commit.
   library of its own; it is drawn, not a block.
 - Settings such as a baud divider or the CAN segments are parameters of the module, so
   that one module serves every setting.
+
+## P1: done, the UART
+
+`uart_rx` and `uart_tx`, each a state machine (`uart_rx_control`, `uart_tx_control`) and the
+data around it: a divider of the clock to 16 ticks a bit (`DIVIDER` cycles each), a count
+of ticks and of bits, a shift register, the parity. `PARITY` is 0 for none, 1 even, 2 odd;
+`STOP` is 1 or 2. The machines read the counts as conditions, `tick && ticks == 15`, so
+the drawing has no comparators for them.
+
+The receiver takes the line through two registers reset to 1, its idle: without the reset
+the line is unknown for two cycles after power-up, where Verilog's `if` takes unknown for
+false and CReda keeps it unknown; reset, both are known. It checks the start bit at its
+middle (the eighth tick) and samples each bit sixteen ticks on. `data` holds a byte and
+`avail` says so until `read`; `ready` is 1 for the first cycle the byte is there; and
+`frame_err`, `parity_err` and `overrun` say what went wrong.
+
+| Check | Where |
+| --- | --- |
+| Against their Verilog through the library's top, the sender into the receiver, the line flipped now and then | `cargo xtask library`: 294 signals |
+| The sender into the receiver at twelve settings (divider 1 and 3, each parity, one and two stop bits): 520 frames, every byte at one setting, each received as sent, every cycle the same as the Verilog under Icarus | `creda_live/tests/protocols.rs`, in `cargo xtask blocks` |
+| The receiver's clock 3% slow, still right; a data bit flipped, a parity error; the stop bit flipped, a framing error; bytes not read, overruns | the same |
+
+The checks against Icarus run a top of library modules and the same as Verilog, cycle by
+cycle, from one stimulus (`run` in `protocols.rs`), for the protocols to come.
+
+Deliberate breaks: 10, each caught.

@@ -10,13 +10,16 @@ module tb;
   wire [7:0] rdata1, rdata2;
   wire count_wrap, count_cout, ud_cout, mod_wrap, tick, rose, synced, steady, t_q, jk_q, sr_q, sum, carry_out, bcd_carry;
   // The state machines' inputs, and what they give.
-  reg walk = 0, can_valid = 0, can_bit = 0, in_valid = 0, out_ready = 0, rx_dv = 0, btick = 0, rx = 1;
+  reg walk = 0, can_valid = 0, can_bit = 0, in_valid = 0, out_ready = 0, rx_dv = 0;
+  reg uart_start = 0, uart_glitch = 0, uart_read = 0;
+  reg [7:0] uart_byte = 0;
   reg spi_start = 0, miso = 0, i2c_start = 0, sda_in = 0;
   reg [1:0] op = 0;
   reg [7:0] rxd = 0, spi_data = 0, i2c_data = 0;
   wire tl_red, tl_yellow, tl_green, tl_cross, found, stuff, pc_write, ir_write, mem_read, mem_write;
   wire reg_write, mem_to_reg, alu_from_imm, branch, in_ready, out_valid, load_main, load_skid, from_skid;
-  wire data_valid, sof, eof, eth_error, uart_valid, uart_error, sclk, mosi, cs_n, spi_busy, spi_done;
+  wire data_valid, sof, eof, eth_error, sclk, mosi, cs_n, spi_busy, spi_done;
+  wire uart_line, uart_busy, uart_done, uart_avail, uart_ready, uart_frame_err, uart_parity_err, uart_overrun;
   wire scl, sda, i2c_done, i2c_nack;
   wire [7:0] uart_data, spi_data_out;
   always #5 clk = ~clk;
@@ -29,13 +32,15 @@ module tb;
       .carry_out(carry_out), .segments(segments), .bcd_q(bcd_q), .bcd_carry(bcd_carry),
       .rdata1(rdata1), .rdata2(rdata2),
       .walk(walk), .can_valid(can_valid), .can_bit(can_bit), .op(op), .in_valid(in_valid), .out_ready(out_ready),
-      .rx_dv(rx_dv), .rxd(rxd), .btick(btick), .rx(rx), .spi_start(spi_start), .spi_data(spi_data), .miso(miso),
+      .rx_dv(rx_dv), .rxd(rxd), .uart_start(uart_start), .uart_byte(uart_byte), .uart_glitch(uart_glitch), .uart_read(uart_read), .spi_start(spi_start), .spi_data(spi_data), .miso(miso),
       .i2c_start(i2c_start), .i2c_data(i2c_data), .sda_in(sda_in),
       .tl_red(tl_red), .tl_yellow(tl_yellow), .tl_green(tl_green), .tl_cross(tl_cross), .found(found), .stuff(stuff),
       .pc_write(pc_write), .ir_write(ir_write), .mem_read(mem_read), .mem_write(mem_write), .reg_write(reg_write),
       .mem_to_reg(mem_to_reg), .alu_from_imm(alu_from_imm), .branch(branch), .in_ready(in_ready), .out_valid(out_valid),
       .load_main(load_main), .load_skid(load_skid), .from_skid(from_skid), .data_valid(data_valid), .sof(sof),
-      .eof(eof), .eth_error(eth_error), .uart_data(uart_data), .uart_valid(uart_valid), .uart_error(uart_error),
+      .eof(eof), .eth_error(eth_error), .uart_line(uart_line), .uart_busy(uart_busy), .uart_done(uart_done),
+      .uart_data(uart_data), .uart_avail(uart_avail), .uart_ready(uart_ready), .uart_frame_err(uart_frame_err),
+      .uart_parity_err(uart_parity_err), .uart_overrun(uart_overrun),
       .sclk(sclk), .mosi(mosi), .cs_n(cs_n), .spi_busy(spi_busy), .spi_done(spi_done), .spi_data_out(spi_data_out),
       .scl(scl), .sda(sda), .i2c_done(i2c_done), .i2c_nack(i2c_nack));
 
@@ -84,8 +89,11 @@ module tb;
       if (($random(more) & 7) == 0) rx_dv = $random(more);
       pick = $random(more) & 7;
       rxd = pick < 4 ? 8'h55 : pick < 6 ? 8'hd5 : $random(more);
-      btick = ($random(more) & 3) == 0;
-      if (($random(more) & 3) == 0) rx = $random(more);
+      // Bytes now and then; the line flipped seldom, for the receiver's
+      // errors; read mostly soon after.
+      uart_start = ($random(more) & 15) == 0; uart_byte = $random(more);
+      uart_glitch = ($random(more) & 255) == 0;
+      uart_read = ($random(more) & 3) == 0;
       spi_start = ($random(more) & 7) == 0; spi_data = $random(more);
       if (($random(more) & 3) == 0) miso = $random(more);
       i2c_start = ($random(more) & 7) == 0; i2c_data = $random(more); sda_in = $random(more);
@@ -95,10 +103,10 @@ module tb;
                  i, count_q, count_wrap, ud_q, mod_q, mod_wrap, tick, shl_q, shr_q, rose, synced, steady,
                  t_q, jk_q, sr_q, carry_out, sum, segments, bcd_q, bcd_carry, rdata1, rdata2, count_cout, ud_cout);
       if (i % 50 == 49)
-        $display("    machines: light %b%b%b%b found %b stuff %b cpu %b%b%b%b%b%b%b%b skid %b%b%b%b%b eth %b%b%b%b uart %h %b%b spi %b%b%b%b%b %h i2c %b%b%b%b",
+        $display("    machines: light %b%b%b%b found %b stuff %b cpu %b%b%b%b%b%b%b%b skid %b%b%b%b%b eth %b%b%b%b uart %b%b%b %h %b%b%b%b%b spi %b%b%b%b%b %h i2c %b%b%b%b",
                  tl_red, tl_yellow, tl_green, tl_cross, found, stuff, pc_write, ir_write, mem_read, mem_write,
                  reg_write, mem_to_reg, alu_from_imm, branch, in_ready, out_valid, load_main, load_skid, from_skid,
-                 data_valid, sof, eof, eth_error, uart_data, uart_valid, uart_error, sclk, mosi, cs_n, spi_busy,
+                 data_valid, sof, eof, eth_error, uart_line, uart_busy, uart_done, uart_data, uart_avail, uart_ready, uart_frame_err, uart_parity_err, uart_overrun, sclk, mosi, cs_n, spi_busy,
                  spi_done, spi_data_out, scl, sda, i2c_done, i2c_nack);
     end
     $finish;
