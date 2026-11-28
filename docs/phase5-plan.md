@@ -1,0 +1,318 @@
+# CReda Phase 5 Plan: The Library
+
+Draft, Nov 28, 2026. Nothing here is started.
+
+## Outcome
+
+The blocks a digital design is drawn from are all there, found where one looks for them, and each is one block with parameters and not a family of near copies. What is built from them over and over, a counter or a debouncer, comes with the tool as a module that can be opened. What is neither is brought in as Verilog.
+
+Phase 5 is done when all of these hold:
+
+1. A gate has as many inputs as its instance says: one `nand` is a NAND of two, three or eight, of any width. Changing the number changes the symbol, and is refused while it would take away a pin that is connected.
+2. Every primitive in the tables below is in the palette, in its group, and lowers to cells the simulator has.
+3. Every primitive is checked against Verilog under Icarus, for random inputs, at several widths and several counts of inputs: the same as the cell conformance of phase 1, one level up.
+4. A memory is placed, given its contents from a file of hex words, written and read in simulation, and matches Icarus.
+5. A register is on the rising edge or the falling, with a reset on the clock or at once, as its instance says.
+6. The modules that come with the tool, a counter and the rest, are placed from the palette, and can be gone into and copied into the project to change.
+7. A switch, a button, a clock and a lamp are placed on the sheet, and while simulating a press on the switch drives the net and the lamp shows it.
+8. An ALU with flags is one block, its operation shown by name in the waveform, and its fast model and its lowered cells agree for every operation and width.
+9. For every block of ChipInventor's Basics, Logic, Bus and Clock groups, the table at the end of this plan says what in CReda does its work, and each of those is tested.
+10. A design of a few dozen blocks from across the library is drawn in a browser and matches its Verilog under Icarus.
+11. `cargo xtask ci` runs a browser test of all of the above.
+
+The state machine drawn as a state diagram, which the system plan has in phase 5, is its own editor and its own plan: phase 5b, after this.
+
+## What phase 5 starts from
+
+| Already there | Where |
+| --- | --- |
+| 15 blocks, each with a `WIDTH`: `const`, `not`, `and`, `or`, `xor`, `reduce_and`, `reduce_or`, `add`, `sub`, `eq`, `lt`, `mux2`, `reg`, `slice`, `join` | the starter library |
+| `reg` with optional `EN` and `RST` pins, which choose among four flops by which are connected | phase 2 |
+| 61 cell kinds in the simulator, each checked against Yosys's own model: shifts, multiply, divide, every flop and latch, memory with any number of ports, tristate | phase 1 |
+| A tap and a joiner drawn small, with what they do written in them | phase 4 |
+| Modules of a project placed as parts; a block made of a selection; Verilog brought in as a block | phase 4 |
+| A palette with three flat groups: ports, blocks, modules | phase 2 |
+
+So nothing new is needed in the simulator. What is missing is in the library itself: most of the cells have no block, a block's pins cannot depend on a parameter, and the palette is one list.
+
+## To confirm first
+
+| Question | Why it matters |
+| --- | --- |
+| What does a block whose pins depend on a parameter need: in the symbol, in the commands when the parameter changes, in the file, and in lowering? | everything with `INPUTS` rests on it |
+| Can the `reg` block's way of choosing a flop by which optional pins are connected carry an edge and a kind of reset as well, or is it clearer as parameters? | criterion 5 |
+| How is a memory's contents kept: in the instance, in a file beside the module, and how does the page get it? | criterion 4 |
+| Where do the modules that come with the tool live, and what happens to a project that uses one when the tool's copy changes? | criterion 6 |
+| Is a switch or a lamp a block that lowers to something, or a port of the top module drawn another way? | criterion 7 |
+
+## Decisions this plan makes
+
+Each is a suggestion until the plan is agreed.
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Gates with several inputs | one block for each kind of gate, with `INPUTS` on the instance, from 2 to 8, beside `WIDTH`. The pins are `A`, `B`, `C` and on | as `WIDTH` already does for bits. Six kinds by four sizes would be 24 blocks, and ChipInventor's list shows the gaps and the names that come of that |
+| More than 8 inputs | join them into a bus and use a `reduce` | a symbol with 9 pins down one side is a bus drawn the long way |
+| Familiar names | the palette offers presets, `nand3` and the like, that place the one block with the parameter set | found by the name people look for, and still one thing to test |
+| Inverted gates | `nand`, `nor` and `xnor` are kinds of their own, drawn with a bubble | that is what is looked for; an "invert" option on `and` is not |
+| `INPUTS` and `OUTPUTS` | plain numbers, not expressions in a module's parameters | the pins of a symbol must be known to draw it |
+| Taking pins away | making `INPUTS` smaller is refused while the pins that would go are connected | nothing is disconnected behind the back |
+| `mux2` | stays, and reads as it did. `mux` with `INPUTS` is new, and `mux2` is a preset of it from then on | drawings kept now are not changed |
+| A register's edge and reset | parameters: `EDGE` rising or falling, `RESET` on the clock or at once. `EN` and `RST` stay pins that are used or not | which pins are connected says what it has; how it behaves is said in words |
+| Latches | blocks of their own, `latch` and `sr_latch`, not an option of `reg` | they store on a level, not an edge, and are not to be had by accident |
+| Three kinds of thing to place | primitives, which are built in and cannot be opened; library modules, drawn from primitives, which can; and Verilog blocks | says what can be looked into and what cannot |
+| Library modules | kept with the tool as a project of drawn modules. Placing one copies it into the project, where it is the project's own from then on | a project stays whole in its folder, and does not change when the tool does |
+| Divide | not a primitive; by import | it is large, slow as logic, and seldom what is wanted |
+| What is not here | every block of ChipInventor's that is a whole component: UART, I2C, SPI, CAN, video, filters, sensors, RISC-V parts. Those are for `creda import` | they are designs, not parts of a library |
+
+## The primitives
+
+Every one has `WIDTH` unless it says otherwise, default 1. "New" is new in phase 5.
+
+### Ports and constants
+
+| Block | Parameters | Pins | Lowers to | |
+| --- | --- | --- | --- | --- |
+| input, output, inout | | | a port of the module | have |
+| `const` | `WIDTH`, `VALUE` | `Y` | a constant | have |
+
+### Gates
+
+| Block | Parameters | Pins | Lowers to | |
+| --- | --- | --- | --- | --- |
+| `not` | `WIDTH` | `A`; `Y` | `$not` | have |
+| `buf` | `WIDTH` | `A`; `Y` | `$buf` | new |
+| `and`, `or`, `xor` | `WIDTH`, `INPUTS` | `A`, `B`, …; `Y` | a chain of `$and`, `$or` or `$xor` | have, with two inputs |
+| `nand`, `nor`, `xnor` | `WIDTH`, `INPUTS` | `A`, `B`, …; `Y` | the same, and `$not` | new |
+| `tristate` | `WIDTH` | `A`, `EN`; `Y` | `$tribuf` | new |
+
+### Reduce
+
+| Block | Pins | Lowers to | |
+| --- | --- | --- | --- |
+| `reduce_and`, `reduce_or` | `A`; `Y` of one bit | `$reduce_and`, `$reduce_or` | have |
+| `reduce_xor` | the same | `$reduce_xor`: the parity | new |
+
+### Arithmetic
+
+| Block | Parameters | Pins | Lowers to | |
+| --- | --- | --- | --- | --- |
+| `add`, `sub` | `WIDTH` | `A`, `B`; `Y` | `$add`, `$sub` | have |
+| `add` with carry | `WIDTH`, `CARRY` 0 or 1 | and `CIN`; and `COUT` | `$add` one bit wider, and a tap | new option |
+| `neg` | `WIDTH` | `A`; `Y` | `$neg` | new |
+| `mul` | `WIDTH`, `SIGNED` | `A`, `B`; `Y` of `2 * WIDTH` | `$mul` | new |
+| `shl`, `shr` | `WIDTH`, `SIGNED` for `shr` | `A`, `B` the amount, `clog2(WIDTH)` wide; `Y` | `$shl`, `$shr`, `$sshr` | new |
+
+### Compare
+
+| Block | Parameters | Pins | Lowers to | |
+| --- | --- | --- | --- | --- |
+| `eq` | `WIDTH` | `A`, `B`; `Y` of one bit | `$eq` | have |
+| `lt` | `WIDTH`, `SIGNED` | the same | `$lt` | have |
+| `ne`, `le` | as `eq` and `lt` | the same | `$ne`, `$le` | new |
+
+Greater is less with its inputs changed over; a preset places `lt` so.
+
+### Select
+
+| Block | Parameters | Pins | Lowers to | |
+| --- | --- | --- | --- | --- |
+| `mux` | `WIDTH`, `INPUTS` 2 to 16 | `A`, `B`, …, `S` of `clog2(INPUTS)` bits; `Y` | `$mux` for two, `$bmux` for more | `mux2` have |
+| `decoder` | `OUTPUTS` 2 to 16 | `A` of `clog2(OUTPUTS)` bits, `EN` optional; `Y0`, `Y1`, … of one bit | `$demux` | new |
+| `encoder` | `INPUTS` 2 to 16 | `A`, `B`, … of one bit; `Y`, and `ANY` | priority, from compare and select cells | new |
+
+A demux of a bus is a decoder and gates; a preset is not offered until it is asked for.
+
+### Storage
+
+| Block | Parameters | Pins | Lowers to | |
+| --- | --- | --- | --- | --- |
+| `reg` | `WIDTH`, `RESET_VALUE`, `EDGE`, `RESET` | `CLK`, `D`, `EN` optional, `RST` optional; `Q` | one of `$dff`, `$dffe`, `$sdff`, `$sdffe`, `$adff`, `$adffe` | have, rising and reset on the clock only |
+| `latch` | `WIDTH` | `D`, `EN`; `Q` | `$dlatch` | new |
+| `sr_latch` | `WIDTH` | `S`, `R`; `Q` | `$sr` | new |
+| `ram` | `WIDTH`, `ADDR_WIDTH`, `READ` at once or on the clock, `INIT` a file of hex words | `CLK`, `WE`, `WADDR`, `WDATA`, `RADDR`; `RDATA` | `$mem_v2` with one port each way | new |
+| `rom` | `WIDTH`, `ADDR_WIDTH`, `INIT` | `ADDR`; `DATA` | `$mem_v2` with no write port | new |
+
+### Bus
+
+| Block | Parameters | Pins | Lowers to | |
+| --- | --- | --- | --- | --- |
+| tap (`slice`) | `IN_WIDTH`, `OFFSET`, `WIDTH` | `A`; `Y` | `$slice` | have |
+| `join` | `INPUTS` 2 to 8, a width for each | the upper bits at the top; `Y` | `$concat` | have, with two |
+| `extend` | `IN_WIDTH`, `WIDTH`, `SIGNED` | `A`; `Y` | `$pos`, which pads with zeros or with the sign | new |
+
+That is 15 blocks now and 33 after, of which 6 are the same block with more to it.
+
+## The modules that come with the tool
+
+Drawn from the primitives, kept with the tool, placed from the palette under their own group. Each can be gone into; placing one puts a copy in the project.
+
+| Module | Parameters | What it is |
+| --- | --- | --- |
+| `counter` | `WIDTH` | up, with enable and reset on the clock: the sample counter |
+| `counter_updown` | `WIDTH` | with a direction and a load |
+| `counter_mod` | `WIDTH`, `LIMIT` | counts to a limit and starts again, with a pulse when it does: the heart of every clock divider |
+| `clock_divider` | `WIDTH`, `LIMIT` | an enable one cycle in so many, from `counter_mod` |
+| `shift_register` | `WIDTH`, and which end | serial in, all bits out, on enable |
+| `edge` | | a pulse of one cycle on a rising edge of its input |
+| `sync` | | two registers in a row, for a signal from outside the clock |
+| `debounce` | `WIDTH` of its count | an input that has held for so many cycles |
+| `t_ff`, `jk_ff`, `sr_ff` | | the flip-flops of the textbooks, from `reg` and gates |
+| `full_adder` | | one bit, with carry in and out, drawn from gates |
+| `seven_segment` | | a hex digit to seven lamps, from a `rom` |
+| `bcd_counter` | | a decade, with a carry |
+| `register_file` | `WIDTH`, `ADDR_WIDTH` | two read ports and one write, from `ram` |
+
+## On the sheet while simulating
+
+| Block | What it does |
+| --- | --- |
+| `switch`, `button` | drives a net of one bit: a switch stays, a button is 1 while held |
+| `clock` | a clock of a period, as an input of the top made a clock is now |
+| `lamp` | shows a bit: lit, dark, or unknown |
+| `hex_display` | shows 4 bits as a digit |
+
+Whether each is a block of its own or a port of the top drawn another way is one of the questions for L0. Either way they are of the top module only, and a design with them still has plain ports in its Verilog.
+
+## The ALU
+
+One block, as the system plan describes it: `A`, `B` and an operation in; the result and four flags out, zero, negative, carry and overflow. The operations are those of RV32I, each to be had or left out on the instance. It lowers to the arithmetic and logic cells and a one-hot select, and has a fast model as well. The two are held to each other by a test for every operation and width, and the waveform shows the operation by name.
+
+This is the first block with a fast model beside its cells, and the first with names for values. Both are built here for the ALU alone, and made general only when a second block wants them.
+
+## Design
+
+### Pins from parameters
+
+A block's pins are now a list. They become what a rule gives for the instance's parameters: a block says, for `INPUTS` of n, which pins there are. The symbol is made from that, so it grows down its left side. Everything that asks a block for its pins asks with the instance's parameters: drawing, the pin under the pointer, wiring, lowering, and the properties.
+
+Changing such a parameter is a command like any other. If pins would go that are connected, it is refused with which. If pins are added, wires already drawn are where they were, since the pins there were keep their places.
+
+### Lowering a gate of several inputs
+
+A chain of two-input cells, the first two inputs into the first. For a `nand`, `nor` or `xnor`, a `$not` after the last. The cells are named under the instance, so a waveform of the flat netlist can still be read.
+
+### A memory's contents
+
+A file of hex words, one to a line, kept in the project beside the modules and named by the instance. The page reads it with the project's other files. A file that is not there is a memory that powers up as the simulation's power-up says.
+
+### The library project
+
+A project like any other, kept in the repository, checked by `creda check` and against Verilog like `tests/projects`, and built into the page. The palette lists its modules; placing one copies its module, and any it holds, into the project under its name, or uses the one there if the project has it already.
+
+### The palette
+
+Groups in place of one list, each folded or open: Ports, Gates, Reduce, Arithmetic, Compare, Select, Storage, Bus, On the sheet, Library, and the project's own Modules. A box at the top finds a block by any part of its name or of what it says of itself, so `nand3` and "parity" both find something.
+
+## Crates
+
+| Crate | Gains |
+| --- | --- |
+| `creda_schem` | pins from parameters; the new blocks and their lowering; the commands for a parameter that changes pins; groups and presets; the memory's file |
+| `creda_live` | the blocks on the sheet as stimulus and display; names for an ALU's operations |
+| `creda_sim` | the ALU's fast model, if it is worth having: measured before it is kept |
+| `creda_web` | the library project built in; placing from it; the palette in groups |
+| `web` | the palette folded, with its search; lamps and switches drawn and pressed |
+| `xtask` | conformance of every primitive against Verilog; the library project's checks |
+
+## Milestones
+
+Each ends in a check that either passes or does not.
+
+**L0. Questions.** The five above answered here. A test design in Verilog that uses one of everything in the tables, with its reference.
+*Done when* the answers are in this document, and the reference builds.
+
+**L1. Pins from parameters, and the gates.** `INPUTS` on `and`, `or`, `xor`; `nand`, `nor`, `xnor`, `buf`; presets; the palette in groups with its search.
+*Done when* native tests place a `nand` of two, make it three and five and back, with wires on it, and are refused where a connected pin would go; goldens of each gate at 2, 3 and 8 inputs match; each gate at each count and several widths matches Verilog under Icarus on random inputs; and files kept before this read and write unchanged.
+
+**L2. Arithmetic, compare and bus.** `neg`, `mul`, `shl`, `shr`, carry on `add`, `ne`, `le`, `reduce_xor`, `extend`, `join` of several.
+*Done when* each matches Verilog under Icarus at several widths, signed and not where it has the choice; and a join of four in a browser carries the four in the order drawn.
+
+**L3. Select.** `mux` with `INPUTS`, `decoder`, `encoder`.
+*Done when* each matches Verilog at every count from 2 to 16; and a drawing with a `mux2` kept from phase 4 opens, simulates and saves as it was.
+
+**L4. Storage.** `EDGE` and `RESET` on `reg`; `latch`, `sr_latch`, `tristate`; `ram` and `rom` with their files.
+*Done when* each kind of register and latch matches Verilog, with reset at once checked between clock edges; a `ram` is written and read in a browser, with its contents from a file kept in the project through a save and a reopen; and two `tristate` on one net carry whichever is enabled.
+
+**L5. The library project.** The thirteen modules above, drawn, each against Verilog. Placing from it.
+*Done when* every one matches its Verilog on every port; a browser test places `clock_divider`, which brings `counter_mod` with it, goes into it, changes its copy, and sees the tool's own unchanged in another project.
+
+**L6. On the sheet.** Switch, button, clock, lamp, hex display.
+*Done when* a browser test flips a switch and reads the lamp from its pixels on the next frame; holds a button; and sees a design with them write plain ports to its files.
+
+**L7. The ALU.** The block, its flags, its fast model if kept, names in the waveform.
+*Done when* its cells match Verilog for every operation at 8, 16 and 32 bits; the fast model matches the cells on random inputs; and the waveform row of its operation reads `ADD`, `SUB`.
+
+**L8. End to end.** A design of a few dozen blocks from across the library, drawn in a browser, against Icarus. The ChipInventor table below filled in and each line of it held by a test.
+*Done when* exit criteria 9, 10 and 11 hold.
+
+L1 comes first: everything with `INPUTS` rests on it. L2, L3 and L4 follow in any order. L5 needs L4. L6 and L7 need nothing but L1.
+
+| Milestone | Status |
+| --- | --- |
+| L0 | not started |
+| L1 | not started |
+| L2 | not started |
+| L3 | not started |
+| L4 | not started |
+| L5 | not started |
+| L6 | not started |
+| L7 | not started |
+| L8 | not started |
+
+## ChipInventor's blocks, and what does their work
+
+From `ChipInventor_Blocks.md`, the groups that are parts and not whole designs.
+
+| Theirs | In CReda |
+| --- | --- |
+| CONSTANT, INPUT, OUTPUT, INOUT | `const` and the ports |
+| Note | the note of a module, an instance or a net; a note placed on the sheet is not planned |
+| BUS CONNECTION, bus_to_wires, wires_to_bus, concat_block, concatenate, wire_to_bus_7, wire_to_bus_10, bus_16_to_2x_bytes, bus_to_bus_4_5 | taps and `join` |
+| onetotwo, onetotwo8, onetotwo16, onetofour, ONE_TO_TWO, ONE_TO_THREE | a wire to each: a net has as many ends as it needs |
+| AND2b, and3b, OR2b, OR3b, XOR2b, XOR, NAND2b, NOR2b, inverterC, Buffer | the gates, with `INPUTS` |
+| mux2, mux2_8, MUX2_32, mux_4to1, mux4x1, mux4_8, MUX4_32, mux48, mux8_1, mux16_8, selector | `mux` |
+| demux2, demux2_1, demux2_8, demux4_8 | `decoder`, and gates for a bus |
+| FullAdder, adder16signed, subtractor16signed, number_module16 | `full_adder`, `add`, `sub`, and `neg` with a `mux` |
+| gain16signed | `mul` |
+| div16signed | by import |
+| saturation16 | drawn, from compares and a `mux`; not a block |
+| equal, equal_8Bit, greater16signed | `eq`, `lt` |
+| sign_extend, extend8to16unsigned, extend_8_to_16 | `extend` |
+| D_FLIP_FLOP, FALLING EDGE D FLIP-FLOP, register, data_register, save16 | `reg` |
+| T_FLIP_FLOP, JK_FLIP_FLOP, SR_FLIP_FLOP, t_ff_falling_edge_reset_high | `t_ff`, `jk_ff`, `sr_ff` |
+| bidir_buffer | `tristate` |
+| up_counter, counter12, cont16, counter_6bits, counterM, pulse_count4 and its kin | `counter`, `counter_mod` |
+| counterbcd, DecadeCounter | `bcd_counter` |
+| clock_div, clock_divider, generic_clock_divider, clock_divisor_adjustable, div2, one_hz_clock and the other fixed rates | `clock_divider` with its `LIMIT` |
+| synchronizer | `sync` |
+| debouncer, button_stabilizer | `debounce` |
+| pulse_gen, pulso_unico | `edge` |
+| shift_register_LSB_posedge and the three like it | `shift_register`, with `EDGE` on its registers |
+| bcd_to_7_segments_CC, bcd2ssgd | `seven_segment` |
+| blockram, imem, RISCV_IMEM, RISCV_DMEM | `ram`, `rom` |
+| REGISTER_FILE, RISCV_REGISTER_UNIT | `register_file` |
+| ALU, ALU_8Bit, RISCV_ALU | the ALU |
+| pll_24MHz and the other PLLs | nothing: not logic, and not simulated here |
+| Everything in Interfaces, Sensors, Communication and Display, and the rest of Custom | `creda import`, where the Verilog is to be had |
+
+## Risks
+
+| Risk | What limits it |
+| --- | --- |
+| Pins from parameters reach into everything that asks for a block's pins | asked at L0; done at L1 for the gates alone, on which every later block rests |
+| A parameter changed leaves wires on pins that are gone | refused while they are connected; a test for each block that has such a parameter |
+| 33 primitives is a long palette | groups that fold, and a search |
+| Library modules in a project drift from the tool's | meant: a project owns its copy. `creda check` can say which differ, if that is wanted |
+| A memory's file is one more thing for a project to lose | it is listed with the project's files, checked by `creda check`, and a missing one is said, not guessed |
+| The ALU's fast model is a second thing to keep right | measured first; kept only if it is faster by enough to matter, and then held to the cells by a test |
+| Old drawings | `mux2` and the two-input gates read and write as they did; a test opens every project kept now |
+
+## Not in phase 5
+
+- The state machine drawn as a diagram: phase 5b.
+- Divide, and the whole components of ChipInventor's list: by import.
+- A note placed on the sheet.
+- Delays on gates in the page: the event engine has them, and the page does not show them yet.
+- Bundles, and joining by label.
+- Auto routing: phase 6. Verilog out, and Yosys in the browser: phase 7.
