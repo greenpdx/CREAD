@@ -1295,3 +1295,150 @@ fn a_wire_may_not_pass_over_a_pin_of_another_net() {
         "the port and the pin are both on the wire"
     );
 }
+
+#[test]
+fn copied_and_pasted_at_the_pointer() {
+    let mut editor = counter();
+    // The constant and the adder, with the net between them: that net
+    // goes with them, the others stay.
+    editor.select("u_one");
+    editor.select_also("u_inc");
+    let clip = editor.copy().unwrap();
+    assert_eq!(clip.len(), 3, "two instances and the wire between them");
+    let before = editor.module().clone();
+    editor.pointer_move(at(4.0, 20.0).0, at(4.0, 20.0).1);
+    assert!(editor.paste(&clip, true), "{:?}", editor.message());
+    let module = editor.module();
+    assert_eq!(module.instances.len(), 6);
+    assert_eq!(module.nets.len(), 3);
+    assert_eq!(module.geometry.wires.len(), 10);
+    let new = |of: &str| {
+        module
+            .instances
+            .iter()
+            .find(|instance| {
+                instance.of == of && !before.instances.iter().any(|old| old.id == instance.id)
+            })
+            .unwrap()
+            .clone()
+    };
+    let (one, inc) = (new("const"), new("add"));
+    assert_eq!((one.name.as_str(), inc.name.as_str()), ("const1", "add1"));
+    assert_eq!(
+        one.params,
+        before
+            .instances
+            .iter()
+            .find(|i| i.id == "u_one")
+            .unwrap()
+            .params
+    );
+    // The corner of what was copied, (4, 6), is at the pointer.
+    assert_eq!(place_of(&editor, &one.id), Some((4, 21, 0)));
+    assert_eq!(place_of(&editor, &inc.id), Some((12, 20, 0)));
+    // Its own net, named anew; the pins on signals that stayed are left
+    // unconnected.
+    let net = module
+        .nets
+        .iter()
+        .find(|net| net.id == inc.conn["B"])
+        .unwrap();
+    assert_eq!(net.name, "one_1");
+    assert_eq!(one.conn["Y"], net.id);
+    assert_eq!(inc.conn.len(), 1, "{:?}", inc.conn);
+    let wire = module
+        .geometry
+        .wires
+        .iter()
+        .find(|wire| wire.net == net.id)
+        .unwrap();
+    assert_eq!(wire.path, [(8, 22), (12, 22)]);
+    // What was pasted is selected, to be moved.
+    let mut pasted = selection(&editor);
+    pasted.sort();
+    let mut wanted = vec![one.id.as_str(), inc.id.as_str(), wire.id.as_str()];
+    wanted.sort();
+    assert_eq!(pasted, wanted);
+    let problems = editor.problems();
+    assert!(
+        !problems
+            .iter()
+            .any(|problem| format!("{problem:?}").contains("one_1")),
+        "the copied net is drawn: {problems:?}"
+    );
+    // One step.
+    editor.undo();
+    assert_eq!(editor.module(), &before);
+    // Pasted again: a new copy each time.
+    assert!(editor.paste(&clip, true));
+    assert!(editor.paste(&clip, true));
+    assert_eq!(editor.module().instances.len(), 8);
+}
+
+#[test]
+fn duplicated_with_a_port() {
+    let mut editor = counter();
+    // The register and the clock port: the clock goes with it, as a new
+    // port, and so does its wire.
+    editor.select("u_reg");
+    editor.select_also("p_clk");
+    let before = editor.module().clone();
+    assert!(editor.duplicate(), "{:?}", editor.message());
+    let module = editor.module();
+    assert_eq!(module.ports.len(), 6);
+    let port = module.ports.last().unwrap().clone();
+    assert_eq!(
+        (port.name.as_str(), port.dir),
+        ("clk_1", creda_schem::model::Dir::In)
+    );
+    let reg = module
+        .instances
+        .iter()
+        .find(|instance| instance.of == "reg" && instance.id != "u_reg")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        reg.conn,
+        BTreeMap::from([("CLK".to_owned(), port.id.clone())])
+    );
+    assert_eq!(reg.note, "reset wins over enable");
+    // Moved by the same amount, below and to the right.
+    let (port_at, reg_at) = (
+        place_of(&editor, &port.id).unwrap(),
+        place_of(&editor, &reg.id).unwrap(),
+    );
+    let by = (port_at.0 - 2, port_at.1 - 10);
+    assert!(by.0 > 0 && by.0 == by.1, "{by:?}");
+    assert_eq!((reg_at.0 - 22, reg_at.1 - 7), by);
+    let wire = module
+        .geometry
+        .wires
+        .iter()
+        .find(|wire| wire.net == port.id)
+        .unwrap();
+    assert_eq!(wire.path[0], (2 + by.0, 10 + by.1));
+    editor.undo();
+    assert_eq!(editor.module(), &before);
+
+    // With nothing in the way, two grid squares down and right.
+    editor.set_tool(Tool::Place("not".into()));
+    editor.pointer_move(at(50.0, 30.0).0, at(50.0, 30.0).1);
+    click(&mut editor, at(50.0, 30.0));
+    let lone = selection(&editor)[0].to_owned();
+    let was = place_of(&editor, &lone).unwrap();
+    assert!(editor.duplicate());
+    let copy = selection(&editor)[0].to_owned();
+    assert_eq!(
+        place_of(&editor, &copy),
+        Some((was.0 + 2, was.1 + 2, was.2))
+    );
+}
+
+#[test]
+fn nothing_selected_is_nothing_to_copy() {
+    let mut editor = counter();
+    assert_eq!(editor.copy(), None);
+    assert_eq!(editor.message(), Some("select something to copy"));
+    assert!(!editor.duplicate());
+    assert_eq!(editor.message(), Some("select something to duplicate"));
+}

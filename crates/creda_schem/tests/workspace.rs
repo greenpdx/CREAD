@@ -968,3 +968,24 @@ fn the_commands_hold_a_probe_with_a_way_to_what_it_is_on() {
         .unwrap();
     top.apply(&remove).unwrap();
 }
+
+#[test]
+fn copied_in_one_module_and_pasted_in_another() {
+    let mut work = open(&levels());
+    assert!(!work.can_paste());
+    assert!(work.key("v", true, false));
+    assert_eq!(work.message(), Some("nothing has been copied"));
+    work.edit(|editor| editor.select("u_and"));
+    assert!(work.key("c", true, false));
+    assert_eq!(work.message(), Some("copied 1 thing"));
+    assert!(work.can_paste());
+    work.enter("u_big").unwrap();
+    let before = work.editor().module().instances.len();
+    assert!(work.key("v", true, false));
+    let module = work.editor().module();
+    assert_eq!(module.instances.len(), before + 1);
+    assert!(module.instances.iter().any(|instance| instance.of == "and"));
+    // One undo takes it back.
+    work.undo();
+    assert_eq!(work.editor().module().instances.len(), before);
+}

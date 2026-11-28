@@ -37,6 +37,40 @@ pub const DRAG: f64 = 4.0;
 
 type Point = (i32, i32);
 
+/// What was copied: instances and ports with where they were, the nets
+/// that went wholly with them, and the wires of what went. A pin on a
+/// signal that did not go is left unconnected in a copy.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Clip {
+    ports: Vec<(Port, (i32, i32, u16))>,
+    nets: Vec<Net>,
+    instances: Vec<(Instance, (i32, i32, u16))>,
+    wires: Vec<Wire>,
+}
+
+impl Clip {
+    /// How many instances, ports and wires it holds.
+    pub fn len(&self) -> usize {
+        self.ports.len() + self.instances.len() + self.wires.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The corner above and left of all of it.
+    fn corner(&self) -> Point {
+        let places = self.ports.iter().map(|(_, place)| (place.0, place.1));
+        let places = places.chain(self.instances.iter().map(|(_, place)| (place.0, place.1)));
+        let points = self.wires.iter().flat_map(|wire| wire.path.iter().copied());
+        places
+            .chain(points)
+            .fold((i32::MAX, i32::MAX), |corner, point| {
+                (corner.0.min(point.0), corner.1.min(point.1))
+            })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Tool {
     /// Press to select, drag what is selected to move it.
@@ -625,6 +659,248 @@ impl Editor {
             .map(|number| format!("{stem}{number}"))
             .find(|name| !taken.contains(name.as_str()))
             .expect("a number is free")
+    }
+
+    /// What is selected, as a clip to paste; none, with why, if nothing
+    /// that can be is.
+    pub fn copy(&mut self) -> Option<Clip> {
+        let module = self.document.module();
+        let places = &module.geometry.places;
+        let place = |id: &str| {
+            places
+                .iter()
+                .find(|place| place.of == id)
+                .map(|place| (place.x, place.y, place.rot))
+        };
+        let selected = |id: &str| self.selection.contains(id);
+        // Every instance with a pin on the signal is going.
+        let all_pins_go = |signal: &str| {
+            module
+                .instances
+                .iter()
+                .filter(|instance| instance.conn.values().any(|on| on == signal))
+                .all(|instance| selected(&instance.id))
+        };
+        let has_pins = |signal: &str| {
+            module.instances.iter().any(|instance| {
+                selected(&instance.id) && instance.conn.values().any(|on| on == signal)
+            })
+        };
+        let ports: Vec<(Port, (i32, i32, u16))> = module
+            .ports
+            .iter()
+            .filter(|port| selected(&port.id))
+            .filter_map(|port| Some((port.clone(), place(&port.id)?)))
+            .collect();
+        let wire_selected = |net: &str| {
+            module
+                .geometry
+                .wires
+                .iter()
+                .any(|wire| wire.net == net && selected(&wire.id))
+        };
+        let nets: Vec<Net> = module
+            .nets
+            .iter()
+            .filter(|net| all_pins_go(&net.id) && (has_pins(&net.id) || wire_selected(&net.id)))
+            .cloned()
+            .collect();
+        let goes = |signal: &str| {
+            ports.iter().any(|(port, _)| port.id == signal)
+                || nets.iter().any(|net| net.id == signal)
+        };
+        let instances: Vec<(Instance, (i32, i32, u16))> = module
+            .instances
+            .iter()
+            .filter(|instance| selected(&instance.id))
+            .filter_map(|instance| {
+                let mut instance = instance.clone();
+                instance.conn.retain(|_, signal| goes(signal));
+                let at = place(&instance.id)?;
+                Some((instance, at))
+            })
+            .collect();
+        let wires: Vec<Wire> = module
+            .geometry
+            .wires
+            .iter()
+            .filter(|wire| goes(&wire.net) && (selected(&wire.id) || all_pins_go(&wire.net)))
+            .cloned()
+            .collect();
+        let clip = Clip {
+            ports,
+            nets,
+            instances,
+            wires,
+        };
+        if clip.is_empty() {
+            self.message = Some("select something to copy".to_owned());
+            return None;
+        }
+        Some(clip)
+    }
+
+    /// Puts down a copy of a clip, with new IDs and names, as one step,
+    /// and selects it. With `at` its corner is there, at the pointer;
+    /// without, it is a little below and right of where it was copied
+    /// from. Where it would land on something, it is moved on down.
+    pub fn paste(&mut self, clip: &Clip, at_pointer: bool) -> bool {
+        if clip.is_empty() {
+            self.message = Some("nothing has been copied".to_owned());
+            return false;
+        }
+        // New IDs and names, for everything at once.
+        let mut ids: BTreeMap<Id, Id> = BTreeMap::new();
+        let mut taken: Vec<Id> = Vec::new();
+        let old: Vec<(char, Id)> = clip
+            .ports
+            .iter()
+            .map(|(port, _)| ('p', port.id.clone()))
+            .chain(clip.nets.iter().map(|net| ('n', net.id.clone())))
+            .chain(
+                clip.instances
+                    .iter()
+                    .map(|(instance, _)| ('u', instance.id.clone())),
+            )
+            .chain(clip.wires.iter().map(|wire| ('w', wire.id.clone())))
+            .collect();
+        for (kind, id) in old {
+            let new = self.new_id(kind, &taken);
+            taken.push(new.clone());
+            ids.insert(id, new);
+        }
+        let module = self.document.module();
+        let mut signal_names: Vec<String> = module
+            .ports
+            .iter()
+            .map(|port| port.name.clone())
+            .chain(module.nets.iter().map(|net| net.name.clone()))
+            .collect();
+        let mut instance_names: Vec<String> = module
+            .instances
+            .iter()
+            .map(|instance| instance.name.clone())
+            .collect();
+        let mut signal_name = |name: &str| {
+            let new = Self::new_name(&format!("{name}_"), signal_names.iter().map(String::as_str));
+            signal_names.push(new.clone());
+            new
+        };
+        let ports: Vec<(Port, (i32, i32, u16))> = clip
+            .ports
+            .iter()
+            .map(|(port, place)| {
+                let port = Port {
+                    id: ids[&port.id].clone(),
+                    name: signal_name(&port.name),
+                    ..port.clone()
+                };
+                (port, *place)
+            })
+            .collect();
+        let nets: Vec<Net> = clip
+            .nets
+            .iter()
+            .map(|net| Net {
+                id: ids[&net.id].clone(),
+                name: signal_name(&net.name),
+                ..net.clone()
+            })
+            .collect();
+        let instances: Vec<(Instance, (i32, i32, u16))> = clip
+            .instances
+            .iter()
+            .map(|(instance, place)| {
+                let name = Self::new_name(&instance.of, instance_names.iter().map(String::as_str));
+                instance_names.push(name.clone());
+                let instance = Instance {
+                    id: ids[&instance.id].clone(),
+                    name,
+                    conn: instance
+                        .conn
+                        .iter()
+                        .map(|(pin, signal)| (pin.clone(), ids[signal].clone()))
+                        .collect(),
+                    ..instance.clone()
+                };
+                (instance, *place)
+            })
+            .collect();
+        let count = module.ports.len();
+        let group = |by: Point| {
+            let mut group = Vec::new();
+            for (index, (port, place)) in ports.iter().enumerate() {
+                group.push(Command::AddPort {
+                    index: count + index,
+                    port: port.clone(),
+                });
+                group.push(Command::SetPlace {
+                    of: port.id.clone(),
+                    place: Some((place.0 + by.0, place.1 + by.1, place.2)),
+                });
+            }
+            for net in &nets {
+                group.push(Command::AddNet { net: net.clone() });
+            }
+            for (instance, place) in &instances {
+                group.push(Command::AddInstance {
+                    instance: instance.clone(),
+                });
+                group.push(Command::SetPlace {
+                    of: instance.id.clone(),
+                    place: Some((place.0 + by.0, place.1 + by.1, place.2)),
+                });
+            }
+            for wire in &clip.wires {
+                group.push(Command::AddWire {
+                    wire: Wire {
+                        id: ids[&wire.id].clone(),
+                        net: ids[&wire.net].clone(),
+                        path: wire
+                            .path
+                            .iter()
+                            .map(|(x, y)| (x + by.0, y + by.1))
+                            .collect(),
+                        hand: wire.hand,
+                    },
+                });
+            }
+            group
+        };
+        let start = if at_pointer {
+            let (corner, pointer) = (clip.corner(), self.grid(self.pointer));
+            (pointer.0 - corner.0, pointer.1 - corner.1)
+        } else {
+            (2, 2)
+        };
+        let step = if at_pointer { (0, 2) } else { (2, 2) };
+        let groups: Vec<Vec<Command>> = (0..20)
+            .map(|n| group((start.0 + step.0 * n, start.1 + step.1 * n)))
+            .collect();
+        if self.apply_first(groups.clone()).is_none() {
+            // Said why, as the first place was refused.
+            self.apply(&groups[0]);
+            return false;
+        }
+        self.state = State::Idle;
+        self.set_tool(Tool::Select);
+        self.selection = ids
+            .iter()
+            .filter(|(old, _)| !clip.nets.iter().any(|net| net.id == **old))
+            .map(|(_, new)| new.clone())
+            .collect();
+        true
+    }
+
+    /// Puts down a copy of what is selected, beside it.
+    pub fn duplicate(&mut self) -> bool {
+        match self.copy() {
+            Some(clip) => self.paste(&clip, false),
+            None => {
+                self.message = Some("select something to duplicate".to_owned());
+                false
+            }
+        }
     }
 
     /// After something was put down: it is selected, to be moved or

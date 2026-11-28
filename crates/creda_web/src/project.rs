@@ -1068,6 +1068,8 @@ impl Project {
         if any {
             items.push(item("Rotate", "r", false, false, "R", editor.turnable()));
             items.push(item("Delete", "Delete", false, false, "Del", true));
+            items.push(item("Copy", "c", true, false, "Ctrl+C", true));
+            items.push(item("Duplicate", "d", true, false, "Ctrl+D", true));
             if self.work.enterable() {
                 items.push(item("Go into", "Enter", false, false, "Enter", true));
             }
@@ -1080,6 +1082,14 @@ impl Project {
         if self.work.path().is_some_and(|path| !path.is_empty()) {
             items.push(item("Go up", "u", false, false, "U", true));
         }
+        items.push(item(
+            "Paste",
+            "v",
+            true,
+            false,
+            "Ctrl+V",
+            self.work.can_paste(),
+        ));
         items.push(item(
             "Undo",
             "z",

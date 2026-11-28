@@ -1,6 +1,7 @@
 // The menu of a right click, in a headless browser: what is under the
 // pointer is selected for it, its items are what can be done to that,
-// each does what its key does, and it goes away as a menu should.
+// each does what its key does, and it goes away as a menu should. What
+// is selected is copied, pasted and duplicated, from it and by keys.
 //
 //   node tests/menu.mjs [screenshot.png]      after `npm run build`
 
@@ -85,7 +86,7 @@ try {
 
   await right(16, 4.5);
   expect("a right click selects what is under it", (await status()).selection, first);
-  expect("the items for an instance", await items(), ["Rotate", "Delete", "-", "Undo", "Redo (off)", "Show everything"]);
+  expect("the items for an instance", await items(), ["Rotate", "Delete", "Copy", "Duplicate", "-", "Paste (off)", "Undo", "Redo (off)", "Show everything"]);
   if (screenshot) {
     await page.screenshot({ path: screenshot });
   }
@@ -96,7 +97,7 @@ try {
   expect("and it can be undone", (await status()).canUndo, true);
   await right(30, 20);
   expect("on nothing, nothing is selected", (await status()).selection, []);
-  expect("the items for nothing", await items(), ["Undo", "Redo (off)", "Show everything"]);
+  expect("the items for nothing", await items(), ["Paste (off)", "Undo", "Redo (off)", "Show everything"]);
   await choose("Undo");
   await press(16, 4.5);
   expect("Undo from the menu turns it back", (await picture()) === before, true);
@@ -143,11 +144,50 @@ try {
   await right(3.2, 4);
   const port = (await status()).selection;
   expect("a port selected", port.length === 1 && port[0] !== first[0] && port[0] !== second[0], true);
-  expect("the items for a port", await items(), ["Rotate (off)", "Delete", "Probe", "-", "Undo", "Redo", "Show everything"]);
+  expect("the items for a port", await items(), ["Rotate (off)", "Delete", "Copy", "Duplicate", "Probe", "-", "Paste (off)", "Undo", "Redo", "Show everything"]);
   await choose("Probe");
   await right(3.2, 4);
   expect("probed, the menu takes it away", (await items()).includes("Remove probe"), true);
   await page.keyboard.press("Escape");
+
+  // ---- Copy, paste and duplicate ----
+
+  await right(30, 20);
+  expect("nothing copied, Paste cannot be chosen", (await items()).includes("Paste (off)"), true);
+  await page.keyboard.press("Escape");
+  await right(16, 12.5);
+  const instances = (await status()).instances;
+  expect("the items for an instance, with copying", await items(), ["Rotate", "Delete", "Copy", "Duplicate", "-", "Paste (off)", "Undo", "Redo (off)", "Show everything"]);
+  await choose("Copy");
+  expect("copying says so", (await status()).message, "copied 1 thing");
+  await right(30, 20);
+  await choose("Paste");
+  const pasted = await status();
+  expect("pasted where the menu was asked for", pasted.instances, instances + 1);
+  expect("and what was pasted is selected", pasted.selection.length === 1 && pasted.selection[0] !== second[0], true);
+  await page.mouse.move(...(await point(30, 26)));
+  await page.keyboard.press("Control+v");
+  await settled();
+  expect("Ctrl+V pastes where the pointer is", (await status()).instances, instances + 2);
+  await press(16, 12.5);
+  await page.keyboard.press("Control+d");
+  await settled();
+  const duplicated = await status();
+  expect("Ctrl+D duplicates", duplicated.instances, instances + 3);
+  expect("and selects the copy", duplicated.selection.length === 1 && duplicated.selection[0] !== second[0], true);
+  await press(16, 12.5);
+  await press(3.2, 4, { shift: true });
+  await page.keyboard.press("Control+c");
+  await settled();
+  expect("an instance and a port copied", (await status()).message, "copied 2 things");
+  await right(16, 12.5);
+  await choose("Duplicate");
+  expect("Duplicate from the menu", (await status()).instances, instances + 4);
+  for (let step = 0; step < 4; step += 1) {
+    await page.keyboard.press("Control+z");
+  }
+  await settled();
+  expect("each was one step", (await status()).instances, instances);
 
   // ---- With a tool in hand, the right button gives it up, as before ----
 

@@ -124,6 +124,8 @@ pub struct Workspace {
     /// project's own: placing one copies it into the project, with any
     /// it holds, unless the project has one of that name already.
     library: BTreeMap<String, Module>,
+    /// What was last copied, from any module, to paste into any.
+    clip: Option<crate::editor::Clip>,
 }
 
 impl Workspace {
@@ -168,6 +170,7 @@ impl Workspace {
             undone: Vec::new(),
             counts: BTreeMap::new(),
             message: None,
+            clip: None,
             library: library.clone(),
         };
         let mut modules: BTreeMap<&str, &Module> = project
@@ -377,6 +380,33 @@ impl Workspace {
                     }
                     None => false,
                 }
+            }
+            // Copy, paste and duplicate. What is copied stays to be
+            // pasted into any module.
+            ("c" | "C", true) if !shift => match self.edit(Editor::copy) {
+                Some(clip) => {
+                    self.message = Some(match clip.len() {
+                        1 => "copied 1 thing".to_owned(),
+                        many => format!("copied {many} things"),
+                    });
+                    self.clip = Some(clip);
+                    true
+                }
+                None => true,
+            },
+            ("v" | "V", true) if !shift => {
+                match self.clip.clone() {
+                    Some(clip) => self.edit(|editor| editor.paste(&clip, true)),
+                    None => {
+                        self.message = Some("nothing has been copied".to_owned());
+                        false
+                    }
+                };
+                true
+            }
+            ("d" | "D", true) if !shift => {
+                self.edit(Editor::duplicate);
+                true
             }
             ("u" | "U", false) if !self.editor().wiring() => self.leave(),
             // Inside an instance a probe is the top module's, on this
@@ -869,6 +899,11 @@ impl Workspace {
         });
         self.view = inside;
         self.show(&of)
+    }
+
+    /// Whether something has been copied, to be pasted.
+    pub fn can_paste(&self) -> bool {
+        self.clip.is_some()
     }
 
     /// Whether the one instance selected can be gone into: it is of a
