@@ -262,6 +262,7 @@ dependencies = [
  "creda_core",
  "creda_schem",
  "creda_sim",
+ "creda_verilog",
  "creda_wave",
  "ron",
  "serde",

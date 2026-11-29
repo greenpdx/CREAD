@@ -606,6 +606,39 @@ impl Session {
         Ok(())
     }
 
+    /// Back to time zero, the inputs driven as given from the start (a
+    /// value, or a clock's period), before anything settles: a register
+    /// with an asynchronous reset sees no reset the drives do not give
+    /// it. Inputs not given keep what drives them.
+    pub fn start_with(
+        &mut self,
+        values: &[(String, Value)],
+        clocks: &[(String, u64)],
+    ) -> Result<(), String> {
+        for (name, value) in values {
+            let number = self.input(name)?;
+            if value.width() != self.inputs[number].width {
+                return Err(format!(
+                    "`{name}` is {} bits wide and the value is {}",
+                    self.inputs[number].width,
+                    value.width()
+                ));
+            }
+            self.inputs[number].drive = Drive::Value(value.clone());
+        }
+        for (name, period) in clocks {
+            let number = self.input(name)?;
+            if self.inputs[number].width != 1 || *period < 2 || !period.is_multiple_of(2) {
+                return Err(format!("`{name}` cannot be a clock of period {period}"));
+            }
+            self.inputs[number].drive = Drive::Clock {
+                period: *period,
+                since: 0,
+            };
+        }
+        self.reset(self.power_up)
+    }
+
     /// Everything done so far: played again on the same project, it
     /// gives the same values at every instant.
     pub fn bench(&self) -> Bench {

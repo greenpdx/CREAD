@@ -153,7 +153,7 @@ fn verilog() -> Result<()> {
 fn blocks() -> Result<()> {
     // The blocks; the conditions and values of state machines, and the
     // machines; and the protocols of the library, put to work.
-    for test in ["blocks", "conditions", "fsm", "protocols"] {
+    for test in ["blocks", "conditions", "fsm", "protocols", "testbench"] {
         run(cargo().args([
             "test",
             "--quiet",

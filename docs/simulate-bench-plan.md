@@ -1,6 +1,6 @@
 # Plan: inputs set where they are seen, and a testbench written in the page
 
-Status: V1 done (Verilog read and written). Order: V2 (the testbench), V3, S1, then V4, V5 to V7, and S2.
+Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played). Order: V3, S1, then V4, V5 to V7, and S2.
 
 Asked for: inputs set on the display, on the sheet and in the waveform; and a testbench
 script written, run and checked in the page. (This is item 1 of `user-list.md`, the
@@ -128,6 +128,67 @@ anything: nothing follows one on its line.
 ### V2: the testbench played
 
 S3, below, on the reader: the testbench's syntax tree played on the project's simulation.
+
+### V2: done
+
+`creda_live::testbench::play(project, name, text, options)`: the file read by
+`creda_verilog`, made into a program (`testbench/program.rs`), and run on the project's
+`Session` (`testbench/machine.rs`). `creda play PROJECT tb.v` runs one from the command
+line: what it prints on standard output, what failed on standard error with
+`file:line: at time T`, the VCD its `$dumpfile` names (or `--vcd`), `--plusarg
++name=value` as `vvp` takes them, `--limit`; exit with failure if anything failed.
+
+- **The design** is the module placed whose name is the project's top: by named ports or
+  in order. Its inputs are given what the testbench drives them with (any expression of
+  its `reg`s, Z if not connected), from the start: the session starts with them, so a
+  reset given by an edge is not given by the start (`Session::start_with`). Its outputs
+  are `wire`s; `dut.inner.x` reads a wire inside.
+- **A clock** `always #h clk = ~clk;`, with `clk` a 1-bit `reg` starting at 0, given
+  nothing else, driving an input: the session's own clock of period 2h. Any other way of
+  writing a clock runs as a process.
+- **In an instant,** as Verilog orders it: every process able to go goes until it
+  waits; what the design is given it is given, and it settles; events and `wait`s that
+  now hold wake their processes; when nothing more is active, what waited `#0` goes on;
+  then nonblocking assignments land. Then time moves to the next delay's end, a delayed
+  nonblocking assignment, or (if anything waits on an event) the next clock edge. A
+  clock with nothing left to wake runs on to the limit, as Icarus would run for ever.
+- **Taken:** `reg`, `wire`, `integer`, `time`, `logic`, `bit`, `int` and kin, signed or
+  not, ranges either way round, arrays; `parameter`, `localparam`; `assign` to a wire;
+  `initial`, `always`; `begin`/`end`; `=`, `<=`, `+=` and kin, `++`; delays inside an
+  assignment; `if`, `case`, `casez`, `casex`, `for`, `while`, `do`, `repeat`, `forever`,
+  `break`, `continue`; `#`, `@(posedge|negedge|...)`, `@name`, `wait`, `->`; tasks
+  (inputs, outputs, inouts) and functions; every operator, by Verilog's rules of width,
+  sign, X and Z; `$display`/`$write`/`$strobe`/`$monitor` and their `b`/`h`/`o` kin with
+  Icarus's formats (`%d %h %x %o %b %s %c %t %m %%`, widths, `-`, `0`); `$time`,
+  `$stime`, `$random` (IEEE's, as Icarus has it, with or without a seed), `$signed`,
+  `$unsigned`, `$clog2`, `$bits`, `$test$plusargs`, `$value$plusargs`; `$finish`,
+  `$stop`, `$error`, `$fatal`, `$warning`, `$info`; `$dumpfile` (its name a string or a
+  variable), `$dumpvars` and kin (the whole run is kept anyway).
+- **Not taken, said with its line:** `fork`, `disable`, `force`/`release`, `$readmemh`
+  (yet), real numbers and delays of part of a unit, `@*`, `generate`, gates, more than one
+  instance, any other module placed.
+- **Failures:** `$error`, `$fatal`, a `$display` begun `FAIL` or `ERROR`, the limit
+  reached before `$finish`, and a loop that never waits (stopped after a set number of
+  steps in one instant); each with its time and line.
+
+| Check | Where |
+| --- | --- |
+| The seven testbenches of `tests/designs` with drawn projects (alu_demo, counter, fsm, levels, mini_alu, regfile, vblock), played on the drawings: each prints its `expect.log` exactly, with no failure, to `$finish` | `cargo test -p creda_live --test testbench` |
+| The same seven, powered up to X and to zero: every port at every instant as in Icarus's runs (`target/ref/*/ref.vcd`, `ref_zero.vcd`) | same |
+| A testbench of the parts of Verilog a testbench uses (`tests/benches/mini_alu_features.v`, about 60 lines printed: formats, arithmetic signed and not, X and Z, selects, loops, cases, tasks, functions, arrays, the design read, `$random`, delays, nonblocking and `#0`, events, `wait`, `$strobe`, `$monitor`), played here and under Icarus with the design's Verilog: the same, line for line | same, ignored by a plain run; in `ci` |
+| A testbench as one is written (`top u(...)`, `#1000 $finish`, `$dumpfile`): run to `$finish`, its clock the session's, its count where it should be; a clock written another way | same |
+| Failures with time and line: `$error`, `FAIL`, the limit, a loop that never waits; what cannot be played with its place: another module placed, a port not there, an output to a `reg`, a name not declared, a wire given a value, `fork`, `$readmemh`, a delay of part of a unit, Verilog that does not read, no testbench | same |
+| `creda play` on the counter's testbench: its `expect.log` on standard output, the VCD its `$dumpfile` names; one that fails says where and when and exits with failure | `cargo test -p creda_cli` |
+| By hand: all seven through `creda play`, their VCDs compared by `creda same` with Icarus's | |
+
+Deliberate breaks: 27. Twenty caught at once; seven missed, each a part the features
+testbench did not have: `0 & x`, a remainder by a negative number, a narrow value compared
+with a wide one, `casez` with X in its subject, a nonblocking swap, a rising edge from X,
+and `$monitor` shown only when what it shows changes. Each added to the testbench, Icarus
+checking them; doing so found two things wrong, now right: `$monitor` compared its text,
+time and all, so would have shown at every instant; and what waited `#0` went on after
+nonblocking assignments landed, where Verilog has it go on before. Caught now, and two
+more breaks of those caught.
 
 ### V3: Verilog in the page
 

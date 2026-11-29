@@ -12,6 +12,7 @@ pub mod bench;
 pub mod cover;
 pub mod history;
 pub mod session;
+pub mod testbench;
 pub mod vcd;
 pub mod wave;
 

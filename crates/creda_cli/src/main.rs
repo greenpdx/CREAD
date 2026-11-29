@@ -55,16 +55,27 @@ enum Command {
         #[command(flatten)]
         run: Run,
     },
-    /// Simulate a project, playing a bench file: what was done to each
-    /// input of the top module, and when.
+    /// Simulate a project, playing a bench: a file the editor saved of
+    /// what was done to each input of the top module, and when; or a
+    /// testbench in Verilog (`.v` or `.sv`) that places the top. A
+    /// testbench prints what it prints, writes the VCD its `$dumpfile`
+    /// names, and exits with failure if it failed (`$error`, `$fatal`,
+    /// or a `$display` begun `FAIL` or `ERROR`) or did not reach
+    /// `$finish`.
     Play {
         /// The project folder, which holds `creda.toml`.
         project: PathBuf,
-        /// The bench file, as the editor saves it.
+        /// The bench file, as the editor saves it, or a testbench.
         bench: PathBuf,
         /// Write the waveforms of the top module to this VCD file.
         #[arg(long)]
         vcd: Option<PathBuf>,
+        /// A testbench's `+name=value` argument, as `vvp` takes them.
+        #[arg(long = "plusarg", value_name = "+NAME=VALUE")]
+        plusargs: Vec<String>,
+        /// The latest time a testbench may reach without `$finish`.
+        #[arg(long, default_value_t = 100_000_000)]
+        limit: u64,
     },
     /// Compare a VCD file of a project's top module, as `play` and the
     /// editor write them, with a reference VCD: every port, at every
@@ -310,7 +321,18 @@ fn main() -> ExitCode {
             project,
             bench,
             vcd,
-        } => project::play(&project, &bench, vcd.as_deref()),
+            plusargs,
+            limit,
+        } => {
+            if bench
+                .extension()
+                .is_some_and(|ext| ext == "v" || ext == "sv")
+            {
+                project::play_testbench(&project, &bench, vcd.as_deref(), plusargs, limit)
+            } else {
+                project::play(&project, &bench, vcd.as_deref())
+            }
+        }
         Command::Same {
             project,
             vcd,

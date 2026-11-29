@@ -382,3 +382,53 @@ fn a_state_machine_is_kept_in_format_6_and_checked() {
         TOGGLE_FSM
     );
 }
+
+/// The repository's counter project, as `creda play` takes it.
+fn counter_project() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/counter")
+}
+
+#[test]
+fn play_runs_a_testbench_in_verilog() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("play_testbench");
+    fs::create_dir_all(&dir).unwrap();
+    let bench = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/designs/counter/tb.v");
+    let vcd = dir.join("counter.vcd");
+    let plusarg = format!("+vcd={}", vcd.display());
+    let project = counter_project();
+    let (ok, out, err) = creda(&[
+        "play",
+        project.to_str().unwrap(),
+        bench.to_str().unwrap(),
+        "--plusarg",
+        &plusarg,
+    ]);
+    assert!(ok, "{err}");
+    let expected = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/designs/counter/expect.log"),
+    )
+    .unwrap();
+    assert_eq!(out, expected);
+    assert!(
+        err.ends_with("passed, to `$finish` at time 2610\n"),
+        "{err}"
+    );
+    // The waveform its `$dumpfile` named, of the top, to the end.
+    let written = fs::read_to_string(&vcd).unwrap();
+    assert!(written.contains("$scope module counter $end"));
+    assert!(written.ends_with("#2610\n"));
+
+    // One that fails says where and when, and exits with failure.
+    let failing = dir.join("failing.v");
+    fs::write(
+        &failing,
+        "module tb;\nreg clk = 0, rst = 1, en = 0;\nwire [7:0] q;\nalways #5 clk = ~clk;\n\
+         counter dut (.clk(clk), .rst(rst), .en(en), .q(q));\n\
+         initial begin\n  #20 if (q !== 8'd1) $error(\"q is %0d\", q);\n  $finish;\nend\nendmodule\n",
+    )
+    .unwrap();
+    let (ok, out, err) = creda(&["play", project.to_str().unwrap(), failing.to_str().unwrap()]);
+    assert!(!ok);
+    assert_eq!(out, "ERROR: q is 0\n");
+    assert!(err.contains("failing.v:7: at time 20: q is 0"), "{err}");
+}

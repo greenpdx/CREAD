@@ -126,6 +126,74 @@ pub fn play(dir: &Path, bench: &Path, vcd: Option<&Path>) -> Result<(), String> 
     Ok(())
 }
 
+/// Plays a testbench in Verilog on a project: prints what it prints, and
+/// what failed; writes the VCD its `$dumpfile` names (or `vcd`).
+pub fn play_testbench(
+    dir: &Path,
+    bench: &Path,
+    vcd: Option<&Path>,
+    plusargs: Vec<String>,
+    limit: u64,
+) -> Result<(), String> {
+    let (_, project) = read(dir)?;
+    let text =
+        fs::read_to_string(bench).map_err(|error| format!("{}: {error}", bench.display()))?;
+    let zero = fs::read_to_string(dir.join("creda.toml"))
+        .ok()
+        .and_then(|text| file::read_project_file(&text).ok())
+        .is_some_and(|file| file.power_up.as_deref() == Some("zero"));
+    let options = creda_live::testbench::Options {
+        power_up: if zero {
+            creda_sim::PowerUp::Zero
+        } else {
+            creda_sim::PowerUp::X
+        },
+        limit,
+        plusargs,
+        ..creda_live::testbench::Options::default()
+    };
+    let name = bench.display().to_string();
+    let run = creda_live::testbench::play(&project, &name, &text, &options)
+        .map_err(|problems| problems.join("\n"))?;
+    print!("{}", run.log());
+    let path = vcd
+        .map(Path::to_path_buf)
+        .or_else(|| run.dumpfile.as_ref().map(std::path::PathBuf::from));
+    if let Some(path) = path {
+        let named = |error: std::io::Error| format!("{}: {error}", path.display());
+        let file = fs::File::create(&path).map_err(named)?;
+        creda_live::vcd::export(&run.session, &project.top, std::io::BufWriter::new(file))
+            .map_err(named)?;
+    }
+    let mut said = Vec::new();
+    for failure in &run.failures {
+        let place = if failure.line > 0 {
+            format!("{name}:{}: ", failure.line)
+        } else {
+            format!("{name}: ")
+        };
+        said.push(format!(
+            "{place}at time {}: {}",
+            failure.time, failure.message
+        ));
+    }
+    if !run.finished && run.failures.is_empty() {
+        said.push(format!(
+            "{name}: ended at time {} with nothing more to do, before `$finish`",
+            run.session.time()
+        ));
+    }
+    if said.is_empty() {
+        eprintln!(
+            "{name}: passed, to `$finish` at time {}",
+            run.session.time()
+        );
+        Ok(())
+    } else {
+        Err(said.join("\n"))
+    }
+}
+
 /// Compares the ports of a project's top module in a VCD file with a
 /// reference; with `inside`, also every port and net of every instance
 /// below the top that the reference names by the same path.

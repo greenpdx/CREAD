@@ -10,6 +10,7 @@ publish.workspace = true
 creda_core.workspace = true
 creda_schem.workspace = true
 creda_sim.workspace = true
+creda_verilog.workspace = true
 creda_wave.workspace = true
 ron.workspace = true
 serde.workspace = true
