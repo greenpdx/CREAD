@@ -223,6 +223,7 @@ dependencies = [
  "creda_live",
  "creda_schem",
  "creda_sim",
+ "creda_synth",
  "creda_wave",
  "serde_json",
 ]
@@ -291,6 +292,17 @@ dependencies = [
  "creda_core",
  "creda_hdl",
  "proptest",
+]
+
+[[package]]
+name = "creda_synth"
+version = "0.1.0"
+dependencies = [
+ "creda_core",
+ "creda_hdl",
+ "creda_sim",
+ "creda_verilog",
+ "creda_wave",
 ]
 
 [[package]]

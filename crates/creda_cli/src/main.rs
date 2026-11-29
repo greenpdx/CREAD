@@ -261,7 +261,8 @@ enum FlowCommand {
 
 #[derive(Args)]
 struct Design {
-    /// A netlist written by Yosys `write_json`, or a project folder.
+    /// A netlist written by Yosys `write_json`, a project folder, or
+    /// Verilog (`.v`, `.sv`) made into a netlist by CReda without Yosys.
     netlist: PathBuf,
     /// Top module, if the netlist does not mark one.
     #[arg(long)]
@@ -502,6 +503,15 @@ fn load(path: &Path, top: Option<&str>) -> Result<Netlist, String> {
     }
     let at = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let text = fs::read_to_string(path).map_err(|e| at(&e))?;
+    if path
+        .extension()
+        .is_some_and(|ext| ext == "v" || ext == "sv")
+    {
+        let files = [(path.display().to_string(), text)];
+        let design =
+            creda_synth::synthesize(&files, top).map_err(|problems| problems.join("\n"))?;
+        return elaborate(&design).map_err(|e| at(&e));
+    }
     let design = creda_hdl::yosys_json::read(&text, top).map_err(|e| at(&e))?;
     elaborate(&design).map_err(|e| at(&e))
 }

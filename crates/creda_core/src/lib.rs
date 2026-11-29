@@ -8,6 +8,7 @@ pub mod cell;
 pub mod elab;
 pub mod ir;
 pub mod netlist;
+pub mod ops;
 pub mod value;
 
 pub use value::{Bit, Value};

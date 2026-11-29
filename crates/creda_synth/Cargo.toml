@@ -1,0 +1,19 @@
+[package]
+name = "creda_synth"
+description = "Verilog made into CReda's netlist without Yosys: elaborated, and its logic made into cells"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+creda_core.workspace = true
+creda_verilog.workspace = true
+
+[dev-dependencies]
+creda_hdl.workspace = true
+creda_wave.workspace = true
+creda_sim.workspace = true
+
+[lints]
+workspace = true

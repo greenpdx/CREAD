@@ -124,8 +124,9 @@ pub fn write_module(module: &Module) -> Result<String, WriteError> {
                 &Run::Net { index, low, width } => {
                     let (name, all, _) = named[index];
                     let name = identifier(name);
+                    // An escaped name keeps the space that ends it.
                     if low == 0 && width == all.len() {
-                        name.trim_end().to_owned()
+                        name
                     } else if width == 1 {
                         format!("{name}[{low}]")
                     } else {

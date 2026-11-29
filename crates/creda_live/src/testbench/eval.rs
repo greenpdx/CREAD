@@ -10,8 +10,8 @@
 use creda_core::Bit;
 use creda_core::value::Value;
 
-use super::bits;
 use super::program::{Node, X};
+use creda_core::ops as bits;
 
 pub trait Leaves {
     /// A value read: a variable, a word of an array, a wire of the

@@ -453,3 +453,38 @@ fn verilog_writes_the_drawing() {
     assert!(ok && written.is_empty(), "{err}");
     assert_eq!(fs::read_to_string(&file).unwrap(), out);
 }
+
+#[test]
+fn verilog_is_read_without_yosys() {
+    let (_, reference) = files("verilog_read", &reference('0'));
+    let dir = reference.parent().unwrap().to_owned();
+    let design = dir.join("inv.v");
+    fs::write(
+        &design,
+        "module inv (input a, output y);\n  assign y = ~a;\n endmodule\n",
+    )
+    .unwrap();
+    let (ok, out, err) = creda(&["info", design.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.contains("inv"), "{out}");
+    let (ok, out, err) = creda(&[
+        "compare",
+        design.to_str().unwrap(),
+        "--ref",
+        reference.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out}{err}");
+    // Verilog that cannot be read says where.
+    let broken = dir.join("broken.v");
+    fs::write(
+        &broken,
+        "module inv (input a, output y);\n  assign y = ;\nendmodule\n",
+    )
+    .unwrap();
+    let (ok, _, err) = creda(&["info", broken.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(
+        err.contains("broken.v:2:14: expected a value, not `;`"),
+        "{err}"
+    );
+}

@@ -11,12 +11,12 @@ use creda_core::Bit;
 use creda_core::value::Value;
 use creda_verilog::Sources;
 
-use super::bits;
 use super::eval::{Leaves, case_matches, eval, place};
 use super::format::{Arg, format};
 use super::program::{DArg, LVal, Node, Op, Program, VarKind, X};
 use super::{Entry, Failure};
 use crate::Session;
+use creda_core::ops as bits;
 
 /// Where an assignment lands: a variable's word, and bits of it.
 #[derive(Clone, Debug)]

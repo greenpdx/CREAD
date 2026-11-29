@@ -24,7 +24,6 @@
 //! line with its time and the line of the file that printed it; `$error`,
 //! `$fatal`, and a `$display` that begins `FAIL` or `ERROR` are failures.
 
-mod bits;
 mod eval;
 mod format;
 mod machine;

@@ -114,6 +114,8 @@ fn ci() -> Result<()> {
             "creda_schem",
             "-p",
             "creda_verilog",
+            "-p",
+            "creda_synth",
         ],
     ];
     for step in steps {
@@ -141,6 +143,16 @@ fn verilog() -> Result<()> {
         "--quiet",
         "--package",
         "creda_verilog",
+        "--",
+        "--include-ignored",
+        "--nocapture",
+    ]))?;
+    // And designs made into netlists by CReda, against Yosys's.
+    run(cargo().args([
+        "test",
+        "--quiet",
+        "--package",
+        "creda_synth",
         "--",
         "--include-ignored",
         "--nocapture",

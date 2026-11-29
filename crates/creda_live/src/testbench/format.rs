@@ -6,7 +6,7 @@
 use creda_core::Bit;
 use creda_core::value::Value;
 
-use super::bits;
+use creda_core::ops as bits;
 
 /// What `$display` is given, in order.
 pub enum Arg {

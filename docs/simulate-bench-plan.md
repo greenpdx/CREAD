@@ -1,6 +1,6 @@
 # Plan: inputs set where they are seen, and a testbench written in the page
 
-Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet), V4 done (drawings written as Verilog). Order: V5 to V7, and S2.
+Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet), V4 done (drawings written as Verilog), V5 done (Verilog made into a netlist without Yosys: elaboration and continuous logic). Order: V6, V7, and S2.
 
 Asked for: inputs set on the display, on the sheet and in the waveform; and a testbench
 script written, run and checked in the page. (This is item 1 of `user-list.md`, the
@@ -332,6 +332,50 @@ contents (`$readmemh`), and the page's import using it. Checked, each, by every 
 `tests/designs` read both ways, by Yosys and by CReda, and the two netlists simulated under
 the same testbench to the same log and the same values at every instant; picorv32 running
 its programs last.
+
+### V5: done
+
+`creda_synth::synthesize(files, top)`: Verilog sources read by `creda_verilog`, the top
+(given, or the module no other places) and every module under it made into a
+`creda_core::ir::Design` of the cells of Yosys's library, as Yosys's `read_verilog` and
+`scripts/elab.ys` make them. `creda info|sim|compare|...` take a `.v` or `.sv` file as
+the design, made so.
+
+- **Elaboration:** each module made once for each set of parameter values (named
+  `name#(P=v,...)` where given): parameters by name and in order, in the header or the
+  body, typed or not; `localparam`; constant functions run (loops, `if`, `case`, parts of
+  variables, `return`); ranges either way round; `generate` `for`, `if`, `case` and blocks,
+  named and not (`genblkN`), their nets named under them (`b[0].n`); ports the ANSI way and
+  the old; a net used and not declared a wire of one bit; `supply0`, `supply1`.
+- **Continuous logic:** `assign` (to a net, a bit or part of one, a concatenation) and a
+  wire's declaration assignment, each expression by Verilog's rules of width and sign, a
+  cell to an operator: `$add` to `$pow`, the shifts (`$sshr` signed), compares, `$eqx`,
+  logic, reductions, `$mux`; constants folded where every bit is one (by
+  `creda_core::ops`, moved there from the testbench); a select whose place is not known a
+  `$shiftx`; a power of two raised a shift, and to a small constant multiplications, as
+  Yosys makes them; gates (`and` to `xnor`, `buf`, `not`, `bufif`, `notif`); instances of
+  modules; `c ? a : 'bz` and `bufif` a `$tribuf`, several driving one net; a constant X
+  given to a cell a 0 (`setundef -zero`).
+- **Not yet, said with its line:** `always` and `initial` (V6), arrays (V7), `defparam`,
+  arrays of instances, names into other modules, a function called with what is not a
+  constant (V6).
+
+Found and put right on the way: `creda_hdl::verilog` dropped the space that ends an
+escaped name used whole in a connection, so Yosys could not read the netlist back.
+
+| Check | Where |
+| --- | --- |
+| The designs of `tests/designs` with no blocks of statements (loop_sr, mini_alu, tribus), made by CReda: simulated against Icarus's references of Yosys's netlist, powered up to X and to zero, every signal at every instant the same | `cargo test -p creda_synth --test designs`, in `ci` |
+| mini_alu, and two designs made for this (`tests/synth/arith`: every operator at widths and signs that differ, selects not known, a range not from 0; `tests/synth/structure`: parameters every way, constant functions, generate, the hierarchy, gates, supplies, a concatenation driven): Yosys proves CReda's netlist the same as its own (`equiv_make`, `equiv_simple`, `equiv_induct`). A loop of gates and tristates are simulated, not proved: Yosys's prover takes neither | same |
+| arith, structure and `tests/synth/powers` (powers every way, which Yosys's prover does not take): 300 random vectors, now and then an input all X, through Icarus running the Verilog and CReda simulating its netlist: every output the same, bit for bit | same |
+| The modules made for each set of values, generate's names, a net declared by use, constants folded and X a 0, tristates, a constant function run; what cannot be made said at its line and column | `tests/making.rs` |
+| `creda info` and `creda compare` on a `.v` file, against a reference; one that does not read says where | `cargo test -p creda_cli` |
+
+Deliberate breaks: 22. Seventeen caught at once; five missed, each a part the designs did
+not have: a compare whose right side is the wider, a select not known in a range not
+from 0, parameters given in order that differ from the defaults, `supply0`/`supply1`, and
+`!==` made as `!=` (the same but for X, which the vectors then never had). Each added; the
+vectors now give an input all X now and then, Icarus agreeing. Caught now.
 
 ## S3 (V2): the testbench, in Verilog
 

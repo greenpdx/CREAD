@@ -4,13 +4,12 @@
 
 use std::collections::HashMap;
 
-use creda_core::Bit;
 use creda_core::value::Value;
 use creda_verilog::Span;
 use creda_verilog::ast::{self, DeclKind, Dim, Event, ExprKind, ItemKind, Ports, StmtKind, Timing};
 
-use super::bits;
 use super::format::unquote;
+use creda_core::ops as bits;
 
 /// An expression made ready: what it reads resolved, its own width and
 /// signedness worked out as Verilog's rules have them.
@@ -291,99 +290,6 @@ fn time_unit(text: &str) -> Option<i32> {
         _ => return None,
     };
     Some(base + power)
-}
-
-/// A number as written, as a value and whether it is signed.
-pub fn number(text: &str) -> Option<(Value, bool)> {
-    let text = text.replace('_', "");
-    let Some(quote) = text.find('\'') else {
-        // A plain decimal: 32 bits at least, signed.
-        let value: u128 = text.parse().ok()?;
-        let width = (128 - value.leading_zeros()).max(32);
-        let words = vec![value as u64, (value >> 64) as u64];
-        return Some((
-            bits::resize(&bits::from_words(128, words), width, false),
-            true,
-        ));
-    };
-    let size = &text[..quote];
-    let rest = &text[quote + 1..];
-    // `'0`, `'1`, `'x`, `'z`: every bit so.
-    if rest.len() == 1 && size.is_empty() {
-        let bit = Bit::from_char(rest.chars().next()?)?;
-        let bit = if rest == "1" { Bit::One } else { bit };
-        return Some((Value::filled(1, bit), false));
-    }
-    let (signed, rest) = match rest.strip_prefix(['s', 'S']) {
-        Some(rest) => (true, rest),
-        None => (false, rest),
-    };
-    let base = rest.chars().next()?.to_ascii_lowercase();
-    let digits = rest[1..].to_ascii_lowercase();
-    let per = match base {
-        'b' => 1,
-        'o' => 3,
-        'h' => 4,
-        'd' => 0,
-        _ => return None,
-    };
-    let mut bits_: Vec<Bit> = Vec::new();
-    if per == 0 {
-        if let Some(bit) = digits
-            .chars()
-            .next()
-            .and_then(Bit::from_char)
-            .filter(|_| digits.len() == 1 && !digits.starts_with(['0', '1']))
-        {
-            bits_ = vec![bit; 32];
-        } else {
-            let value: u128 = digits.parse().ok()?;
-            for at in 0..128 {
-                bits_.push(if value >> at & 1 == 1 {
-                    Bit::One
-                } else {
-                    Bit::Zero
-                });
-            }
-        }
-    } else {
-        for ch in digits.chars().rev() {
-            let chunk: Vec<Bit> = match ch {
-                'x' => vec![Bit::X; per],
-                'z' | '?' => vec![Bit::Z; per],
-                _ => {
-                    let digit = ch.to_digit(1 << per)?;
-                    (0..per)
-                        .map(|at| {
-                            if digit >> at & 1 == 1 {
-                                Bit::One
-                            } else {
-                                Bit::Zero
-                            }
-                        })
-                        .collect()
-                }
-            };
-            bits_.extend(chunk);
-        }
-    }
-    let width: u32 = if size.is_empty() {
-        32.max(bits_.len().min(32) as u32)
-    } else {
-        size.parse().ok()?
-    };
-    // Extended by zeros, or by the top digit's X or Z.
-    let top = bits_.last().copied().unwrap_or(Bit::Zero);
-    let fill = if matches!(top, Bit::X | Bit::Z) {
-        top
-    } else {
-        Bit::Zero
-    };
-    let mut out: Vec<Bit> = bits_.into_iter().take(width as usize).collect();
-    while out.len() < width as usize {
-        out.push(fill);
-    }
-    Some((Value::from_bits(out), signed))
 }
 
 impl Compiler<'_> {
@@ -1796,7 +1702,7 @@ impl Compiler<'_> {
         let span = expr.span;
         let node = |x: X, width: u32, signed: bool| Node { x, width, signed };
         match &expr.kind {
-            ExprKind::Number(text) => match number(text) {
+            ExprKind::Number(text) => match bits::number(text) {
                 Some((value, signed)) => Ok(node(X::Const(value.clone()), value.width(), signed)),
                 None => problem(span, format!("`{text}` is not a number")),
             },
