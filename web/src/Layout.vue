@@ -263,7 +263,10 @@ function wheel(event: WheelEvent) {
 }
 
 const allShown = computed(() => shown.value.every(Boolean));
-const setAll = (on: boolean) => (shown.value = shown.value.map(() => on));
+const someShown = computed(() => shown.value.some(Boolean));
+// The heading's box: ticked, every layer shown; unticked, none; between,
+// some, and a click shows them all.
+const toggleAll = () => (shown.value = shown.value.map(() => !allShown.value));
 const only = (index: number) => (shown.value = shown.value.map((_, at) => at === index));
 const micron = (value: number) => (value / perMicron).toFixed(3);
 const stacked = (layer: Layer) => (layer.z === null ? "no height: not drawn in 3D" : layer.thickness ? `${layer.z} to ${+(layer.z + layer.thickness!).toFixed(4)} µm` : `a sheet at ${layer.z} µm`);
@@ -298,9 +301,7 @@ onBeforeUnmount(() => {
     <aside class="layers">
       <div class="row">
         <strong>Layers</strong>
-        <span class="spacer" />
-        <button type="button" :disabled="allShown" @click="setAll(true)">All</button>
-        <button type="button" @click="setAll(false)">None</button>
+        <input id="flow-layers-all" type="checkbox" title="Show or hide every layer" :checked="allShown" :indeterminate="someShown && !allShown" @change="toggleAll" />
       </div>
       <ul id="flow-layers">
         <li

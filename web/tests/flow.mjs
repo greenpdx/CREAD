@@ -383,7 +383,7 @@ try {
     });
   const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   // All hidden: nothing drawn.
-  await page.click('#flow-layout button:text("None")');
+  await page.uncheck("#flow-layers-all");
   await until(() => document.querySelector("#flow-layout")?.dataset.drawnLayers === "0", "nothing drawn");
   await frames();
   expect("all hidden: the canvas empty", await pixels(), 0);
@@ -443,9 +443,28 @@ try {
   await page.click('#flow-layout button:text("Fit")');
 
   // Shown only, by a double click on its name.
-  await page.click('#flow-layout button:text("All")');
+  await page.check("#flow-layers-all");
   await page.dblclick('#flow-layers li[data-spec="68/20"] .name');
   await until(() => document.querySelector("#flow-layout")?.dataset.drawnPolygons === "3839", "met1 only, by a double click");
+  // The heading's box: some shown, mixed; ticked, all; unticked, none;
+  // ticked again, all.
+  const heading = () => page.evaluate(() => {
+    const box = document.querySelector("#flow-layers-all");
+    return [box.checked, box.indeterminate, document.querySelector("#flow-layout").dataset.drawnLayers];
+  });
+  expect("one layer shown: the heading's box mixed", await heading(), [false, true, "1"]);
+  await page.check("#flow-layers-all");
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnLayers === "30", "all, from mixed");
+  expect("ticked from mixed: all shown", await heading(), [true, false, "30"]);
+  await page.uncheck("#flow-layers-all");
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnLayers === "0", "none, by the heading's box");
+  expect("unticked: none shown", [await heading(), await page.locator("#flow-layers li input:checked").count()], [[false, false, "0"], 0]);
+  await page.check("#flow-layers-all");
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnLayers === "30", "all again, by the heading's box");
+  expect("ticked again: every layer back", [await heading(), await page.locator("#flow-layers li input:not(:checked)").count()], [[true, false, "30"], 0]);
+  expect("no All or None buttons", await page.locator('#flow-layout button:text-is("All"), #flow-layout button:text-is("None")').count(), 0);
+  await page.dblclick('#flow-layers li[data-spec="68/20"] .name');
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnPolygons === "3839", "met1 only again");
 
   // ---- 3D ----
 
@@ -482,7 +501,7 @@ try {
   await page.click("#flow-layout-3d");
   await until(() => document.querySelector("#flow-3d")?.dataset.state === "ready", "3D drawn");
   expect("3D: the shown kept from 2D, met1 alone", (await data("#flow-3d")).drawnLayers, "1");
-  await page.click('#flow-layout button:text("All")');
+  await page.check("#flow-layers-all");
   await until(`document.querySelector("#flow-3d")?.dataset.drawnLayers === "${withHeight.length}"`, "every layer with a height drawn");
   expect("the layers with heights", withHeight.length, 23);
   // The 3D canvas's pixels: how many are lit, where their middle is, and
@@ -575,7 +594,7 @@ try {
   expect("zoomed in at the middle: the target kept", zoomed.target.every((value, at) => Math.abs(value - lowered.target[at]) < 1 / lowered.pixelsPerMicron), true);
   expect("zoomed in: more lit", (await look()).lit > loweredLook.lit, true);
   // A layer hidden: met1 alone, in its blue; then hidden, gone, and hidden in 2D too.
-  await page.click('#flow-layout button:text("None")');
+  await page.uncheck("#flow-layers-all");
   await page.check('#flow-layers li[data-spec="68/20"] input');
   await page.dblclick("#flow-3d canvas");
   await until(() => document.querySelector("#flow-3d")?.dataset.drawnLayers === "1", "met1 alone in 3D");
@@ -598,7 +617,7 @@ try {
   // the stack puts it, to a pixel or so.
   await page.check("#flow-3d-ortho");
   // From above, all of it: the die in the middle, filling the view.
-  await page.click('#flow-layout button:text("All")');
+  await page.check("#flow-layers-all");
   await page.click("#flow-3d-top");
   await frames();
   const above = await look();
@@ -612,7 +631,7 @@ try {
   // From below, li1 nearer than met1: it hides most of met1 (the rails
   // are on both), drawn first
   // though it is.
-  await page.click('#flow-layout button:text("None")');
+  await page.uncheck("#flow-layers-all");
   await page.check('#flow-layers li[data-spec="68/20"] input');
   // Turned over in two drags, each within the canvas.
   for (let drag = 0; drag < 2; drag += 1) {
