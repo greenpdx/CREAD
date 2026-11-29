@@ -2,7 +2,7 @@
 //! to the page a layer at a time to draw, its layers named and coloured
 //! as KLayout shows sky130's, and what the DEF names under a point.
 
-use creda_layout::{Def, Layout, Named, Spec, layer, pattern};
+use creda_layout::{Def, Layout, Named, Spec, height, layer, pattern, solid};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 
@@ -65,8 +65,10 @@ impl LayoutView {
     }
 
     /// The layers, as JSON: `[{spec, name, fill, frame, pattern, polygons,
-    /// texts}]`, `spec` as `68/20`, `pattern` the fill's rows (`*` drawn,
-    /// as KLayout's dither): a layer sky130 does not name, dotted.
+    /// texts, z, thickness}]`, `spec` as `68/20`, `pattern` the fill's rows
+    /// (`*` drawn, as KLayout's dither): a layer sky130 does not name,
+    /// dotted. `z` and `thickness` in microns, null for a layer with no
+    /// height in the stack; a pin's thickness nought.
     pub fn layers(&self) -> String {
         let rows: Vec<_> = self
             .order
@@ -74,7 +76,10 @@ impl LayoutView {
             .map(|&spec| {
                 let (name, fill, frame, fills) =
                     layer(spec).unwrap_or(("", fallback(spec), fallback(spec), 2));
+                let stacked = height(spec);
                 json!({
+                    "z": stacked.map(|found| found.0),
+                    "thickness": stacked.map(|found| found.1),
                     "spec": format!("{}/{}", spec.0, spec.1),
                     "name": name,
                     "fill": colour(fill),
@@ -105,6 +110,19 @@ impl LayoutView {
             out.extend(polygon.iter().flat_map(|&(x, y)| [x, y]));
         }
         out
+    }
+
+    /// The layer at `index` of `layers` raised into solids, for 3D: its
+    /// triangles, each point x and y in GDS units and 0 at the bottom or 1
+    /// at the top; empty if it has no height.
+    pub fn solid(&self, index: usize) -> Vec<f32> {
+        let Some(&spec) = self.order.get(index) else {
+            return Vec::new();
+        };
+        match (height(spec), self.layout.flat.shapes.get(&spec)) {
+            (Some((_, thickness)), Some(shapes)) => solid(shapes, thickness == 0.0),
+            _ => Vec::new(),
+        }
     }
 
     /// The texts, as JSON: `[[layer index, text, x, y]]`.
@@ -208,6 +226,30 @@ mod tests {
         }
         assert_eq!((at, polygons), (flat.len(), 3839));
         assert!(view.polygons(999).is_empty());
+        // In the stack: met1 a solid, its pins a sheet on it, the cells'
+        // area markers none.
+        assert_eq!(layers[met1]["z"], 1.3761);
+        assert_eq!(layers[met1]["thickness"], 0.36);
+        let pins = layers
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|row| row["spec"] == "68/16")
+            .unwrap();
+        assert_eq!(layers[pins]["z"], 1.7361);
+        assert_eq!(layers[pins]["thickness"], 0.0);
+        assert_eq!(area["z"], serde_json::Value::Null);
+        let raised = view.solid(met1);
+        let tops = raised.chunks(3).filter(|point| point[2] == 1.0).count();
+        assert!(raised.len().is_multiple_of(9) && tops * 2 == raised.len() / 3 && tops > 3839 * 6);
+        assert!(view.solid(pins).chunks(3).all(|point| point[2] == 1.0));
+        let marker = layers
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|row| row["spec"] == "81/4")
+            .unwrap();
+        assert!(view.solid(marker).is_empty() && view.solid(999).is_empty());
         let def = std::fs::read_to_string(format!("{FOLDER}top.def")).unwrap();
         let said: serde_json::Value = serde_json::from_str(&view.read_def(&def).unwrap()).unwrap();
         assert_eq!(said["missing"], serde_json::json!([]));

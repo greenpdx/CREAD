@@ -2,10 +2,12 @@
 // A run's layout in 2D: its GDS, read and flattened in Rust, drawn layer
 // by layer as KLayout colours sky130's; the layers listed by name, each
 // shown or hidden; what the DEF names under the mouse; and the run's own
-// picture beside it.
+// picture beside it. Or in 3D, the same layers shown, raised into their
+// stack (Layout3d).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { LayoutView } from "../pkg/creda_web.js";
 import type { FlowServer, Outputs, RunFile } from "./flow";
+import Layout3d from "./Layout3d.vue";
 
 const props = defineProps<{ server: FlowServer; id: string; outputs: Outputs; files: RunFile[] }>();
 
@@ -17,6 +19,9 @@ interface Layer {
   pattern: string[];
   polygons: number;
   texts: number;
+  // In microns in the stack; null for a layer with no height.
+  z: number | null;
+  thickness: number | null;
 }
 interface Named {
   name: string;
@@ -38,6 +43,9 @@ const box = ref<HTMLElement | null>(null);
 const showPicture = ref(true);
 const picture = ref("");
 const picturePath = ref("");
+const mode = ref<"2d" | "3d">("2d");
+const viewRef = shallowRef<LayoutView | null>(null);
+const boundsRef = ref([0, 0, 1, 1]);
 
 let view: LayoutView | null = null;
 let paths: Path2D[] = [];
@@ -75,10 +83,12 @@ async function load() {
       props.outputs.def ? props.server.file(props.id, props.outputs.def).then((data) => new TextDecoder().decode(data)) : Promise.resolve(""),
     ]);
     view?.free();
+    viewRef.value = null;
     view = new LayoutView(bytes);
     perMicron = view.per_micron();
     const found = view.bounds();
     bounds = found.length === 4 ? Array.from(found) : [0, 0, perMicron, perMicron];
+    boundsRef.value = bounds;
     layers.value = JSON.parse(view.layers()) as Layer[];
     shown.value = layers.value.map(() => true);
     paths = layers.value.map((_, index) => {
@@ -97,6 +107,7 @@ async function load() {
     fills = layers.value.map((layer) => fillOf(layer));
     texts = JSON.parse(view.texts()) as [number, string, number, number][];
     if (defText) defSaid.value = JSON.parse(view.read_def(defText)) as { components: number; pins: number; missing: string[] };
+    viewRef.value = view;
     state.value = "ready";
     await nextTick();
     fit();
@@ -134,7 +145,7 @@ function fillOf(layer: Layer): CanvasPattern | null {
 function fit() {
   fitted = true;
   const element = box.value;
-  if (!element) return;
+  if (!element || !element.clientWidth || !element.clientHeight) return;
   const [x0, y0, x1, y1] = bounds;
   const scale = Math.min(element.clientWidth / (x1 - x0), element.clientHeight / (y1 - y0)) * 0.95;
   const left = (x0 + x1) / 2 - element.clientWidth / 2 / scale;
@@ -255,6 +266,13 @@ const allShown = computed(() => shown.value.every(Boolean));
 const setAll = (on: boolean) => (shown.value = shown.value.map(() => on));
 const only = (index: number) => (shown.value = shown.value.map((_, at) => at === index));
 const micron = (value: number) => (value / perMicron).toFixed(3);
+const stacked = (layer: Layer) => (layer.z === null ? "no height: not drawn in 3D" : layer.thickness ? `${layer.z} to ${+(layer.z + layer.thickness!).toFixed(4)} µm` : `a sheet at ${layer.z} µm`);
+watch(mode, async (next) => {
+  if (next !== "2d") return;
+  await nextTick();
+  if (fitted) fit();
+  redraw();
+});
 
 let resize: ResizeObserver | null = null;
 onMounted(() => {
@@ -285,7 +303,19 @@ onBeforeUnmount(() => {
         <button type="button" @click="setAll(false)">None</button>
       </div>
       <ul id="flow-layers">
-        <li v-for="(layer, index) in layers" :key="layer.spec" :data-spec="layer.spec" :data-name="layer.name" :data-pattern="layer.pattern.join('/')" :title="`${layer.polygons} polygons, ${layer.texts} texts; double-click to show only this`" @dblclick="only(index)">
+        <li
+          v-for="(layer, index) in layers"
+          :key="layer.spec"
+          :class="{ flat: mode === '3d' && layer.z === null }"
+          :data-spec="layer.spec"
+          :data-name="layer.name"
+          :data-pattern="layer.pattern.join('/')"
+          :data-polygons="layer.polygons"
+          :data-z="layer.z ?? ''"
+          :data-thickness="layer.thickness ?? ''"
+          :title="`${layer.polygons} polygons, ${layer.texts} texts; ${stacked(layer)}; double-click to show only this`"
+          @dblclick="only(index)"
+        >
           <input v-model="shown[index]" type="checkbox" />
           <span class="swatch" :style="{ background: layer.fill, borderColor: layer.frame }" />
           <span class="name">{{ layer.name || layer.spec }}</span>
@@ -297,7 +327,11 @@ onBeforeUnmount(() => {
     </aside>
     <div class="middle">
       <div class="row bar">
-        <button type="button" title="The whole layout (or double-click it)" @click="fit">Fit</button>
+        <span class="modes">
+          <button id="flow-layout-2d" type="button" :class="{ on: mode === '2d' }" @click="mode = '2d'">2D</button>
+          <button id="flow-layout-3d" type="button" :class="{ on: mode === '3d' }" :disabled="state !== 'ready'" @click="mode = '3d'">3D</button>
+        </span>
+        <button v-show="mode === '2d'" type="button" title="The whole layout (or double-click it)" @click="fit">Fit</button>
         <label v-if="picturePath"><input v-model="showPicture" type="checkbox" /> picture</label>
         <span v-if="state === 'loading'" class="dim">reading the GDS…</span>
         <span v-else-if="state === 'none'" class="dim">This run has no GDS.</span>
@@ -313,7 +347,8 @@ onBeforeUnmount(() => {
         <span v-if="pointer" class="dim">{{ pointer[0].toFixed(3) }}, {{ pointer[1].toFixed(3) }} µm</span>
       </div>
       <div class="views">
-        <div ref="box" class="canvas">
+        <Layout3d v-if="mode === '3d' && viewRef" :view="viewRef" :layers="layers" :shown="shown" :bounds="boundsRef" :per-micron="perMicron" />
+        <div v-show="mode === '2d'" ref="box" class="canvas">
           <canvas ref="canvas" @mousedown="down" @mousemove="move" @mouseup="up" @mouseleave="leave" @wheel.prevent="wheel" @dblclick="fit" />
         </div>
         <figure v-if="picturePath && showPicture" id="flow-layout-picture">
@@ -431,5 +466,13 @@ figure img {
 }
 .under {
   margin: 0.2rem 0 0;
+}
+#flow-layers li.flat .name {
+  color: #6e7681;
+  font-style: italic;
+}
+.modes button.on {
+  background: #1f6feb;
+  color: #fff;
 }
 </style>

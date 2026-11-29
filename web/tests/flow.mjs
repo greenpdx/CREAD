@@ -447,6 +447,224 @@ try {
   await page.dblclick('#flow-layers li[data-spec="68/20"] .name');
   await until(() => document.querySelector("#flow-layout")?.dataset.drawnPolygons === "3839", "met1 only, by a double click");
 
+  // ---- 3D ----
+
+  // sky130A's stack as magic's extraction gives it (open_pdks,
+  // sky130/magic/sky130-extract.tech, without ReRAM): bottom and thickness,
+  // in microns; a pin a sheet on its metal.
+  const STACK = {
+    "64/20": [0, 0.2062],
+    "65/20": [0.2062, 0.12],
+    "65/44": [0.2062, 0.12],
+    "66/20": [0.3262, 0.18],
+    "66/44": [0.3262, 0.61],
+    "67/20": [0.9361, 0.1],
+    "67/44": [1.0361, 0.34],
+    "68/20": [1.3761, 0.36],
+    "68/44": [1.7361, 0.27],
+    "69/20": [2.0061, 0.36],
+    "69/44": [2.3661, 0.42],
+    "70/20": [2.7861, 0.845],
+    "70/44": [3.6311, 0.39],
+    "71/20": [4.0211, 0.845],
+    "71/44": [4.8661, 0.505],
+    "72/20": [5.3711, 1.26],
+    "68/16": [1.7361, 0],
+    "72/16": [6.6311, 0],
+  };
+  const heights = await page.locator("#flow-layers li").evaluateAll((items) => Object.fromEntries(items.map((item) => [item.dataset.spec, [item.dataset.z, item.dataset.thickness, item.dataset.polygons]])));
+  for (const [spec, [z, thickness]] of Object.entries(STACK)) {
+    expect(`${spec} in the stack`, heights[spec].slice(0, 2).map(Number), [z, thickness]);
+  }
+  // Those with polygons: a layer of texts alone has nothing to raise.
+  const withHeight = Object.entries(heights).filter(([, [z, , polygons]]) => z !== "" && polygons !== "0");
+  expect("implants and markers with no height", ["81/4", "93/44", "94/20", "236/0", "235/4"].map((spec) => heights[spec][0]), ["", "", "", "", ""]);
+  await page.click("#flow-layout-3d");
+  await until(() => document.querySelector("#flow-3d")?.dataset.state === "ready", "3D drawn");
+  expect("3D: the shown kept from 2D, met1 alone", (await data("#flow-3d")).drawnLayers, "1");
+  await page.click('#flow-layout button:text("All")');
+  await until(`document.querySelector("#flow-3d")?.dataset.drawnLayers === "${withHeight.length}"`, "every layer with a height drawn");
+  expect("the layers with heights", withHeight.length, 23);
+  // The 3D canvas's pixels: how many are lit, where their middle is, and
+  // how many in each colour asked.
+  const look = (blue = false) =>
+    page.evaluate((blue) => {
+      const source = document.querySelector("#flow-3d canvas");
+      const copy = document.createElement("canvas");
+      copy.width = source.width;
+      copy.height = source.height;
+      const context = copy.getContext("2d");
+      context.drawImage(source, 0, 0);
+      const { data } = context.getImageData(0, 0, copy.width, copy.height);
+      let lit = 0;
+      let x = 0;
+      let y = 0;
+      let coloured = 0;
+      const shades = new Map();
+      let columns = [Infinity, -Infinity];
+      let rows = [Infinity, -Infinity];
+      for (let at = 0; at < data.length; at += 4) {
+        const [r, g, b] = [data[at], data[at + 1], data[at + 2]];
+        if (r + g + b === 0) continue;
+        lit += 1;
+        const row = Math.floor(at / 4 / copy.width);
+        x += (at / 4) % copy.width;
+        y += row;
+        rows = [Math.min(rows[0], row), Math.max(rows[1], row)];
+        if (blue && r === 0 && g === 0 && b > 0) coloured += 1;
+        if (blue) shades.set(b, (shades.get(b) ?? 0) + 1);
+        const column = (at / 4) % copy.width;
+        columns = [Math.min(columns[0], column), Math.max(columns[1], column)];
+      }
+      // The blues each of a twentieth of the pixels or more: faces lit apart.
+      const shaded = [...shades.values()].filter((count) => count >= lit / 20).length;
+      return { lit, middle: [Math.round(x / Math.max(lit, 1)), Math.round(y / Math.max(lit, 1))], coloured, shaded, rows, columns, width: copy.width, height: copy.height };
+    }, blue);
+  const cameraNow = async () => JSON.parse((await data("#flow-3d")).camera);
+  await frames();
+  const first = await look();
+  expect("3D: drawn", first.lit > 10000, true);
+  // Turned by dragging.
+  const box3 = await page.locator("#flow-3d canvas").boundingBox();
+  const [cx, cy] = [box3.x + box3.width / 2, box3.y + box3.height / 2];
+  const before = await cameraNow();
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 120, cy + 40, { steps: 4 });
+  await page.mouse.up();
+  await frames();
+  const turned = await cameraNow();
+  expect("turned: yaw and pitch moved", Math.abs(turned.yaw - before.yaw) > 1 && Math.abs(turned.pitch - before.pitch) > 0.3, true);
+  const turnedLook = await look();
+  expect("turned: drawn otherwise", JSON.stringify(turnedLook.middle) !== JSON.stringify(first.middle) || turnedLook.lit !== first.lit, true);
+  // Moved by dragging with shift.
+  await page.keyboard.down("Shift");
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 150, cy, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await frames();
+  const moved = await cameraNow();
+  expect("moved: the target, the angles kept", moved.yaw === turned.yaw && moved.target.some((value, at) => Math.abs(value - turned.target[at]) > 1), true);
+  const movedLook = await look();
+  // As far as the drag, at the target's distance.
+  const shift = Math.hypot(...moved.target.map((value, at) => value - turned.target[at]));
+  expect("moved: as far as dragged", Math.abs(shift * turned.pixelsPerMicron - 150) < 1, true);
+  expect("moved: drawn otherwise", JSON.stringify(movedLook.middle) !== JSON.stringify(turnedLook.middle), true);
+  // Moved down: the target up the screen by as much, so what is drawn goes down.
+  await page.keyboard.down("Shift");
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx, cy + 100, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await frames();
+  const lowered = await cameraNow();
+  const loweredLook = await look();
+  const upward = [-Math.sin(lowered.pitch) * Math.sin(lowered.yaw), Math.sin(lowered.pitch) * Math.cos(lowered.yaw), Math.cos(lowered.pitch)];
+  const rise = upward.reduce((sum, value, at) => sum + value * (lowered.target[at] - moved.target[at]), 0);
+  expect("moved down: the target up the screen as far as dragged", Math.abs(rise * moved.pixelsPerMicron - 100) < 1, true);
+  // Zoomed by the wheel, about the mouse: at the middle, the target kept.
+  await page.mouse.move(cx, cy);
+  await page.mouse.wheel(0, -400);
+  await frames();
+  const zoomed = await cameraNow();
+  expect("zoomed in: nearer", zoomed.distance < lowered.distance * 0.7, true);
+  // To within the mouse's pixel of the middle.
+  expect("zoomed in at the middle: the target kept", zoomed.target.every((value, at) => Math.abs(value - lowered.target[at]) < 1 / lowered.pixelsPerMicron), true);
+  expect("zoomed in: more lit", (await look()).lit > loweredLook.lit, true);
+  // A layer hidden: met1 alone, in its blue; then hidden, gone, and hidden in 2D too.
+  await page.click('#flow-layout button:text("None")');
+  await page.check('#flow-layers li[data-spec="68/20"] input');
+  await page.dblclick("#flow-3d canvas");
+  await until(() => document.querySelector("#flow-3d")?.dataset.drawnLayers === "1", "met1 alone in 3D");
+  await frames();
+  const met1 = await look(true);
+  expect("met1 alone in 3D: drawn, in its blue only", met1.lit > 1000 && met1.coloured === met1.lit, true);
+  // Lit alike, one blue and its edges' blend: two.
+  expect(`met1 lit by each face's slope: its tops and walls apart (${met1.shaded} blues)`, met1.shaded >= 3, true);
+  await page.uncheck('#flow-layers li[data-spec="68/20"] input');
+  await until(() => document.querySelector("#flow-3d")?.dataset.drawnLayers === "0", "met1 hidden in 3D");
+  await frames();
+  expect("met1 hidden: gone from the 3D canvas", (await look()).lit, 0);
+  await page.click("#flow-layout-2d");
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnLayers === "0", "hidden in 2D too");
+  await frames();
+  expect("hidden in 2D too: its canvas empty", await pixels(), 0);
+  await page.click("#flow-layout-3d");
+  await until(() => document.querySelector("#flow-3d")?.dataset.state === "ready", "3D again");
+  // From the side, orthographic, heights ten times: each layer alone where
+  // the stack puts it, to a pixel or so.
+  await page.check("#flow-3d-ortho");
+  // From above, all of it: the die in the middle, filling the view.
+  await page.click('#flow-layout button:text("All")');
+  await page.click("#flow-3d-top");
+  await frames();
+  const above = await look();
+  expect(
+    `from above: the die in the middle (${above.middle}), filling the view (${above.columns}, ${above.rows})`,
+    Math.abs(above.middle[0] - above.width / 2) < above.width * 0.06 &&
+      Math.abs(above.middle[1] - above.height / 2) < above.height * 0.06 &&
+      Math.max((above.columns[1] - above.columns[0]) / above.width, (above.rows[1] - above.rows[0]) / above.height) > 0.85,
+    true,
+  );
+  // From below, li1 nearer than met1: it hides most of met1 (the rails
+  // are on both), drawn first
+  // though it is.
+  await page.click('#flow-layout button:text("None")');
+  await page.check('#flow-layers li[data-spec="68/20"] input');
+  // Turned over in two drags, each within the canvas.
+  for (let drag = 0; drag < 2; drag += 1) {
+    await page.mouse.move(cx, cy + 120);
+    await page.mouse.down();
+    await page.mouse.move(cx, cy - 120, { steps: 4 });
+    await page.mouse.up();
+  }
+  await until(() => document.querySelector("#flow-3d")?.dataset.drawnLayers === "1", "met1 alone, from below");
+  await frames();
+  expect("from below", (await cameraNow()).pitch, -Math.PI / 2);
+  const met1Below = (await look(true)).coloured;
+  await page.check('#flow-layers li[data-spec="67/20"] input');
+  await until(() => document.querySelector("#flow-3d")?.dataset.drawnLayers === "2", "li1 and met1, from below");
+  await frames();
+  const behindLi1 = (await look(true)).coloured;
+  expect(`from below: li1 hides most of met1 (${behindLi1} of ${met1Below} pixels seen)`, met1Below > 1000 && behindLi1 < met1Below * 0.2, true);
+  await page.locator("#flow-3d-stretch").fill("10");
+  await page.click("#flow-3d-side");
+  // Zoomed in about where the metals are: met1's top, from the camera.
+  {
+    await frames();
+    const camera = await cameraNow();
+    const row = cy - (1.7361 * camera.stretch - camera.target[2]) * camera.pixelsPerMicron;
+    await page.mouse.move(cx, row);
+    await page.mouse.wheel(0, -500);
+    await frames();
+    const nearer = await cameraNow();
+    expect("zoomed about the mouse: met1's top still under it", Math.abs(cy - (1.7361 * nearer.stretch - nearer.target[2]) * nearer.pixelsPerMicron - row) < 0.5, true);
+    expect("zoomed in: a stretched micron at least 9 pixels", nearer.pixelsPerMicron > 9, true);
+  }
+  for (const spec of ["67/20", "67/44", "68/20", "69/20"]) {
+    await page.dblclick(`#flow-layers li[data-spec="${spec}"] .name`);
+    await until(() => document.querySelector("#flow-3d")?.dataset.drawnLayers === "1", `${spec} alone from the side`);
+    await frames();
+    const seen = await look();
+    const camera = await cameraNow();
+    const ratio = await page.evaluate(() => window.devicePixelRatio);
+    // Rows to microns: the target's height at the middle row.
+    const perPixel = 1 / (camera.pixelsPerMicron * ratio);
+    const zOf = (row) => (camera.target[2] + (seen.height / 2 - row) * perPixel) / camera.stretch;
+    const [z, thickness] = STACK[spec];
+    const said = [zOf(seen.rows[1] + 1), zOf(seen.rows[0])];
+    const slack = (1.5 * perPixel) / camera.stretch;
+    expect(
+      `${spec} from the side: ${seen.lit} pixels, ${said.map((v) => v.toFixed(4)).join(" to ")} µm, the stack ${z} to ${z + thickness}`,
+      seen.lit > 200 && Math.abs(said[0] - z) < slack && Math.abs(said[1] - (z + thickness)) < slack,
+      true,
+    );
+  }
+  await page.click("#flow-layout-2d");
+
   // The failed run: said so, then deleted, after asking.
   await page.click(`#flow-list li[data-id="${BROKEN.id}"]`);
   await until(() => document.querySelector("#flow-layout")?.dataset.state === "none", "a failed run: no GDS");

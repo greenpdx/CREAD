@@ -13,7 +13,7 @@ PDKs come through Ciel (sky130A by default; gf180mcuD; IHP SG13G2 has shuttle
 templates). This plan pins one LibreLane release and one PDK build, and records both
 in the repository.
 
-Status: L7.2 done (first, to try the server with the four-bit adder); F1 done (the runs in the page); F2 done (a run started from the page); F3 done (the layout in 2D); the rest to come.
+Status: L7.2 done (first, to try the server with the four-bit adder); F1 done (the runs in the page); F2 done (a run started from the page); F3 done (the layout in 2D); F4 done (the layout in 3D); the rest to come.
 
 ## Decided
 
@@ -347,3 +347,57 @@ Deliberate breaks: 22. Twenty caught at once. Two were missed:
 
 Both are caught now. KLayout's own counts come from the run's XOR step, so KLayout is
 not needed to check CReda against it.
+
+## F4: done, the layout in 3D
+
+The same GDS, flattened once for 2D, raised into a stack. A **2D / 3D** switch over the
+layout; the layer list is the one 2D has, and what is hidden in one is hidden in the other.
+
+- **The stack in CReda.** sky130A's heights and thicknesses, as magic's extraction has them
+  (open_pdks, `sky130/magic/sky130-extract.tech`, Apache-2.0; sky130A has no ReRAM, so its
+  second set): nwell 0 to 0.2062 µm, diff and tap 0.2062 + 0.12, poly 0.3262 + 0.18, licon
+  0.3262 + 0.61, li1 0.9361 + 0.10, mcon 1.0361 + 0.34, met1 1.3761 + 0.36, via 1.7361 +
+  0.27, met2 2.0061 + 0.36, via2 2.3661 + 0.42, met3 2.7861 + 0.845, via3 3.6311 + 0.39,
+  met4 4.0211 + 0.845, via4 4.8661 + 0.505, met5 5.3711 + 1.26. A layer's pins and
+  labels (`met1.pin`, `tap.label`, ...) a sheet on the top of its drawing. Layers with no
+  height (implants, area markers, boundaries) listed as such and not drawn in 3D.
+- **Solids in Rust.** Each polygon cut into triangles (ear clipping; sky130's are small,
+  the adder's largest 28 points), a top and a bottom, and a wall on every edge; given to
+  the page a layer at a time.
+- **Drawn with WebGL2:** each layer in its colour, lit by the face's own slope, depth
+  tested. The heights stretched by a factor (shown, 1 to 20), as the stack is a few
+  microns on a die of a hundred.
+- **The camera:** dragged to turn about the middle, right- or shift-dragged to move, the
+  wheel to zoom; Top, Side and a three-quarter view as presets, a double click back to the
+  three-quarter. Perspective, or orthographic to measure by.
+
+| Check | Where |
+| --- | --- |
+| The stack: every metal, via and contact as the tech file has it; a pin on its metal's top; implants and markers with no height | `cargo test -p creda_layout` |
+| Every polygon of the adder, both files, cut into triangles of exactly its area; walls one per edge | same |
+| Through WASM: the layers with their heights, a layer's solid as many triangles as it should have | `cargo test -p creda_web` |
+| In a browser, the adder: 3D drawn; the camera turned, moved and zoomed by the mouse, each changing what is drawn; a layer hidden gone from the canvas, and hidden in 2D too; seen from the side, orthographic, li1, mcon, met1 and met2 each alone at the heights the tech file gives, to a pixel or so | `web/tests/flow.mjs` |
+| By hand: the adder from the real server, turned about | |
+
+As built: a **2D / 3D** switch over the layout, the layer list shared (in 3D, layers with
+no height in grey italics, their heights in each row's tooltip). The presets fit what they
+show and are kept to as the view changes size until the camera is moved; the wheel zooms
+about the mouse, as in 2D. The adder: 23 layers raised, 669,742 triangles, made and sent
+to the GPU in about half a second from the real server.
+
+Deliberate breaks: 24. Twenty caught at once; four missed, each a gap in the test:
+
+- **The die's middle not taken off** (drawn off to one side): nothing looked at where the
+  die was. Now, from above, all of it must be in the middle and fill the view.
+- **The orthographic depth turned around**, and (found while adding the next check)
+  **depth testing off**: one layer at a time from the side cannot show it. Now li1 and met1
+  are seen from below, where li1 must hide most of met1 though it is drawn first: 1,080 of
+  39,964 met1 pixels are seen, against 22,176 with no depth test.
+- **Moving up and down the wrong way:** the move was tried only sideways. Now also
+  downward, the target going up the screen by as far as dragged.
+- **No lighting:** met1 alone was checked for its colour only. Now its faces must be lit
+  apart: six blues of a twentieth of its pixels or more, against two unlit.
+
+All four are caught now. From the side, the four layers measured (li1, mcon, met1, met2)
+are within about half a pixel of the tech file, at ten pixels to a stretched micron.
+

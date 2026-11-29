@@ -5,11 +5,15 @@
 pub mod def;
 pub mod gds;
 pub mod sky130;
+pub mod solid;
+pub mod stack;
 
 use std::collections::HashMap;
 
 pub use def::Def;
 pub use gds::{Flat, Library, Shapes, Spec};
+pub use solid::{solid, triangles};
+pub use stack::height;
 
 /// A layer's name, colours and fill pattern in sky130, if it has one
 /// there: the pattern a place in `sky130::PATTERNS`.
