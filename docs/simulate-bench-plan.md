@@ -1,6 +1,6 @@
 # Plan: inputs set where they are seen, and a testbench written in the page
 
-Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page). Order: S1, then V4, V5 to V7, and S2.
+Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet). Order: V4, V5 to V7, and S2.
 
 Asked for: inputs set on the display, on the sheet and in the waveform; and a testbench
 script written, run and checked in the page. (This is item 1 of `user-list.md`, the
@@ -28,6 +28,32 @@ not set so: the field says it is a clock, and its period is changed there.
 Checked by: a browser test on the sheet's inputs: a wide input set by typing on its
 symbol, the panel and the output following; a wrong value said and nothing changed;
 Escape; a 1-bit input still flipped.
+
+### S1: done
+
+While simulating, a press on an input of the top on the sheet:
+
+- **One bit,** not a clock: turned over, as before. A button (shown held while pressed):
+  held, as before.
+- **Wider, a clock, or any pressed with Alt** (a button too, then not held): a field opens
+  over its symbol (`Project::input_at` says where it is on the screen), holding its value,
+  all of it selected; a clock's holds its period and says so. **Enter** sets it (a number,
+  `0x` hex, `0b` binary, `x`; a clock's period, even); the panel and the sheet follow and
+  the field goes. A value refused is said under the field (`` `99` does not fit in 4
+  bits ``), nothing changes, and the field waits to be put right: typed in again, the
+  reason goes. **Escape**, or a press elsewhere (but while it says why), lets it go and
+  leaves the input as it was.
+- The panel's fields for wide inputs are as they were; the press no longer goes to them.
+
+| Check | Where |
+| --- | --- |
+| An input's place on the screen, through the view; none for a name not an input | `cargo test -p creda_web` |
+| In a browser, on the demo ALU: a's field over its symbol, holding 0, focused and all selected; `0xa` and Enter, a 10 in the panel and the field gone; `99` for b refused and why, nothing changed, the field waiting through a press elsewhere, Escape letting it go; typed in again the reason gone and a press elsewhere letting it go; `0b0101`; typed then pressed away, as it was; `rst`, a button, held and let go, and with Alt typed 1 with nothing held; `clk`, a clock: its period, an odd one refused, 20 set. On the counter: `en` turned over by a press, and with Alt typed `x` | `web/tests/sheet_field.mjs`, in `ci` |
+| The panel, the demo, the ALU, the taps and the smoke tests as they were | in `ci` |
+
+Deliberate breaks: 13. Twelve caught at once; one missed, the reason for a refusal kept
+while it was being put right (so a press elsewhere would not let the field go): now
+typed in again and checked. Caught now.
 
 ## S2: an input set in the waveform
 

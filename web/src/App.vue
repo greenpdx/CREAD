@@ -403,14 +403,21 @@ function down(event: PointerEvent) {
   // A button of what is being simulated is 1 while it is held down.
   const held = project?.held_input();
   if (held && sim.value?.inputs.some((each) => each.name === held)) {
-    holding = held;
-    void attempt(() => setInput(held, "1"));
+    // With Alt, a button is typed on the sheet like any input.
+    if (event.altKey) {
+      typed = held;
+    } else {
+      holding = held;
+      void attempt(() => setInput(held, "1"));
+    }
   }
   repaint();
 }
 
 /// The input shown as a button that is held down, if one is.
 let holding: string | null = null;
+/// The input shown as a button pressed with Alt, to be typed.
+let typed: string | null = null;
 
 function move(event: PointerEvent) {
   project?.pointer_move(event.offsetX, event.offsetY);
@@ -429,11 +436,18 @@ function up(event: PointerEvent) {
     holding = null;
     void attempt(() => setInput(let_go, "0"));
   }
-  // A press on an input of what is being simulated changes it.
-  const pressed = project?.pressed_input();
+  // A press on an input of what is being simulated changes it: one
+  // bit turns over; a wider one, a clock, or one pressed with Alt, is
+  // typed on the sheet.
+  const pressed = project?.pressed_input() ?? typed;
+  typed = null;
   const input = sim.value?.inputs.find((each) => each.name === pressed);
   if (input) {
-    pressInput(input);
+    if (input.width === 1 && input.clock === null && !event.altKey) {
+      pressInput(input);
+    } else {
+      openField(input, event);
+    }
   }
   repaint();
 }
@@ -924,6 +938,85 @@ async function control(body: Parameters<Simulator["ask_for"]>[0]) {
 /// Makes an input a clock, or a clock a plain input at 0 again.
 function toggleClock(input: SimInput) {
   void attempt(() => (input.clock === null ? control({ kind: "clock", input: input.name, period: 10 }) : setInput(input.name, "0")));
+}
+
+// ---- a value typed on the sheet ----
+
+/// The field over an input on the sheet: which input, where, what is
+/// typed, why it was refused, and whether it is a clock's period.
+interface SheetField {
+  name: string;
+  x: number;
+  y: number;
+  text: string;
+  error: string;
+  clock: boolean;
+}
+const sheetField = ref<SheetField | null>(null);
+const sheetFieldInput = ref<HTMLInputElement | null>(null);
+
+/// Opens the field over an input's symbol, holding its value (or its
+/// period, if it is a clock), all of it selected.
+async function openField(input: SimInput, event: PointerEvent) {
+  const place = project?.input_at(input.name) ?? [];
+  const [x, y] = place.length === 2 ? [place[0], place[1]] : [event.offsetX, event.offsetY];
+  sheetField.value = {
+    name: input.name,
+    x,
+    y,
+    text: input.clock !== null ? String(input.clock) : (input.text ?? ""),
+    error: "",
+    clock: input.clock !== null,
+  };
+  await nextTick();
+  sheetFieldInput.value?.focus();
+  sheetFieldInput.value?.select();
+}
+
+/// Where each input is on the sheet, as JSON, for those who look: read
+/// again whenever the sheet is drawn.
+function inputPlaces(): string {
+  void status.value;
+  const places: Record<string, number[]> = {};
+  for (const input of sim.value?.inputs ?? []) {
+    places[input.name] = Array.from(project?.input_at(input.name) ?? []);
+  }
+  return JSON.stringify(places);
+}
+
+function closeField() {
+  sheetField.value = null;
+}
+
+/// Enter: the value given; if it is refused, the field stays, saying why.
+async function commitField() {
+  const field = sheetField.value;
+  if (!field) {
+    return;
+  }
+  try {
+    if (field.clock) {
+      await control({ kind: "clock", input: field.name, period: Number(field.text) });
+    } else {
+      await setInput(field.name, field.text);
+    }
+    sheetField.value = null;
+  } catch (error) {
+    if (sheetField.value === field) {
+      field.error = error instanceof Error ? error.message : String(error);
+      await nextTick();
+      sheetFieldInput.value?.focus();
+    }
+  }
+}
+
+/// A press elsewhere leaves the input as it was, unless the field is
+/// saying why what was typed was refused: then it waits to be put right
+/// or let go with Escape.
+function fieldBlurred() {
+  if (sheetField.value && !sheetField.value.error) {
+    sheetField.value = null;
+  }
 }
 
 function setPeriod(input: SimInput, event: Event) {
@@ -1446,6 +1539,11 @@ onBeforeUnmount(() => {
         @dblclick="twice"
         @contextmenu.prevent
       />
+      <form v-if="sheetField" id="sheet-field" :style="{ left: `${sheetField.x}px`, top: `${sheetField.y}px` }" :data-input="sheetField.name" @submit.prevent="commitField">
+        <label for="sheet-field-value">{{ sheetField.name }}<span v-if="sheetField.clock" class="note"> · a clock: its period</span></label>
+        <input id="sheet-field-value" ref="sheetFieldInput" v-model="sheetField.text" spellcheck="false" autocomplete="off" :title="sheetField.clock ? 'The period, an even number of time units; Enter sets it, Escape leaves it' : 'A number, 0x hex, 0b binary, or x; Enter sets it, Escape leaves it'" @input="sheetField.error = ''" @keydown.escape.prevent="closeField" @blur="fieldBlurred" />
+        <p v-if="sheetField.error" id="sheet-field-error">{{ sheetField.error }}</p>
+      </form>
       <section v-if="tablesOpen && tables" id="tables">
         <button type="button" class="close" title="Close the tables" @click="toggleTables">×</button>
         <h3>State table</h3>
@@ -1571,7 +1669,7 @@ onBeforeUnmount(() => {
           <input v-else :value="field.value" :placeholder="field.hint" spellcheck="false" @change="setField(field, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
         </label>
       </section>
-      <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate" :data-history="sim?.history" :data-memory="sim?.memory" :data-look="sim?.look">
+      <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate" :data-history="sim?.history" :data-memory="sim?.memory" :data-look="sim?.look" :data-places="inputPlaces()">
         <h2>
           Simulation <span v-if="sim" class="count">time {{ sim.time }}</span>
           <span v-if="running" id="sim-rate" class="count"> · {{ Math.round(simRate).toLocaleString("en") }} cycles/s</span>
@@ -1734,6 +1832,29 @@ aside {
 }
 #sheet {
   position: relative;
+}
+#sheet-field {
+  position: absolute;
+  z-index: 6;
+  transform: translate(-50%, 0.6rem);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid #388bfd;
+  border-radius: 5px;
+  background: #0d1117;
+  font-size: 0.8rem;
+  box-shadow: 0 4px 12px #0008;
+}
+#sheet-field input {
+  width: 9rem;
+  font-family: ui-monospace, monospace;
+}
+#sheet-field-error {
+  margin: 0;
+  max-width: 14rem;
+  color: #f85149;
 }
 #tables {
   position: absolute;

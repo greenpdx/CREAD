@@ -1374,6 +1374,32 @@ impl Project {
             .map(|port| port.name.clone())
     }
 
+    /// Where an input of the top is on the screen, in pixels from the
+    /// sheet's top left, while the top is on the sheet: `[x, y]`, or
+    /// nothing if it is not there.
+    pub fn input_at(&self, name: &str) -> Vec<f64> {
+        if self.work.path() != Some(&[]) {
+            return Vec::new();
+        }
+        let editor = self.top_editor();
+        let module = editor.module();
+        let Some(port) = module.ports.iter().find(|port| port.name == name) else {
+            return Vec::new();
+        };
+        let Some(place) = module
+            .geometry
+            .places
+            .iter()
+            .find(|place| place.of == port.id)
+        else {
+            return Vec::new();
+        };
+        let (x, y) = editor
+            .view()
+            .to_screen((f64::from(place.x), f64::from(place.y)));
+        vec![x, y]
+    }
+
     /// The input shown as a button that a press has just begun to hold
     /// down, by its name, while simulating the top: 1 until the pointer
     /// is let go. Asked once.
@@ -2668,5 +2694,32 @@ mod tests {
             Project::format_verilog("testbench.v", &start).unwrap(),
             start
         );
+    }
+
+    #[test]
+    fn an_input_is_found_on_the_screen() {
+        let project = sample();
+        let at = project.input_at("en");
+        assert_eq!(at.len(), 2);
+        // Where its place is, through the view.
+        let editor = project.top_editor();
+        let port = editor
+            .module()
+            .ports
+            .iter()
+            .find(|port| port.name == "en")
+            .unwrap();
+        let place = editor
+            .module()
+            .geometry
+            .places
+            .iter()
+            .find(|place| place.of == port.id)
+            .unwrap();
+        let (x, y) = editor
+            .view()
+            .to_screen((f64::from(place.x), f64::from(place.y)));
+        assert_eq!(at, [x, y]);
+        assert!(project.input_at("nope").is_empty());
     }
 }

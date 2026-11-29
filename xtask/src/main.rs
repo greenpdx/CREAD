@@ -621,6 +621,10 @@ fn web() -> Result<()> {
     run(Command::new("node")
         .arg("tests/panel.mjs")
         .current_dir(&app))?;
+    println!("web: inputs typed on the sheet, in a browser");
+    run(Command::new("node")
+        .arg("tests/sheet_field.mjs")
+        .current_dir(&app))?;
     println!("web: the ALU demo the page opens with, in a browser");
     run(Command::new("node").arg("tests/demo.mjs").current_dir(&app))?;
     println!("web: the menu of a right click in a browser");
