@@ -13,7 +13,7 @@ PDKs come through Ciel (sky130A by default; gf180mcuD; IHP SG13G2 has shuttle
 templates). This plan pins one LibreLane release and one PDK build, and records both
 in the repository.
 
-Status: L7.2 done (first, to try the server with the four-bit adder); F1 done (the runs in the page); the rest to come.
+Status: L7.2 done (first, to try the server with the four-bit adder); F1 done (the runs in the page); F2 done (a run started from the page); the rest to come.
 
 ## Decided
 
@@ -246,3 +246,41 @@ OpenROAD write them, in capitals.
 Deliberate breaks: 22. Twenty-one caught at once. The log left open when it ended was
 missed: a browser connects again only after some seconds, and the test waited less. The
 stand-in now asks for a retry within 50 ms (`retry: 50`, as SSE allows), and it is caught.
+
+## F2: done, a run started from the page
+
+**New run** beside the runs list opens a form:
+
+- **Flow:** LibreLane, or FPGA, which stays greyed out until the server's `POST /api/runs`
+  has a field to say which flow.
+- **Files:** added from the disk (only the kinds the server takes: `.v .sv .vh .svh .sdc
+  .cfg`; others named and left out), the project's Verilog blocks, or a whole job file as
+  `creda flow run` takes it (`design_name`, `name`, `files`, `config`, `pdk`). Each file is
+  listed with its size and modules.
+- **Top module:** found as the one module no other names, or typed (the modules offered).
+- **Name, PDK** (sky130A), and **config** as JSON, kept in the browser for next time.
+
+What the server would refuse is said before sending: no top, no Verilog, a file of the
+wrong kind, `DESIGN_NAME` or `VERILOG_FILES` in the config (the server sets them), a top
+that is no module of the files, a name over 100 characters, over 5 MB, the config not a
+JSON object. What it refuses anyway is said as it says it.
+
+Sent, the run joins the list, is picked, and its log is followed as it comes, kept to its
+end. When the log ends the run is asked after at once, not at the next poll; its place in
+the list, its summary, picture and metrics follow, and its files are listed again. A run's
+results are not asked for while it runs (the server answers 409).
+
+| Check | Where |
+| --- | --- |
+| In a browser against the stand-in: the form says what is missing; a `.txt` left out and said; the top found among two modules; the config not JSON, `DESIGN_NAME`, a top not there, each said; a job file loaded whole; a PDK refused by the server, said as it says it; sent as JSON, the job as the file has it; first in the list, picked, its log seen growing while it runs, 82 lines in three steps, kept to its end; succeeded within a second of the log's end, in the list too; its verdict; its outputs asked for once, when done; its log asked for once | `web/tests/flow.mjs`, in `ci` |
+| By hand against the real server: the adder's job file loaded and sent from the page; queued, then running, its log followed live from 9 to 8798 lines in 79 steps over 30 s; clean, 124 cells, succeeded in the list | |
+
+Deliberate breaks: 16. Fourteen caught at once. Two were missed:
+
+- **The run left to the next poll when its log ended** was missed: the poll caught up
+  inside the test's 2.5 s. The test now wants it within a second.
+- **Results asked for while the run ran** was missed: the stand-in answered with nothing
+  where the server says 409. It now says 409, and the outputs must be asked for once.
+
+Both are caught now. The test was also made to wait a frame for the log's scroll to its
+end, which it had read a frame early, now and then.

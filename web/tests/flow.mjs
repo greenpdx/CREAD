@@ -4,7 +4,9 @@
 // the runs listed and filtered, one picked, its summary and reports, its
 // log by steps followed to its end and no further, its file index with a
 // text file and a picture opened, files ticked and downloaded as a zip,
-// a run deleted, and a server that does not answer said so.
+// a run deleted, a new run started from Verilog picked or a job file
+// and its log followed live as it comes, and a server that does not
+// answer said so.
 //
 //   node tests/flow.mjs [screenshot.png]      after `npm run build`
 
@@ -87,6 +89,21 @@ const LOG = [
   "routed",
 ];
 
+// A run started from the page: its log comes in pieces while it runs.
+const LIVE_ID = "5e7f00000001";
+const LIVE_LOG = [
+  "LibreLane 3.0.17",
+  "[12:30:00] Running 'Verilator.Lint' at 'runs/run/01-verilator-lint'…",
+  ...Array.from({ length: 5 }, (_, at) => `lint ${at}`),
+  "[12:30:01] Running 'Yosys.Synthesis' at 'runs/run/06-yosys-synthesis'…",
+  ...Array.from({ length: 5 }, (_, at) => `synthesis ${at}`),
+  "[12:30:05] Running 'OpenROAD.DetailedRouting' at 'runs/run/38-openroad-detailedrouting'…",
+  ...Array.from({ length: 70 }, (_, at) => `routing pass ${at}`),
+];
+const TWO_MODULES = "// a full adder, and four of them\nmodule full(input a, b, c, output s, o);\n  assign {o, s} = a + b + c;\nendmodule\n\nmodule top(input [3:0] a, b, output [4:0] s);\n  wire [4:0] c;\n  assign c[0] = 1'b0;\n  full f0 (a[0], b[0], c[0], s[0], c[1]);\n  full f1 (a[1], b[1], c[1], s[1], c[2]);\n  full f2 (a[2], b[2], c[2], s[2], c[3]);\n  full f3 (a[3], b[3], c[3], s[3], c[4]);\n  assign s[4] = c[4];\nendmodule\n";
+const JOB = { design_name: "top", name: "adder4 from the page", files: { "adder4.v": TWO_MODULES }, config: { FP_SIZING: "absolute", DIE_AREA: [0, 0, 100, 100], CLOCK_PERIOD: 10 }, pdk: "sky130A" };
+const sent = [];
+
 const asked = [];
 const isolated = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS", "Cross-Origin-Resource-Policy": "cross-origin" };
 const stand = createServer((request, response) => {
@@ -99,6 +116,20 @@ const stand = createServer((request, response) => {
   asked.push(`${request.method} ${url.pathname}${url.search}`);
   const parts = url.pathname.split("/").slice(1);
   if (parts[0] !== "api" || parts[1] !== "runs") return send(404, { error: "not found" });
+  if (parts.length === 2 && request.method === "POST") {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      const job = JSON.parse(body);
+      sent.push({ type: request.headers["content-type"], job });
+      // As the server refuses what it does not know.
+      if (job.pdk !== "sky130A") return send(400, { error: `pdk: unknown ${job.pdk}` });
+      const run = { id: LIVE_ID, name: job.name, design_name: job.design_name, pdk: job.pdk, status: "queued", submitted_by: "anonymous", created: 1795920000 };
+      runs = [run, ...runs];
+      send(201, run);
+    });
+    return undefined;
+  }
   if (parts.length === 2) {
     const status = url.searchParams.get("status");
     return send(200, runs.filter((run) => !status || run.status === status));
@@ -110,7 +141,29 @@ const stand = createServer((request, response) => {
     return send(200, { deleted: run.id });
   }
   if (parts.length === 3) return send(200, run);
-  if (parts[3] === "outputs") return send(200, run === ADDER ? OUTPUTS : {});
+  // As the server says it: not yet while a run is queued or running.
+  if (parts[3] === "outputs" && ["queued", "running"].includes(run.status)) return send(409, { error: `run is ${run.status}` });
+  if (parts[3] === "outputs") return send(200, run === ADDER || run.status === "succeeded" ? OUTPUTS : {});
+  if (parts[3] === "log" && run.id === LIVE_ID && !["succeeded", "failed"].includes(run.status)) {
+    // Live: running from the moment its log is asked for, the lines a
+    // little apart, then done.
+    run.status = "running";
+    response.writeHead(200, { ...isolated, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    response.write("retry: 50\n: ping\n\n");
+    let at = 0;
+    const next = () => {
+      if (at < LIVE_LOG.length) {
+        response.write(`data: ${LIVE_LOG[at]}\n\n`);
+        at += 1;
+        setTimeout(next, 12);
+      } else {
+        Object.assign(run, { status: "succeeded", runtime_s: 1.5, size_bytes: 4300000, metrics: ADDER.metrics, timing: ADDER.timing });
+        response.end("event: end\ndata: [job succeeded]\n\n");
+      }
+    };
+    next();
+    return undefined;
+  }
   if (parts[3] === "log") {
     response.writeHead(200, { ...isolated, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
     // The lines in pieces, a little apart, as a run's log comes.
@@ -291,6 +344,81 @@ try {
   expect("deleted on the server", asked.includes(`DELETE /api/runs/${BROKEN.id}`), true);
   expect("nothing picked after", (await data("#flow")).picked, "");
 
+  // A new run: Verilog picked, what is wrong said before it is sent.
+  await page.click("#flow-new");
+  await until(() => document.querySelector("#flow-start") !== null, "the new run's form");
+  expect("FPGA: not on the server yet", await page.locator('#flow-kind input[value="fpga"]').isDisabled(), true);
+  expect("nothing to send yet", await page.locator("#flow-job-problems li").allTextContents(), ["which module is the top?", "no Verilog to send"]);
+  expect("not sent so", await page.locator("#flow-send").isDisabled(), true);
+  await page.setInputFiles("#flow-add-files", [
+    { name: "adder4.v", mimeType: "text/plain", buffer: Buffer.from(TWO_MODULES) },
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("not Verilog") },
+  ]);
+  await until(() => document.querySelector('#flow-job-files li[data-name="adder4.v"]') !== null, "the Verilog taken");
+  expect("what is not taken, said", (await page.textContent("#flow-rejected")).includes("notes.txt"), true);
+  expect("only the Verilog", await page.locator("#flow-job-files li[data-name]").evaluateAll((all) => all.map((item) => item.dataset.name)), ["adder4.v"]);
+  expect("its modules", (await page.textContent('#flow-job-files li[data-name="adder4.v"]')).includes("full, top"), true);
+  expect("the top found: the module no other uses", await page.inputValue("#flow-top"), "top");
+  await page.fill("#flow-config", "{ not json");
+  await until(() => /not JSON/.test(document.querySelector("#flow-job-problems")?.textContent ?? ""), "the config said not JSON");
+  expect("not sent so", await page.locator("#flow-send").isDisabled(), true);
+  await page.fill("#flow-config", '{"DESIGN_NAME": "x"}');
+  await page.fill("#flow-top", "nosuch");
+  expect("the server's own, and a top not there", await page.locator("#flow-job-problems li").allTextContents(), ["DESIGN_NAME: the server sets it", "no module nosuch in the files"]);
+
+  // A job file loaded: all of it, as `creda flow run` takes it.
+  await page.setInputFiles("#flow-load-job", { name: "job.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(JOB)) });
+  await until(() => document.querySelector("#flow-name")?.value === "adder4 from the page", "the job loaded");
+  expect("its top", await page.inputValue("#flow-top"), "top");
+  expect("its config", JSON.parse(await page.inputValue("#flow-config")), JOB.config);
+  expect("nothing wrong", await page.locator("#flow-job-problems").count(), 0);
+
+  // Refused by the server: said as it says it.
+  await page.fill("#flow-pdk", "gf180");
+  await page.click("#flow-send");
+  await until(() => document.querySelector("#flow-send-problem") !== null, "the refusal");
+  expect("the refusal", await page.textContent("#flow-send-problem"), "/api/runs: 400 pdk: unknown gf180");
+  expect("still the form", await page.locator("#flow-start").count(), 1);
+  await page.fill("#flow-pdk", "sky130A");
+
+  // Sent: in the list, picked, its log coming as it runs.
+  await page.click("#flow-send");
+  await until(() => document.querySelector("#flow")?.dataset.picked === "5e7f00000001", "the new run picked");
+  expect("sent as JSON, as the job file has it", sent.at(-1), { type: "application/json", job: JOB });
+  expect("the new run first in the list", await page.locator("#flow-list li").evaluateAll((items) => items.map((item) => item.dataset.id)), [LIVE_ID, ADDER.id]);
+  expect("its log", (await data("#flow")).tab, "log");
+  const seen = await page.evaluate(
+    () =>
+      new Promise((done) => {
+        const counts = new Set();
+        let following = false;
+        const look = () => {
+          const log = document.querySelector("#flow-log");
+          if (log?.dataset.state === "following") {
+            following = true;
+            counts.add(log.dataset.lines);
+          }
+          if (log?.dataset.state === "ended") done({ following, counts: counts.size });
+          else setTimeout(look, 20);
+        };
+        look();
+      }),
+  );
+  expect("followed as it came: seen growing", seen.following && seen.counts >= 3, true);
+  expect("the whole log", (await data("#flow-log")).lines, String(LIVE_LOG.length));
+  // Scrolled a frame after the lines are drawn.
+  await until(() => {
+    const box = document.querySelector("#flow-log .lines");
+    return box.scrollHeight > box.clientHeight && box.scrollHeight - box.scrollTop - box.clientHeight < 2;
+  }, "a long log kept to its end as it came", 1000);
+  // Asked when the log ends, not left to the next poll, seconds away.
+  await until(() => document.querySelector("#flow-run .status")?.textContent === "succeeded", "succeeded, when the log ended", 1000);
+  expect("succeeded in the list too", await page.textContent(`#flow-list li[data-id="${LIVE_ID}"] .status`), "succeeded");
+  await page.click('#flow-tabs [data-tab="summary"]');
+  await until(() => /^Clean/.test(document.querySelector("#flow-verdict")?.textContent.trim() ?? ""), "its verdict, once done");
+  expect("its outputs asked for once, when done, not while it ran", asked.filter((line) => line === `GET /api/runs/${LIVE_ID}/outputs`).length, 1);
+  expect("its log asked for once", asked.filter((line) => line === `GET /api/runs/${LIVE_ID}/log`).length, 1);
+
   if (screenshot) {
     await page.click(`#flow-list li[data-id="${ADDER.id}"]`);
     await until(() => document.querySelector("#flow-metrics") !== null, "the adder again");
@@ -317,4 +445,4 @@ if (failures.length > 0) {
   console.error(failures.join("\n"));
   process.exit(1);
 }
-console.log("flow: runs listed and filtered, a run's summary, log by steps, files read and zipped, a run deleted, as the server has them");
+console.log("flow: runs listed and filtered, a run's summary, log by steps, files read and zipped, a run deleted, a run started and followed live, as the server has them");

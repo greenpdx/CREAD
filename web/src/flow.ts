@@ -271,3 +271,61 @@ export function treeRows(files: RunFile[], open: Set<string>): TreeRow[] {
   walk(root, "", 0);
   return rows;
 }
+
+/// The kinds of file a run takes, as the server allows them: flat names.
+export const RUN_FILES = /^[^/\\]+\.(v|sv|vh|svh|sdc|cfg)$/;
+/// The most the server takes in one run's request.
+export const MOST_SENT = 5 * 1024 * 1024;
+
+/// The modules a Verilog text declares, in order.
+export function modulesIn(text: string): string[] {
+  const bare = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  return [...bare.matchAll(/\bmodule\s+([A-Za-z_][\w$]*)/g)].map((found) => found[1]);
+}
+
+/// The top of a run's Verilog, as far as can be told: the one module no
+/// other module names, if there is just one such.
+export function topOf(files: Record<string, string>): string {
+  const bare = Object.values(files)
+    .join("\n")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/.*$/gm, "");
+  const modules = modulesIn(bare);
+  const named = (name: string) => (bare.replace(new RegExp(`\\bmodule\\s+${name}\\b`, "g"), "").match(new RegExp(`\\b${name}\\b`, "g")) ?? []).length > 0;
+  const unused = modules.filter((name) => !/\$/.test(name) && !named(name));
+  return unused.length === 1 ? unused[0] : "";
+}
+
+/// A job file as `creda flow run` and the server take it.
+export function jobOf(text: string): Job {
+  const value = JSON.parse(text) as Partial<Job>;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("a job file is a JSON object");
+  const files: Record<string, string> = {};
+  for (const [name, source] of Object.entries(value.files ?? {})) {
+    if (typeof source !== "string") throw new Error(`the file \`${name}\` is not text`);
+    files[name] = source;
+  }
+  const config = value.config ?? {};
+  if (typeof config !== "object" || Array.isArray(config)) throw new Error("its config is not an object");
+  return { design_name: String(value.design_name ?? ""), name: value.name ? String(value.name) : undefined, files, config, pdk: value.pdk ? String(value.pdk) : undefined };
+}
+
+/// What is wrong with a run before it is sent, as the server would say it.
+export function jobProblems(job: Job): string[] {
+  const problems: string[] = [];
+  if (!job.design_name.trim()) problems.push("which module is the top?");
+  if (Object.keys(job.files).length === 0) problems.push("no Verilog to send");
+  else if (!Object.keys(job.files).some((name) => /\.(v|sv)$/.test(name))) problems.push("no .v or .sv file");
+  for (const name of Object.keys(job.files)) {
+    if (!RUN_FILES.test(name)) problems.push(`${name}: not a kind the server takes (.v .sv .vh .svh .sdc .cfg)`);
+  }
+  for (const key of ["DESIGN_NAME", "VERILOG_FILES"]) {
+    if (key in job.config) problems.push(`${key}: the server sets it`);
+  }
+  if (job.design_name.trim() && Object.keys(job.files).length && !Object.values(job.files).some((text) => modulesIn(text).includes(job.design_name.trim()))) {
+    problems.push(`no module ${job.design_name.trim()} in the files`);
+  }
+  if ((job.name ?? "").length > 100) problems.push("the name is over 100 characters");
+  if (new TextEncoder().encode(JSON.stringify(job)).length > MOST_SENT) problems.push("over 5 MB: the server takes no more");
+  return problems;
+}

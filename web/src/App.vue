@@ -98,6 +98,15 @@ const zipInput = ref<HTMLInputElement | null>(null);
 // opens it on that server.
 const flowServer = new URLSearchParams(location.search).get("flow") ?? "";
 const flowOpen = ref(flowServer !== "");
+// The project's Verilog, sent from the Flow view as a run's files: the
+// Verilog blocks of its `verilog/` folder, named as their files are.
+const projectVerilog = (): Record<string, string> => {
+  const found: Record<string, string> = {};
+  for (const path of project?.all_files() ?? []) {
+    if (/^verilog\/.*\.(v|sv|vh|svh)$/.test(path)) found[path.split("/").pop()!] = project?.file(path) ?? "";
+  }
+  return found;
+};
 const drawn = ref(false);
 const zoom = ref(0);
 const origin = ref<[number, number]>([0, 0]);
@@ -1317,7 +1326,7 @@ onBeforeUnmount(() => {
     <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
   </header>
   <main>
-    <Flow v-if="flowOpen" :server="flowServer" @close="flowOpen = false" />
+    <Flow v-if="flowOpen" :server="flowServer" :project-verilog="projectVerilog" @close="flowOpen = false" />
     <aside id="left">
       <section id="modules">
         <h2>Modules</h2>

@@ -1,17 +1,19 @@
 <script setup lang="ts">
 // The Flow view: the LibreLane server's runs, one picked, and what it
 // made: its summary and reports, its log by steps, its file index with
-// any file opened, and files picked from it downloaded as a zip.
+// any file opened, and files picked from it downloaded as a zip. A new
+// run started from here, its log followed as it comes.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { flow_verdict, zip_files } from "../pkg/creda_web.js";
-import { DEFAULT_SERVER, FlowServer, type Outputs, type RunFile, type RunStatus, finished, levelOf, parseLenient, sizeOf, stepOf, treeRows } from "./flow";
+import { DEFAULT_SERVER, FlowServer, type Job, type Outputs, RUN_FILES, type RunFile, type RunStatus, finished, jobOf, jobProblems, levelOf, modulesIn, parseLenient, sizeOf, stepOf, topOf, treeRows } from "./flow";
 import { download } from "./storage";
 
-const props = defineProps<{ server?: string }>();
+const props = defineProps<{ server?: string; projectVerilog?: () => Record<string, string> }>();
 defineEmits<{ close: [] }>();
 
 const SERVER_KEY = "creda.flow.server";
 const TOKEN_KEY = "creda.flow.token";
+const CONFIG_KEY = "creda.flow.config";
 const kept = (key: string): string => {
   try {
     return localStorage.getItem(key) ?? "";
@@ -79,6 +81,7 @@ const forgetPicture = () => {
 
 async function pick(run: RunStatus) {
   stopLog();
+  starting.value = false;
   picked.value = run;
   outputs.value = {};
   files.value = [];
@@ -91,19 +94,43 @@ async function pick(run: RunStatus) {
   logState.value = "idle";
   await attempt(async () => {
     picked.value = await server.value.status(run.id);
-    files.value = await server.value.files(run.id);
-    if (picked.value.status === "succeeded") {
-      outputs.value = await server.value.outputs(run.id);
-      if (outputs.value.render) {
-        const bytes = await server.value.file(run.id, outputs.value.render);
-        if (picked.value?.id === run.id) picture.value = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" }));
-      }
-      if (outputs.value.metrics) {
-        metrics.value = parseLenient(new TextDecoder().decode(await server.value.file(run.id, outputs.value.metrics))) as Record<string, unknown>;
-      }
-    }
+    await results(run.id);
   });
   if (tab.value === "log") followLog();
+}
+
+// What a run made, as far as it has: its files, and once it has
+// succeeded, where its results are, its metrics and its picture.
+async function results(id: string) {
+  const listed = await server.value.files(id);
+  if (picked.value?.id !== id) return;
+  files.value = listed;
+  if (picked.value.status !== "succeeded") return;
+  const where = await server.value.outputs(id);
+  if (picked.value?.id !== id) return;
+  outputs.value = where;
+  if (where.render) {
+    const bytes = await server.value.file(id, where.render);
+    if (picked.value?.id === id) {
+      forgetPicture();
+      picture.value = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" }));
+    }
+  }
+  if (where.metrics) {
+    const read = parseLenient(new TextDecoder().decode(await server.value.file(id, where.metrics))) as Record<string, unknown>;
+    if (picked.value?.id === id) metrics.value = read;
+  }
+}
+
+// A run asked after again: its status, in the list too, and what it made
+// once it has finished.
+async function settle(id: string) {
+  const status = await server.value.status(id);
+  runs.value = runs.value.map((run) => (run.id === id ? status : run));
+  if (picked.value?.id !== id) return;
+  const was = picked.value.status;
+  picked.value = status;
+  if (finished(status.status) && !finished(was)) await attempt(() => results(id));
 }
 
 const verdict = computed(() => {
@@ -143,15 +170,7 @@ watch(
   (id) => {
     window.clearInterval(polling);
     if (id) {
-      polling = window.setInterval(() => {
-        void server.value
-          .status(id)
-          .then((status) => {
-            if (picked.value?.id === id) picked.value = status;
-            if (finished(status.status)) void refresh();
-          })
-          .catch(() => {});
-      }, 3000);
+      polling = window.setInterval(() => void settle(id).catch(() => {}), 3000);
     }
   },
 );
@@ -220,6 +239,8 @@ function followLog() {
       flush();
       stop = null;
       logState.value = whole ? "ended" : "broken";
+      // The log ends as the run does: asked after now, not at the next poll.
+      if (whole && !finished(run.status)) void settle(run.id).catch(() => {});
     },
   );
 }
@@ -362,6 +383,109 @@ async function downloadChosen() {
 
 const statusOptions = ["", "queued", "running", "succeeded", "failed"];
 
+// ---- a new run ----
+
+const starting = ref(false);
+const kind = ref<"librelane" | "fpga">("librelane");
+const jobFiles = ref<Record<string, string>>({});
+const top = ref("");
+const topByHand = ref(false);
+const runName = ref("");
+const pdk = ref("sky130A");
+const configText = ref(kept(CONFIG_KEY) || '{\n  "CLOCK_PERIOD": 10\n}');
+const rejected = ref<string[]>([]);
+const fromTheProject = ref<Record<string, string>>({});
+const sending = ref(false);
+const sendProblem = ref("");
+
+function newRun() {
+  stopLog();
+  picked.value = null;
+  starting.value = true;
+  sendProblem.value = "";
+  fromTheProject.value = props.projectVerilog?.() ?? {};
+}
+
+const config = computed((): { value?: Record<string, unknown>; error?: string } => {
+  try {
+    const value = JSON.parse(configText.value.trim() || "{}") as unknown;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return { error: "the config is a JSON object: { \"KEY\": value, ... }" };
+    return { value: value as Record<string, unknown> };
+  } catch (error) {
+    return { error: `the config is not JSON: ${error instanceof Error ? error.message : String(error)}` };
+  }
+});
+const job = computed((): Job => ({
+  design_name: top.value.trim(),
+  name: runName.value.trim() || undefined,
+  files: jobFiles.value,
+  config: config.value.value ?? {},
+  pdk: pdk.value.trim() || undefined,
+}));
+const sendProblems = computed(() => [...(config.value.error ? [config.value.error] : []), ...jobProblems(job.value)]);
+const bytesOf = (text: string) => new TextEncoder().encode(text).length;
+const modulesOffered = computed(() => Object.values(jobFiles.value).flatMap(modulesIn));
+
+function withFiles(more: Record<string, string>) {
+  jobFiles.value = { ...jobFiles.value, ...more };
+  if (!topByHand.value) top.value = topOf(jobFiles.value) || top.value;
+}
+async function addFiles(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const more: Record<string, string> = {};
+  const refused: string[] = [];
+  for (const file of Array.from(input.files ?? [])) {
+    if (RUN_FILES.test(file.name)) more[file.name] = await file.text();
+    else refused.push(file.name);
+  }
+  input.value = "";
+  rejected.value = refused;
+  withFiles(more);
+}
+function dropFile(name: string) {
+  const rest = { ...jobFiles.value };
+  delete rest[name];
+  jobFiles.value = rest;
+}
+async function loadJob(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  try {
+    const loaded = jobOf(await file.text());
+    jobFiles.value = loaded.files;
+    top.value = loaded.design_name || topOf(loaded.files);
+    topByHand.value = loaded.design_name !== "";
+    runName.value = loaded.name ?? "";
+    pdk.value = loaded.pdk ?? "sky130A";
+    configText.value = JSON.stringify(loaded.config, null, 2);
+    rejected.value = [];
+    sendProblem.value = "";
+  } catch (error) {
+    sendProblem.value = `${file.name}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+// Sent; then the run in the list, picked, its log followed as it comes.
+async function startRun() {
+  if (sendProblems.value.length || sending.value) return;
+  sending.value = true;
+  sendProblem.value = "";
+  try {
+    const id = await server.value.submit(job.value);
+    keep(CONFIG_KEY, configText.value);
+    await refresh();
+    const run = runs.value.find((each) => each.id === id) ?? (await server.value.status(id));
+    tab.value = "log";
+    await pick(run);
+  } catch (error) {
+    sendProblem.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    sending.value = false;
+  }
+}
+
 onMounted(() => void refresh());
 onBeforeUnmount(() => {
   stopLog();
@@ -378,6 +502,7 @@ onBeforeUnmount(() => {
         <h2>Runs</h2>
         <span id="flow-light" :class="{ ok: answers === true, bad: answers === false }" :title="answers ? 'The server answers' : answers === false ? 'The server does not answer' : ''">●</span>
         <span class="spacer" />
+        <button id="flow-new" type="button" title="Send Verilog to the server to be hardened" @click="newRun">New run</button>
         <button id="flow-refresh" type="button" title="Ask the server again" @click="refresh">Refresh</button>
         <button id="flow-close" type="button" title="Back to the sheet" @click="$emit('close')">Close</button>
       </div>
@@ -411,7 +536,52 @@ onBeforeUnmount(() => {
       </ul>
     </aside>
 
-    <section v-if="picked" id="flow-run">
+    <section v-if="starting" id="flow-start" class="pane">
+      <div class="row">
+        <h2>New run</h2>
+        <span class="spacer" />
+        <button id="flow-start-cancel" type="button" @click="starting = false">Cancel</button>
+      </div>
+      <fieldset id="flow-kind">
+        <legend>Flow</legend>
+        <label><input v-model="kind" type="radio" value="librelane" /> LibreLane: a chip, on the server's PDK</label>
+        <label class="dim" title="The server has no FPGA flow yet: its POST /api/runs needs a field to say which flow"><input v-model="kind" type="radio" value="fpga" disabled /> FPGA (not on the server yet)</label>
+      </fieldset>
+      <h3>Files</h3>
+      <div class="row">
+        <label class="button">Add files… <input id="flow-add-files" type="file" multiple accept=".v,.sv,.vh,.svh,.sdc,.cfg" @change="addFiles" /></label>
+        <button id="flow-from-project" type="button" :disabled="Object.keys(fromTheProject).length === 0" title="The project's Verilog blocks" @click="withFiles(fromTheProject)">From the project ({{ Object.keys(fromTheProject).length }})</button>
+        <label class="button" title="A job file, as creda flow run takes it: design_name, name, files, config, pdk">Load a job file… <input id="flow-load-job" type="file" accept=".json,application/json" @change="loadJob" /></label>
+      </div>
+      <p v-if="rejected.length" id="flow-rejected" class="bad">Not taken, the server takes only .v .sv .vh .svh .sdc .cfg: {{ rejected.join(", ") }}</p>
+      <ul id="flow-job-files">
+        <li v-for="(text, name) in jobFiles" :key="name" :data-name="name">
+          <strong>{{ name }}</strong>
+          <span class="dim">{{ sizeOf(bytesOf(text)) }}</span>
+          <span class="dim">{{ modulesIn(text).join(", ") }}</span>
+          <span class="spacer" />
+          <button type="button" class="link" title="Not sent" @click="dropFile(name as string)">remove</button>
+        </li>
+        <li v-if="Object.keys(jobFiles).length === 0" class="dim">none yet</li>
+      </ul>
+      <div class="form">
+        <label>Top module <input id="flow-top" v-model="top" list="flow-modules" spellcheck="false" @input="topByHand = true" /></label>
+        <datalist id="flow-modules"><option v-for="name in modulesOffered" :key="name" :value="name" /></datalist>
+        <label>Name <input id="flow-name" v-model="runName" maxlength="100" placeholder="to find the run by, if wanted" /></label>
+        <label>PDK <input id="flow-pdk" v-model="pdk" spellcheck="false" /></label>
+      </div>
+      <h3>Config</h3>
+      <p class="dim">LibreLane's settings as JSON: <code>CLOCK_PORT</code> (left out, for a design with no clock), <code>CLOCK_PERIOD</code> in ns, <code>FP_SIZING</code> and <code>DIE_AREA</code> in µm, and the rest. The server sets <code>DESIGN_NAME</code> and <code>VERILOG_FILES</code>.</p>
+      <textarea id="flow-config" v-model="configText" rows="8" spellcheck="false" />
+      <ul v-if="sendProblems.length" id="flow-job-problems" class="bad">
+        <li v-for="said in sendProblems" :key="said">{{ said }}</li>
+      </ul>
+      <p v-if="sendProblem" id="flow-send-problem" class="bad">{{ sendProblem }}</p>
+      <div class="row">
+        <button id="flow-send" type="button" :disabled="sendProblems.length > 0 || sending" @click="startRun">{{ sending ? "Sending…" : "Start" }}</button>
+      </div>
+    </section>
+    <section v-else-if="picked" id="flow-run">
       <div class="row">
         <h2>{{ picked.name || picked.design_name }} <span class="dim">{{ picked.id }}</span></h2>
         <span class="status" :data-status="picked.status">{{ picked.status }}</span>
@@ -699,6 +869,62 @@ button.link {
   flex-direction: column;
   padding: 0.6rem;
   gap: 0.5rem;
+}
+#flow-start {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-width: 52rem;
+}
+#flow-kind {
+  display: flex;
+  gap: 1.2rem;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+}
+label.button {
+  display: inline-block;
+  padding: 0.1rem 0.6rem;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  cursor: pointer;
+  background: #21262d;
+}
+label.button input {
+  display: none;
+}
+#flow-job-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+#flow-job-files li {
+  display: flex;
+  gap: 0.6rem;
+}
+.form {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 24rem);
+  gap: 0.3rem 0.6rem;
+  margin-top: 0.6rem;
+}
+.form label {
+  display: contents;
+}
+#flow-config {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+  background: #0d1117;
+  color: inherit;
+  border: 1px solid #30363d;
+}
+#flow-job-problems {
+  margin: 0;
+  padding-left: 1.2rem;
 }
 #flow-run.empty {
   align-items: center;
