@@ -14,7 +14,7 @@
 use std::fmt;
 
 /// One 4-state bit.
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Bit {
     Zero,
     One,

@@ -13,6 +13,8 @@ use creda_verilog::ast::{
     self, DeclKind, Dim, Expr, ExprKind, GenBlock, GenBody, Item, ItemKind, Ports, Stmt, StmtKind,
 };
 
+mod process;
+
 use crate::File;
 use crate::cells::{Builder, Sig, constant, fit, value_of};
 
@@ -110,6 +112,8 @@ impl Synth {
             ports: Vec::new(),
             params: Vec::new(),
             functions: Vec::new(),
+            block: None,
+            flops: Vec::new(),
         };
         ctx.header(&module, given)?;
         // Made once for each set of values.
@@ -163,7 +167,7 @@ fn setundef(module: &mut ir::Module) {
                 continue;
             }
             for bit in &mut conn.bits {
-                if *bit == BitRef::Const(Bit::X) {
+                if matches!(*bit, BitRef::Const(Bit::X | Bit::Z)) {
                     *bit = BitRef::Const(Bit::Zero);
                 }
             }
@@ -186,6 +190,7 @@ enum Entry {
     /// whether signed, and the range it was declared with.
     Const(Value, bool, i64, i64),
     Function(Rc<ast::Subroutine>),
+    Task(Rc<ast::Subroutine>),
 }
 
 struct Ctx<'s> {
@@ -204,6 +209,10 @@ struct Ctx<'s> {
     params: Vec<(String, Value)>,
     /// The constant functions running, innermost last.
     functions: Vec<String>,
+    /// The block of statements being run, if one is.
+    block: Option<process::Block>,
+    /// The flops the module's blocks make.
+    flops: Vec<process::Flop>,
 }
 
 /// How a constant function's statements end.
@@ -392,6 +401,11 @@ impl Ctx<'_> {
                     }
                     let (width, signed, msb, lsb) = self.shape_of(&ty, port.span)?;
                     let signal = self.new_signal(&port.name, width, msb, lsb, signed);
+                    // `output reg q = 1`: its value at power-up.
+                    if let Some(init) = &port.default {
+                        let (value, given) = self.constant(init)?;
+                        self.set_init(&signal.bits, &ops::resize(&value, width, given));
+                    }
                     self.declare(&port.name, Entry::Signal(signal));
                     order.push(port.name.clone());
                     dirs.insert(port.name.clone(), direction(&dir));
@@ -442,6 +456,8 @@ impl Ctx<'_> {
                 bits: signal.bits,
             });
         }
+        self.flops();
+        self.b.sweep();
         Ok(())
     }
 
@@ -461,6 +477,9 @@ impl Ctx<'_> {
         let ItemKind::Decl(decl) = &item.kind else {
             if let ItemKind::Function(sub) = &item.kind {
                 self.declare(&sub.name, Entry::Function(Rc::new(sub.clone())));
+            }
+            if let ItemKind::Task(sub) = &item.kind {
+                self.declare(&sub.name, Entry::Task(Rc::new(sub.clone())));
             }
             return Ok(());
         };
@@ -558,8 +577,15 @@ impl Ctx<'_> {
                 };
                 for one in names {
                     if let Some(init) = &one.init {
+                        // A variable's, its value at power-up.
                         if matches!(decl.kind, DeclKind::Var { .. }) {
-                            return self.fail(span, "a variable given a value where it is declared is not taken yet: that comes with V6");
+                            let Some(Entry::Signal(signal)) = self.lookup(&one.name) else {
+                                continue;
+                            };
+                            let width = signal.bits.len() as u32;
+                            let (value, signed) = self.constant(init)?;
+                            self.set_init(&signal.bits, &ops::resize(&value, width, signed));
+                            continue;
                         }
                         let lhs = Expr::new(ExprKind::Name(one.name.clone()), span);
                         self.assign(&lhs, init)?;
@@ -649,10 +675,7 @@ impl Ctx<'_> {
                 }
                 Ok(())
             }
-            ItemKind::Process { keyword, .. } => self.fail(
-                span,
-                format!("`{keyword}` is not read yet: blocks of statements come in V6"),
-            ),
+            ItemKind::Process { keyword, stmt } => self.process(keyword, stmt, span),
             ItemKind::Task(_)
             | ItemKind::Function(_)
             | ItemKind::Directive(_)
@@ -1007,6 +1030,9 @@ impl Ctx<'_> {
                 Some(Entry::Signal(signal)) => (signal.bits.len() as u32, signal.signed),
                 Some(Entry::Const(value, signed, _, _)) => (value.width(), signed),
                 Some(Entry::Function(sub)) => self.function_shape(&sub, span)?,
+                Some(Entry::Task(_)) => {
+                    return self.fail(span, format!("`{name}` is a task: it has no value"));
+                }
                 None => return self.fail(span, format!("there is no `{name}`")),
             },
             ExprKind::Index(..) => (1, false),
@@ -1124,11 +1150,14 @@ impl Ctx<'_> {
                 fit(&constant(&value), width, false)
             }
             ExprKind::Name(name) => match self.lookup(name) {
-                Some(Entry::Signal(signal)) => fit(&signal.bits, width, signed),
+                Some(Entry::Signal(signal)) => fit(&self.read(&signal), width, signed),
                 Some(Entry::Const(value, _, _, _)) => fit(&constant(&value), width, signed),
                 Some(Entry::Function(sub)) => {
                     let value = self.call(&sub, &[], span)?;
-                    fit(&constant(&value), width, signed)
+                    fit(&value, width, signed)
+                }
+                Some(Entry::Task(_)) => {
+                    return self.fail(span, format!("`{name}` is a task: it has no value"));
                 }
                 None => return self.fail(span, format!("there is no `{name}`")),
             },
@@ -1237,7 +1266,7 @@ impl Ctx<'_> {
                     return self.fail(span, format!("there is no function `{name}`"));
                 };
                 let value = self.call(&sub, args, span)?;
-                fit(&constant(&value), width, signed)
+                fit(&value, width, signed)
             }
             _ => return self.fail(span, "this is not taken in a design"),
         })
@@ -1367,7 +1396,7 @@ impl Ctx<'_> {
     ) -> Made<Sig> {
         let (bits, msb, lsb) = match &base.kind {
             ExprKind::Name(name) => match self.lookup(name) {
-                Some(Entry::Signal(signal)) => (signal.bits, signal.msb, signal.lsb),
+                Some(Entry::Signal(signal)) => (self.read(&signal), signal.msb, signal.lsb),
                 Some(Entry::Const(value, _, msb, lsb)) => (constant(&value), msb, lsb),
                 _ => return self.fail(base.span, format!("there is no `{name}` to select from")),
             },
@@ -1457,37 +1486,28 @@ impl Ctx<'_> {
     // ---- constant functions ----
 
     /// A function called with constant arguments: run, its result.
-    fn call(
-        &mut self,
-        sub: &Rc<ast::Subroutine>,
-        args: &[Option<Expr>],
-        span: Span,
-    ) -> Made<Value> {
-        let mut values = Vec::new();
+    fn call(&mut self, sub: &Rc<ast::Subroutine>, args: &[Option<Expr>], span: Span) -> Made<Sig> {
+        let mut given = Vec::new();
         for arg in args {
             match arg {
                 Some(arg) => {
                     let (width, signed) = self.shape(arg)?;
-                    let sig = self.make(arg, width, signed)?;
-                    match value_of(&sig) {
-                        Some(value) => values.push((value, signed)),
-                        None => {
-                            return self.fail(
-                                span,
-                                format!(
-                                    "`{}` called with what is not a constant: that comes with V6",
-                                    sub.name
-                                ),
-                            );
-                        }
-                    }
+                    given.push((self.make(arg, width, signed)?, signed));
                 }
                 None => return self.fail(span, "an argument is missing"),
             }
         }
+        // Run on values not known: made into cells.
+        let Some(values) = given
+            .iter()
+            .map(|(sig, signed)| value_of(sig).map(|value| (value, *signed)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return self.inline(sub, given, span);
+        };
         self.scopes.push(HashMap::new());
         self.functions.push(sub.name.clone());
-        let result = self.run(sub, values, span);
+        let result = self.run(sub, values, span).map(|value| constant(&value));
         self.functions.pop();
         self.scopes.pop();
         result

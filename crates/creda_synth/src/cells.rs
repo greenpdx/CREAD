@@ -1,7 +1,7 @@
 //! Cells as Yosys's library has them, made into a module being built: or,
 //! where every bit they take is a constant, worked out at once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use creda_core::ir::{self, BitRef, Conn, Dir, Param};
 use creda_core::ops;
@@ -43,10 +43,60 @@ fn number(value: u64) -> Param {
     Param::Bits(Value::from_u64(32, value))
 }
 
+/// What a cell's output bit is: the cell, its port, and the bit of it.
+#[derive(Clone, Debug)]
+pub struct Driver {
+    pub cell: usize,
+    pub port: String,
+    pub offset: usize,
+}
+
+/// A cell as what it takes: the same cell twice is one, as Yosys's
+/// `opt_merge` has it.
+type Key = (String, Sig, Sig, Sig, (bool, bool), u32);
+
 /// The module being made: its wires, nets and cells.
 pub struct Builder {
     pub module: ir::Module,
     count: usize,
+    /// What drives each wire a cell drives.
+    drivers: HashMap<u32, Driver>,
+    made: HashMap<Key, Sig>,
+}
+
+/// A `$mux` or `$pmux` as what it takes.
+#[derive(Clone, Debug)]
+pub struct CellView {
+    pub name: String,
+    pub kind: String,
+    pub a: Sig,
+    pub b: Sig,
+    pub s: Sig,
+    pub width: usize,
+}
+
+impl CellView {
+    pub fn of(cell: &ir::Instance) -> Self {
+        let a = Builder::port(cell, "A");
+        CellView {
+            name: cell.name.clone(),
+            kind: cell.kind.clone(),
+            width: a.len(),
+            a,
+            b: Builder::port(cell, "B"),
+            s: Builder::port(cell, "S"),
+        }
+    }
+}
+
+/// A flop's or a latch's settings, as the cell takes them.
+#[derive(Clone, Debug)]
+pub struct Storage {
+    pub kind: &'static str,
+    pub params: Vec<(&'static str, Param)>,
+    /// Inputs by port: one bit each, but `AD` and `D`.
+    pub inputs: Vec<(&'static str, Sig)>,
+    pub q: Sig,
 }
 
 impl Builder {
@@ -57,7 +107,40 @@ impl Builder {
                 ..ir::Module::default()
             },
             count: 0,
+            drivers: HashMap::new(),
+            made: HashMap::new(),
         }
+    }
+
+    /// The cell that drives a bit, if one does.
+    pub fn driver(&self, bit: BitRef) -> Option<(&ir::Instance, &Driver)> {
+        let BitRef::Wire(wire) = bit else { return None };
+        let driver = self.drivers.get(&wire)?;
+        Some((&self.module.instances[driver.cell], driver))
+    }
+
+    /// A bit of a cell's input port.
+    pub fn input(cell: &ir::Instance, port: &str, offset: usize) -> BitRef {
+        cell.conns
+            .iter()
+            .find(|conn| conn.port == port)
+            .map(|conn| conn.bits[offset])
+            .expect("the port")
+    }
+
+    pub fn port(cell: &ir::Instance, port: &str) -> Sig {
+        cell.conns
+            .iter()
+            .find(|conn| conn.port == port)
+            .map(|conn| conn.bits.clone())
+            .unwrap_or_default()
+    }
+
+    /// A 1-bit `$not` or `$logic_not`'s input, if `bit` is one's output.
+    pub fn negated(&self, bit: BitRef) -> Option<BitRef> {
+        let (cell, _) = self.driver(bit)?;
+        let a = Self::port(cell, "A");
+        (matches!(cell.kind.as_str(), "$not" | "$logic_not") && a.len() == 1).then(|| a[0])
     }
 
     /// New wires, named as made, as Yosys names those it makes.
@@ -82,6 +165,24 @@ impl Builder {
 
     fn cell(&mut self, kind: &str, params: Vec<(&str, Param)>, conns: Vec<(&str, Dir, Sig)>) {
         self.count += 1;
+        let index = self.module.instances.len();
+        for (port, dir, bits) in &conns {
+            if *dir != Dir::Out {
+                continue;
+            }
+            for (offset, bit) in bits.iter().enumerate() {
+                if let BitRef::Wire(wire) = bit {
+                    self.drivers.insert(
+                        *wire,
+                        Driver {
+                            cell: index,
+                            port: (*port).to_owned(),
+                            offset,
+                        },
+                    );
+                }
+            }
+        }
         self.module.instances.push(ir::Instance {
             name: format!("$c{}", self.count),
             kind: kind.to_owned(),
@@ -123,6 +224,25 @@ impl Builder {
             };
             return constant(&value);
         }
+        // `~~a` and `~!a` of one bit are `a`.
+        if kind == "$not"
+            && width == 1
+            && a.len() == 1
+            && let Some(inner) = self.negated(a[0])
+        {
+            return vec![inner];
+        }
+        let key: Key = (
+            kind.to_owned(),
+            a.clone(),
+            Vec::new(),
+            Vec::new(),
+            (signed, false),
+            width,
+        );
+        if let Some(made) = self.made.get(&key) {
+            return made.clone();
+        }
         let y = self.wires(width);
         let params = vec![
             ("A_SIGNED", number(u64::from(signed))),
@@ -134,6 +254,7 @@ impl Builder {
             params,
             vec![("A", Dir::In, a), ("Y", Dir::Out, y.clone())],
         );
+        self.made.insert(key, y.clone());
         y
     }
 
@@ -141,6 +262,17 @@ impl Builder {
     pub fn binary(&mut self, kind: &str, a: Sig, b: Sig, signed: (bool, bool), width: u32) -> Sig {
         if let (Some(left), Some(right)) = (value_of(&a), value_of(&b)) {
             return constant(&fold(kind, &left, &right, signed, width));
+        }
+        let key: Key = (
+            kind.to_owned(),
+            a.clone(),
+            b.clone(),
+            Vec::new(),
+            signed,
+            width,
+        );
+        if let Some(made) = self.made.get(&key) {
+            return made.clone();
         }
         let y = self.wires(width);
         let params = vec![
@@ -159,6 +291,7 @@ impl Builder {
                 ("Y", Dir::Out, y.clone()),
             ],
         );
+        self.made.insert(key, y.clone());
         y
     }
 
@@ -174,7 +307,27 @@ impl Builder {
         if a == b {
             return a;
         }
+        // Of one bit, between 0 and 1: the select, or its inverse.
+        let zero = [BitRef::Const(Bit::Zero)];
+        let one = [BitRef::Const(Bit::One)];
+        if a == zero && b == one {
+            return s;
+        }
+        if a == one && b == zero {
+            return self.unary("$not", s, false, 1);
+        }
         let width = a.len() as u32;
+        let key: Key = (
+            "$mux".into(),
+            a.clone(),
+            b.clone(),
+            s.clone(),
+            (false, false),
+            width,
+        );
+        if let Some(made) = self.made.get(&key) {
+            return made.clone();
+        }
         let y = self.wires(width);
         self.cell(
             "$mux",
@@ -186,7 +339,137 @@ impl Builder {
                 ("Y", Dir::Out, y.clone()),
             ],
         );
+        self.made.insert(key, y.clone());
         y
+    }
+
+    /// `a`, or the `b` whose `s` is 1: no two of `s` ever 1 at once.
+    pub fn pmux(&mut self, a: Sig, arms: Vec<(BitRef, Sig)>) -> Sig {
+        let mut kept = Vec::new();
+        for (s, b) in arms {
+            match s {
+                BitRef::Const(Bit::Zero) => {}
+                // No other is chosen then.
+                BitRef::Const(Bit::One) => return b,
+                _ if b == a => {}
+                _ => kept.push((s, b)),
+            }
+        }
+        match kept.len() {
+            0 => return a,
+            1 => {
+                let (s, b) = kept.pop().unwrap();
+                return self.mux(a, b, vec![s]);
+            }
+            _ => {}
+        }
+        let width = a.len() as u32;
+        // As Yosys has them: the first case the highest of `S`.
+        kept.reverse();
+        let s: Sig = kept.iter().map(|(s, _)| *s).collect();
+        let b: Sig = kept.iter().flat_map(|(_, b)| b.iter().copied()).collect();
+        let key: Key = (
+            "$pmux".into(),
+            a.clone(),
+            b.clone(),
+            s.clone(),
+            (false, false),
+            width,
+        );
+        if let Some(made) = self.made.get(&key) {
+            return made.clone();
+        }
+        let y = self.wires(width);
+        self.cell(
+            "$pmux",
+            vec![
+                ("WIDTH", number(u64::from(width))),
+                ("S_WIDTH", number(s.len() as u64)),
+            ],
+            vec![
+                ("A", Dir::In, a),
+                ("B", Dir::In, b),
+                ("S", Dir::In, s),
+                ("Y", Dir::Out, y.clone()),
+            ],
+        );
+        self.made.insert(key, y.clone());
+        y
+    }
+
+    /// A flop or a latch.
+    pub fn storage(&mut self, storage: Storage) {
+        let mut params = storage.params;
+        params.push(("WIDTH", number(storage.q.len() as u64)));
+        let mut conns: Vec<(&str, Dir, Sig)> = storage
+            .inputs
+            .into_iter()
+            .map(|(port, bits)| (port, Dir::In, bits))
+            .collect();
+        conns.push(("Q", Dir::Out, storage.q));
+        self.cell(storage.kind, params, conns);
+    }
+
+    /// Cells whose outputs nothing reads and no name or port shows, gone;
+    /// and the names Yosys would not keep: those of wires nothing uses.
+    pub fn sweep(&mut self) {
+        let module = &mut self.module;
+        loop {
+            let mut used: HashSet<BitRef> = HashSet::new();
+            for port in &module.ports {
+                used.extend(port.bits.iter().copied());
+            }
+            for net in module.nets.iter().filter(|net| net.public) {
+                used.extend(net.bits.iter().copied());
+            }
+            for cell in &module.instances {
+                for conn in cell.conns.iter().filter(|conn| conn.dir != Some(Dir::Out)) {
+                    used.extend(conn.bits.iter().copied());
+                }
+            }
+            let before = module.instances.len();
+            module.instances.retain(|cell| {
+                // Instances of modules, and what drives nets, stay.
+                if !cell.kind.starts_with('$') || matches!(cell.kind.as_str(), "$tribuf" | "$print")
+                {
+                    return true;
+                }
+                cell.conns
+                    .iter()
+                    .filter(|conn| conn.dir == Some(Dir::Out))
+                    .any(|conn| conn.bits.iter().any(|bit| used.contains(bit)))
+            });
+            if module.instances.len() == before {
+                break;
+            }
+        }
+        let mut seen: HashSet<BitRef> = HashSet::new();
+        for cell in &module.instances {
+            for conn in &cell.conns {
+                seen.extend(conn.bits.iter().copied());
+            }
+        }
+        module
+            .nets
+            .retain(|net| net.public || net.bits.iter().any(|bit| seen.contains(bit)));
+        self.drivers.clear();
+        self.made.clear();
+        for (index, cell) in module.instances.iter().enumerate() {
+            for conn in cell.conns.iter().filter(|conn| conn.dir == Some(Dir::Out)) {
+                for (offset, bit) in conn.bits.iter().enumerate() {
+                    if let BitRef::Wire(wire) = bit {
+                        self.drivers.insert(
+                            *wire,
+                            Driver {
+                                cell: index,
+                                port: conn.port.clone(),
+                                offset,
+                            },
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// `en ? a : z`, onto the bits `y`.

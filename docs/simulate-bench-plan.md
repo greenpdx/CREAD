@@ -1,6 +1,6 @@
 # Plan: inputs set where they are seen, and a testbench written in the page
 
-Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet), V4 done (drawings written as Verilog), V5 done (Verilog made into a netlist without Yosys: elaboration and continuous logic). Order: V6, V7, and S2.
+Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet), V4 done (drawings written as Verilog), V5 done (Verilog made into a netlist without Yosys: elaboration and continuous logic), V6 done (blocks of statements: flops, latches, power-up values). Order: V7, and S2.
 
 Asked for: inputs set on the display, on the sheet and in the waveform; and a testbench
 script written, run and checked in the page. (This is item 1 of `user-list.md`, the
@@ -376,6 +376,56 @@ not have: a compare whose right side is the wider, a select not known in a range
 from 0, parameters given in order that differ from the defaults, `supply0`/`supply1`, and
 `!==` made as `!=` (the same but for X, which the vectors then never had). Each added; the
 vectors now give an input all X now and then, Icarus agreeing. Caught now.
+
+### V6: done
+
+`always`, `always_ff`, `always_comb`, `always_latch` and `initial` made into cells by
+`creda_synth` (`src/module/process.rs`), as Yosys's `proc` and `opt` make them, so a design
+of `tests/designs` with no memory is made and simulated without Yosys.
+
+- **Statements run on values that are cells' outputs:** blocking assignments read after
+  them, nonblocking ones apart; parts of a variable given values, at a place known or not;
+  `if`, `case`, `casez`, `casex` joined into choices: a `$pmux` where no two items can
+  match at once, a chain of `$mux` first item first where they can; items no value
+  reaches left out (`proc_rmdead`); a `case` every value of which has an item has no
+  "none matched" (no latch); loops run through (`for`, `while`, `repeat`, `do`) where their
+  ends are known; functions and tasks run on values not known; variables of named blocks.
+- **Edges:** a block on one edge makes flops of what it gives values to; on two, an `if`
+  first on the other one's level is a reset that does not wait: `$adff` to a constant,
+  `$aldff` to a value, and what it does not reset kept while it is on.
+- **Levels:** what a block gives a value on every path drives the net; where a path keeps
+  it, a `$dlatch` open when none does, its enable as `proc_dlatch` makes it; a choice of Z
+  a `$tribuf`.
+- **For the whole module, as `opt_dff`:** a choice of a constant in front of a flop's data
+  its synchronous reset (`$sdff`), choices that give it its own value its enable
+  (`$dffe`, `$sdffe`, `$adffe`, `$sdffce` where the enable gates the reset), a flop whose
+  data is a constant only that constant, flops that take the same one; cells nothing reads
+  gone.
+- **Power-up values:** from `initial`, from a declaration (`reg q = 1`, `output reg q = 1`),
+  a bit at a time.
+- **Refused, with the line:** a `$display` in a block (Yosys makes a `$print` cell),
+  `always` that waits a time, `forever`, `wait`, a loop whose end is not known, two
+  controls that do not wait for the clock, arrays (V7).
+
+| Check | Where |
+| --- | --- |
+| Every design of `tests/designs` with no memory, 17 (alu, alu_demo, clocks, counter, crossing, detector, fsm, hier, initvals, latches, levels, loop_sr, mini_alu, muxes, tribus, two_clocks, wide), made by CReda: simulated against Icarus's references of Yosys's netlist, powered up to X and to zero, every signal at every instant the same | `cargo test -p creda_synth --test designs`, in `ci` |
+| The same 15 that Yosys's prover takes (not loop_sr, tribus), and `tests/synth/blocks` (every kind of block, flop, reset, enable, latch, `case`, function and task): Yosys proves CReda's netlist the same as its own | same |
+| arith, structure, powers, blocks: 300 random vectors through CReda and through Icarus running Yosys's own netlist (data, then resets, then clocks, each its own instant): every output bit the same; and with inputs X now and then, every bit both know the same (Yosys's own simplifications know some bits CReda leaves X) | same |
+| Each kind of block makes the cell Yosys does, with its controls and polarities; full cases, overlapping items, left-out items; latches' enables; tristates; power-up values; functions and tasks; what is refused, at its line | `tests/making.rs` |
+| `creda info` on a clocked `.v`: an `$sdffe` | `cargo test -p creda_cli` |
+
+Found and put right on the way: a `case` on unsized items (`0:`, `1:`) is compared at 32
+bits, so it was not seen to be full and made a latch Yosys does not: a case is now
+looked at on the bits of its subject that change. And the vector check now runs Icarus on
+Yosys's netlist, not the source: where an input is X a block of statements and the cells
+made of it differ, as they do for Yosys.
+
+Deliberate breaks: 30. Twenty-four caught at once; six missed, each a part nothing had:
+a tristate driven from the `else`, an `initial` of one bit over a declaration's value, an
+overlapping item giving what the default does on some bits, a reset whose constant is the
+`else`'s, a `case` on an edge with no default, and two flops alike but for their power-up.
+Each added; caught now.
 
 ## S3 (V2): the testbench, in Verilog
 

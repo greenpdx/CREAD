@@ -474,6 +474,12 @@ fn verilog_is_read_without_yosys() {
         reference.to_str().unwrap(),
     ]);
     assert!(ok, "{out}{err}");
+    // A block on an edge: the flop Yosys would make.
+    let counter = dir.join("count.v");
+    fs::write(&counter, "module count (input clk, input rst, input en, output reg [3:0] q);\n  always @(posedge clk) if (rst) q <= 0; else if (en) q <= q + 1;\nendmodule\n").unwrap();
+    let (ok, out, err) = creda(&["info", counter.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.contains("$sdffe"), "{out}");
     // Verilog that cannot be read says where.
     let broken = dir.join("broken.v");
     fs::write(

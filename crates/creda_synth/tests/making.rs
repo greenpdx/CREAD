@@ -204,8 +204,38 @@ fn what_cannot_be_made_said_where_it_is() {
         ["t.v:1:45: expected a constant"]
     );
     assert_eq!(
-        problems("module top (input c, output reg q); always @(posedge c) q <= ~q; endmodule"),
-        ["t.v:1:37: `always` is not read yet: blocks of statements come in V6"]
+        problems("module top (input c, input [1:0] a); reg [3:0] m [0:3]; endmodule"),
+        ["t.v:1:38: an array is not read yet: memories come in V7"]
+    );
+    assert_eq!(
+        problems(
+            "module top (input c, input d); always @(posedge c) $display(\"%d\", d); endmodule"
+        ),
+        [
+            "t.v:1:52: `$display` in a design prints when it runs: Yosys makes it a `$print` cell, which the simulator has no model of"
+        ]
+    );
+    assert_eq!(
+        problems("module top (output reg c); always #5 c = ~c; endmodule"),
+        ["t.v:1:28: `always` that waits a time is for a testbench, not a design"]
+    );
+    assert_eq!(
+        problems(
+            "module top (input c, input r, input s, output reg q); always @(posedge c or posedge r or posedge s) if (r) q <= 0; else if (s) q <= 1; else q <= ~q; endmodule"
+        ),
+        ["t.v:1:55: more than one control that does not wait for the clock is not taken"]
+    );
+    assert_eq!(
+        problems(
+            "module top (input c, input r, output reg q); always @(posedge c or posedge r) q <= ~q; endmodule"
+        ),
+        ["t.v:1:46: a block on more than one edge begins with an `if` on all but the clock"]
+    );
+    assert_eq!(
+        problems(
+            "module top (input [3:0] a, output reg y); integer i; always @* for (i = 0; i < a; i = i + 1) y = ~y; endmodule"
+        ),
+        ["t.v:1:76: a loop whose end is not known when the design is made"]
     );
     assert_eq!(
         problems("module top (output y); top u (.y(y)); endmodule"),
@@ -219,4 +249,302 @@ fn what_cannot_be_made_said_where_it_is() {
         problems("module top; assign = ; endmodule"),
         ["t.v:1:20: expected a value, not `=`"]
     );
+}
+
+/// The cells a block makes, as Yosys's `proc` and `opt_dff` make them.
+fn cells_of(body: &str) -> Vec<String> {
+    let design = made(&format!(
+        "module top (input clk, input rst, input arst_n, input en, input x, input [1:0] s, input [2:0] p, input [3:0] a, input [3:0] b, output reg [3:0] q);\n{body}\nendmodule\n"
+    ));
+    let mut kinds: Vec<String> = design
+        .top()
+        .instances
+        .iter()
+        .map(|cell| cell.kind.clone())
+        .filter(|kind| kind != "$pos")
+        .collect();
+    kinds.sort();
+    kinds
+}
+
+#[test]
+fn a_block_on_an_edge_makes_the_flop_yosys_does() {
+    assert_eq!(cells_of("always @(posedge clk) q <= a;"), ["$dff"]);
+    assert_eq!(cells_of("always @(negedge clk) q <= a;"), ["$dff"]);
+    assert_eq!(cells_of("always @(posedge clk) if (en) q <= a;"), ["$dffe"]);
+    assert_eq!(
+        cells_of("always @(posedge clk) if (rst) q <= 0; else q <= a;"),
+        ["$sdff"]
+    );
+    assert_eq!(
+        cells_of("always @(posedge clk) if (rst) q <= 0; else if (en) q <= a;"),
+        ["$sdffe"]
+    );
+    assert_eq!(
+        cells_of("always @(posedge clk) if (en) begin if (rst) q <= 0; else q <= a; end"),
+        ["$sdffce"]
+    );
+    assert_eq!(
+        cells_of("always @(posedge clk or negedge arst_n) if (!arst_n) q <= 5; else q <= a;"),
+        ["$adff"]
+    );
+    assert_eq!(
+        cells_of(
+            "always @(posedge clk or negedge arst_n) if (!arst_n) q <= 5; else if (en) q <= a;"
+        ),
+        ["$adffe"]
+    );
+    assert_eq!(
+        cells_of("always @(posedge clk or negedge arst_n) if (!arst_n) q <= b; else q <= a;"),
+        ["$aldff"]
+    );
+    // Two conditions that keep it: an enable of both.
+    assert_eq!(
+        cells_of("always @(posedge clk) if (en) if (x) q <= a;"),
+        ["$dffe", "$reduce_and"]
+    );
+    // As Yosys has it: the kept path X (so 0), the choices left.
+    assert_eq!(
+        cells_of("always @(posedge clk) if (en) q <= a; else if (x) q <= b;"),
+        ["$dffe", "$mux", "$mux", "$reduce_bool"]
+    );
+    // A constant every time: no flop.
+    assert_eq!(
+        cells_of(
+            "integer i; always @(posedge clk) begin for (i = 0; i < 4; i = i + 1) q[i] <= 1'b1; end"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_flop_s_controls_are_where_yosys_puts_them() {
+    let design = made(
+        "module top (input clk, input arst_n, input en, input [3:0] a, output reg [3:0] q);\n\
+         always @(posedge clk or negedge arst_n) if (!arst_n) q <= 4'd5; else if (en) q <= a;\n\
+         endmodule\n",
+    );
+    let flop = design
+        .top()
+        .instances
+        .iter()
+        .find(|cell| cell.kind == "$adffe")
+        .unwrap();
+    let param = |name: &str| match &flop.params[name] {
+        creda_core::ir::Param::Bits(value) => value.to_u64().unwrap(),
+        _ => panic!(),
+    };
+    assert_eq!(
+        (
+            param("ARST_POLARITY"),
+            param("ARST_VALUE"),
+            param("EN_POLARITY"),
+            param("CLK_POLARITY")
+        ),
+        (0, 5, 1, 1)
+    );
+    let port = |name: &str| {
+        flop.conns
+            .iter()
+            .find(|conn| conn.port == name)
+            .unwrap()
+            .bits
+            .clone()
+    };
+    let named = |name: &str| {
+        design
+            .top()
+            .ports
+            .iter()
+            .find(|each| each.name == name)
+            .unwrap()
+            .bits
+            .clone()
+    };
+    assert_eq!(port("ARST"), named("arst_n"));
+    assert_eq!(port("EN"), named("en"));
+    assert_eq!(port("D"), named("a"));
+    assert_eq!(port("Q"), named("q"));
+}
+
+#[test]
+fn a_block_on_levels_drives_or_latches_as_yosys_does() {
+    assert_eq!(cells_of("always @* if (en) q = a; else q = b;"), ["$mux"]);
+    // Every value of `s` has an item: no latch.
+    assert_eq!(
+        cells_of("always @* case (s) 0: q = a; 1: q = b; 2: q = ~a; 3: q = ~b; endcase"),
+        ["$eq", "$eq", "$eq", "$logic_not", "$not", "$not", "$pmux"]
+    );
+    assert_eq!(cells_of("always @* if (en) q = a;"), ["$dlatch"]);
+    assert_eq!(
+        cells_of("always @* case (s) 0: q = a; 1: q = b; endcase"),
+        [
+            "$and",
+            "$dlatch",
+            "$eq",
+            "$logic_not",
+            "$mux",
+            "$not",
+            "$not"
+        ]
+    );
+    // Items that overlap: first first, a chain; that do not, a `$pmux`.
+    assert_eq!(
+        cells_of("always @* casez (p) 3'b1??: q = a; 3'b?1?: q = b; default: q = 0; endcase"),
+        ["$mux", "$mux"]
+    );
+    assert_eq!(
+        cells_of("always @* casez (p) 3'b1??: q = a; 3'b01?: q = b; default: q = 0; endcase"),
+        ["$eq", "$pmux"]
+    );
+    // An item no value reaches is left out.
+    assert_eq!(
+        cells_of(
+            "always @* casez (p) 3'b1??: q = a; 3'b01?: q = b; 3'b?11: q = ~a; default: q = 0; endcase"
+        ),
+        ["$eq", "$pmux"]
+    );
+    assert_eq!(
+        cells_of("always @* if (en) q = a; else q = 4'bz;"),
+        ["$tribuf"]
+    );
+}
+
+#[test]
+fn a_latch_is_open_while_its_enable_is() {
+    let design = made(
+        "module top (input en, input [3:0] d, output reg [3:0] q); always @* if (!en) q = d; endmodule",
+    );
+    let latch = design
+        .top()
+        .instances
+        .iter()
+        .find(|cell| cell.kind == "$dlatch")
+        .unwrap();
+    let polarity = match &latch.params["EN_POLARITY"] {
+        creda_core::ir::Param::Bits(value) => value.to_u64().unwrap(),
+        _ => panic!(),
+    };
+    assert_eq!(polarity, 0);
+    let en = &latch
+        .conns
+        .iter()
+        .find(|conn| conn.port == "EN")
+        .unwrap()
+        .bits;
+    assert_eq!(en, &design.top().ports[0].bits);
+}
+
+#[test]
+fn power_up_values_are_kept_on_the_nets() {
+    let design = made(
+        "module top (input clk, output reg [3:0] a = 4'd9, output reg [3:0] b);\n\
+         reg [3:0] c = 4'b1010;\n\
+         initial c[0] = 1'b1;\n\
+         initial b[1:0] = 2'b01;\n\
+         always @(posedge clk) begin a <= a + 1; b <= b + 1; c <= ~c; end\n\
+         endmodule\n",
+    );
+    let init = |name: &str| {
+        format!(
+            "{:?}",
+            design
+                .top()
+                .nets
+                .iter()
+                .find(|net| net.name == name)
+                .unwrap()
+                .init
+                .clone()
+                .unwrap()
+        )
+    };
+    let a = creda_core::value::Value::from_u64(4, 9);
+    assert_eq!(init("a"), format!("{a:?}"));
+    assert!(
+        init("b").contains("xx01") || init("b").contains("XX01"),
+        "{}",
+        init("b")
+    );
+    // An `initial` of one bit keeps the declaration's others.
+    let c = creda_core::value::Value::from_u64(4, 11);
+    assert_eq!(init("c"), format!("{c:?}"));
+}
+
+#[test]
+fn a_function_and_a_task_run_on_values() {
+    let kinds = cells_of(
+        "function [3:0] twice(input [3:0] v); twice = v + v; endfunction\n\
+         task automatic flip(input [3:0] v, output [3:0] w); w = ~v; endtask\n\
+         always @* begin q = twice(a); flip(q, q); end",
+    );
+    assert_eq!(kinds, ["$add", "$not"]);
+}
+
+#[test]
+fn a_tristate_drives_what_is_chosen_with_the_enable_on() {
+    for (body, value) in [
+        ("if (en) q = a; else q = 4'bz;", "a"),
+        ("if (en) q = 4'bz; else q = b;", "b"),
+    ] {
+        let design = made(&format!(
+            "module top (input en, input [3:0] a, input [3:0] b, output reg [3:0] q);\nalways @* {body}\nendmodule\n"
+        ));
+        let buffer = design
+            .top()
+            .instances
+            .iter()
+            .find(|cell| cell.kind == "$tribuf")
+            .unwrap();
+        let driven = &buffer
+            .conns
+            .iter()
+            .find(|conn| conn.port == "A")
+            .unwrap()
+            .bits;
+        let port = &design
+            .top()
+            .ports
+            .iter()
+            .find(|port| port.name == value)
+            .unwrap()
+            .bits;
+        assert_eq!(driven, port, "{body}");
+    }
+}
+
+#[test]
+fn a_reset_whose_constant_is_the_else_s_is_on_low() {
+    let design = made(
+        "module top (input clk, input go, input [3:0] a, output reg [3:0] q);\n\
+         always @(posedge clk) if (go) q <= a; else q <= 4'd0;\n\
+         endmodule\n",
+    );
+    let flop = design
+        .top()
+        .instances
+        .iter()
+        .find(|cell| cell.kind == "$sdff")
+        .unwrap();
+    match &flop.params["SRST_POLARITY"] {
+        creda_core::ir::Param::Bits(value) => assert_eq!(value.to_u64(), Some(0)),
+        _ => panic!(),
+    }
+}
+
+#[test]
+fn flops_alike_but_for_their_power_up_are_two() {
+    let design = made(
+        "module top (input clk, input [3:0] a, output reg [3:0] p = 4'd1, output reg [3:0] q = 4'd2, output reg [3:0] r, output reg [3:0] s);\n\
+         always @(posedge clk) begin p <= a; q <= a; r <= a; s <= a; end\n\
+         endmodule\n",
+    );
+    // `r` and `s` start alike, and are one.
+    let flops = design
+        .top()
+        .instances
+        .iter()
+        .filter(|cell| cell.kind == "$dff")
+        .count();
+    assert_eq!(flops, 3);
 }

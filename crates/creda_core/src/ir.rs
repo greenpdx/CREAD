@@ -19,7 +19,7 @@ pub enum Dir {
 }
 
 /// One bit of a connection: a wire of the enclosing module, or a constant.
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum BitRef {
     Wire(u32),
     Const(Bit),
