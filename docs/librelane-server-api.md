@@ -11,28 +11,25 @@ How a client (CReda, scripts, curl) talks to the LibreLane server.
 
 The current testing setup is plain HTTP with no auth, and CORS allows any origin. All of this is set in `.env` (see [Server settings](#server-settings)).
 
-Health check: `GET /healthz` returns `{"ok": true}`.
-
-## Endpoints at a glance
+## Endpoints
 
 | Method and path | Purpose |
 |---|---|
 | `POST /api/runs` | Submit a run |
-| `GET /api/runs` | List stored runs, with filters and paging |
-| `GET /api/runs/{id}` | One run's status, metrics and timing |
+| `GET /api/runs` | List runs (`?design= ?user= ?status= ?name= ?limit= ?offset=`) |
+| `GET /api/runs/{id}` | Run status, metrics and timing |
 | `GET /api/runs/{id}/log` | Live log (Server-Sent Events) |
-| `GET /api/runs/{id}/files` | List every file in the run |
-| `GET /api/runs/{id}/files/{path}` | Download one file |
-| `GET /api/runs/{id}/reports` | List the timing and runtime reports |
-| `GET /api/runs/{id}/reports/{path}` | Get one report as text |
-| `GET /api/runs/{id}/outputs` | Paths of the key result files (netlist, GDS, SDF per corner, ...) |
-| `GET /api/runs/{id}/netlist` | Final gate-level Verilog |
+| `GET /api/runs/{id}/files` | List every file in the run (`?prefix=`) |
+| `GET /api/runs/{id}/files/{path}` | Read one file |
+| `POST /api/runs/{id}/files` | Read several files in one request |
+| `GET /api/runs/{id}/outputs` | Paths of the key result files |
+| `GET /api/runs/{id}/netlist` | Final gate-level Verilog (`?powered=true`) |
 | `GET /api/runs/{id}/sdf` | SDF for a chosen corner (default nominal, typical) |
-| `GET /api/runs/{id}/archive` | Results as `.tar.gz` |
 | `DELETE /api/runs/{id}` | Delete a finished run |
-| `GET /api/storage` | Run count and disk usage |
 
 `/api/jobs/...` is an alias for `/api/runs/...` and behaves exactly the same, so older clients keep working.
+
+Errors come back as JSON `{"error": "..."}` with a `4xx` status.
 
 ## Submit a run
 
@@ -54,9 +51,9 @@ Health check: `GET /healthz` returns `{"ok": true}`.
 - `config` takes LibreLane config keys. The server fills in `DESIGN_NAME` and `VERILOG_FILES`, so don't send them. `CLOCK_PORT` defaults to null, which suits combinational designs; set it for clocked ones. Values may not use absolute paths or `..`.
 - `pdk` is optional and defaults to `sky130A`.
 
-The response is `201` with the new run's status, including its `id` (12 hex characters). Validation errors return `400` with `{"error": "..."}`, and a body over 5 MB returns `413`.
+The response is `201` with the new run's status, including its `id` (12 hex characters). Validation errors return `400`, and a body over 5 MB returns `413`.
 
-## Stored runs
+## List runs
 
 Every run is kept on the server until someone deletes it, including failed runs. A run takes about 50 MB.
 
@@ -71,10 +68,6 @@ Every run is kept on the server until someone deletes it, including failed runs.
 | `limit=20&offset=40` | Paging; `limit` defaults to 100, max 1000 |
 
 The `X-Total-Count` response header gives the number of matching runs before paging.
-
-Example: `GET /api/runs?design=top&status=succeeded&limit=10`
-
-To compare runs, fetch each one's status, or the same report or file from each run.
 
 ## Run status
 
@@ -100,31 +93,72 @@ To compare runs, fetch each one's status, or the same report or file from each r
 - At the end there's an `event: end` with data `[job succeeded]` or `[job failed]`. Close the EventSource when it arrives, or it will reconnect and replay the log.
 - Comment lines (`: ping`) are sent every 15 seconds to keep the connection open.
 
-## Files in a run
+## Files
 
-`GET /api/runs/{id}/files` lists every file in the run (about 1,200 for a small design) as `[{"path": "...", "size": n, "mtime": t}, ...]`, sorted by path. Add `?prefix=` to list one folder, for example `?prefix=project/runs/run/final/`.
+Everything a run produces, including reports and the results archive, is read through these three calls.
 
-`GET /api/runs/{id}/files/{path}` downloads one file. Text formats (`.v .rpt .log .lib .lef .def .spef .sdf .sdc .tcl .mag .spice` and others) come back as `text/plain` so a browser can show them, `.json` as `application/json` and `.png` as `image/png`. Anything else, such as `.gds` or `.odb`, comes back as a download.
+**`GET /api/runs/{id}/files`** lists every file in the run (about 1,200 for a small design) as `[{"path": "...", "size": n, "mtime": t}, ...]`, sorted by path. Add `?prefix=` to list one folder, for example `?prefix=reports/` or `?prefix=project/runs/run/final/`.
 
-Where things are inside a run:
+**`GET /api/runs/{id}/files/{path}`** reads one file. Text formats (`.v .rpt .log .lib .lef .def .spef .sdf .sdc .tcl .mag .spice` and others) come back as `text/plain` so a browser can show them, `.json` as `application/json` and `.png` as `image/png`. Anything else, such as `.gds`, `.odb` or `.tar.gz`, comes back as a download.
+
+**`POST /api/runs/{id}/files`** reads several files in one request. Send:
+
+```json
+{ "paths": ["reports/synthesis/stat.rpt", "project/runs/run/final/nl/top.nl.v", "project/runs/run/final/render/top.png"] }
+```
+
+The response is an array in the same order:
+
+```json
+[
+  { "path": "reports/synthesis/stat.rpt", "size": 840, "encoding": "utf-8", "content": "..." },
+  { "path": "project/runs/run/final/render/top.png", "size": 107536, "encoding": "base64", "content": "iVBOR..." },
+  { "path": "nope.txt", "error": "no such file" }
+]
+```
+
+- Text files come back as `utf-8`, and anything else as `base64`.
+- A path that can't be read gets an `error` entry, and the other files are still returned.
+- The limits are 200 paths and 50 MB per request. Files past the size limit get an `error` entry; fetch those one at a time with `GET`.
+
+### Where things are inside a run
 
 | Path | Contents |
 |---|---|
 | `job.json`, `status.json` | The submitted request and the run status |
 | `flow.log` | The full LibreLane log |
-| `reports/...` | Timing and runtime reports (also at `/reports`, see below) |
-| `archive.tar.gz` | The results archive |
+| `archive.tar.gz` | Results archive: `final/` and `reports/` on success, or the partial `run/` and `reports/` on failure |
+| `reports/` | Reports gathered from the run (see below) |
 | `project/src/` | The submitted source files |
 | `project/config.json` | The LibreLane config actually used |
-| `project/runs/run/final/` | Final outputs: `gds/top.gds`, `nl/top.nl.v`, `def/`, `lef/`, `lib/`, `spef/`, `sdf/`, `metrics.json`, `render/top.png` |
+| `project/runs/run/final/` | Final outputs: `gds/`, `nl/`, `pnl/`, `def/`, `lef/`, `lib/`, `spef/`, `sdf/`, `sdc/`, `odb/`, `metrics.json`, `render/top.png` |
 | `project/runs/run/NN-<step>/` | Each LibreLane step's inputs, outputs and logs, numbered in order, for example `06-yosys-synthesis/`, `44-openroad-detailedrouting/`, `70-netgen-lvs/` |
-| `project/runs/run/warning.log`, `error.log` | LibreLane's warnings and errors |
 
-## Final outputs
+### Reports
 
-These need a run that `succeeded`; otherwise they return `409` (still queued or running) or `404` (failed).
+| Path | Contents | OpenLane 1 equivalent |
+|---|---|---|
+| `reports/synthesis/stat.rpt` | Yosys cell counts and area after synthesis (`stat.json` is the same as JSON) | `synthesis/1-synthesis.AREA_0.stat.rpt` |
+| `reports/synthesis/power.rpt` | Power of the synthesized netlist, nominal typical corner, before placement | `synthesis/1-synthesis.power.rpt` |
+| `reports/synthesis/chk.rpt` | Yosys design checks | `synthesis/1-synthesis.chk.rpt` |
+| `reports/floorplan/core_area.rpt` | Die and core bounding boxes and areas, utilization, rows, sites, I/O count | `floorplan/3-initial_fp_core_area.rpt` |
+| `reports/signoff/multi_corner_sta.summary.rpt` | Post-route timing table for all corners | `signoff/29-sta-rcx_nom/multi_corner_sta.summary.rpt` |
+| `reports/timing/summary.rpt` | Same post-route timing table | |
+| `reports/timing/<corner>/max.rpt`, `min.rpt` | Worst setup and hold paths, cell by cell | |
+| `reports/timing/<corner>/checks.rpt`, `violator_list.rpt` | Timing checks and any violating paths | |
+| `reports/timing/<corner>/power.rpt`, `skew.*.rpt`, `clock.rpt` | Power, clock skew and clock reports | |
+| `reports/timing/<corner>/ws.*.rpt`, `wns.*.rpt`, `tns.*.rpt` | Single-number slack reports | |
+| `reports/timing_prepnr/...` | The same timing reports before placement (3 nominal corners) | |
+| `reports/runtime.txt` | Seconds per LibreLane step, the total, and the 5 slowest steps | |
+| `reports/warning.log`, `error.log` | LibreLane's warnings and errors | |
 
-**`GET /api/runs/{id}/outputs`** returns the paths of the key result files, for use with `/files/{path}`:
+Corners are named `<rc>_<process>_<temp>_<voltage>`, for example `max_ss_100C_1v60` (worst RC, slow-slow, 100 °C, 1.60 V), which is normally the setup-critical corner. `tt` is typical, `ff` is fast-fast. Designs without a clock (`CLOCK_PORT` null) are timed against a virtual clock with `CLOCK_PERIOD`, from inputs to outputs.
+
+## Shortcuts to final outputs
+
+These save the client from building paths itself. They need a run that `succeeded`; otherwise they return `409` (still queued or running) or `404` (failed).
+
+**`GET /api/runs/{id}/outputs`** returns the paths of the key result files, for use with `/files`:
 
 ```json
 {
@@ -139,9 +173,9 @@ These need a run that `succeeded`; otherwise they return `409` (still queued or 
 }
 ```
 
-**`GET /api/runs/{id}/netlist`** returns the final gate-level Verilog (`final/nl/<design>.nl.v`) as text. Add `?powered=true` for the version with power pins (`final/pnl/<design>.pnl.v`).
+**`GET /api/runs/{id}/netlist`** returns the final gate-level Verilog as text, whatever the design is called. Add `?powered=true` for the version with power pins.
 
-**`GET /api/runs/{id}/sdf`** returns the SDF timing annotation for one corner, as a download named like `top__nom_tt_025C_1v80.sdf`. Choose the corner with:
+**`GET /api/runs/{id}/sdf`** returns the SDF for one corner, as a download named like `top__nom_tt_025C_1v80.sdf`:
 
 | Query | Values | Default |
 |---|---|---|
@@ -151,49 +185,9 @@ These need a run that `succeeded`; otherwise they return `409` (still queued or 
 
 So `GET /api/runs/{id}/sdf` alone gives nominal, typical (25 °C, 1.80 V), which suits simulation. An unknown corner returns `404` with the list of `available` corners.
 
-## Reports
+## Delete
 
-Each run gets a `reports/` folder. It's in the archive and can also be fetched one file at a time:
-
-- `GET /api/runs/{id}/reports` lists the files.
-- `GET /api/runs/{id}/reports/{path}` returns one as `text/plain`.
-
-| Path | Contents | OpenLane 1 equivalent |
-|---|---|---|
-| `synthesis/stat.rpt` | Yosys cell counts and area after synthesis (`stat.json` is the same as JSON) | `synthesis/1-synthesis.AREA_0.stat.rpt` |
-| `synthesis/power.rpt` | Power of the synthesized netlist, nominal typical corner, before placement | `synthesis/1-synthesis.power.rpt` |
-| `synthesis/chk.rpt` | Yosys design checks | `synthesis/1-synthesis.chk.rpt` |
-| `floorplan/core_area.rpt` | Die and core bounding boxes and areas, utilization, rows, sites, I/O count | `floorplan/3-initial_fp_core_area.rpt` |
-| `signoff/multi_corner_sta.summary.rpt` | Post-route timing table for all corners (same as `timing/summary.rpt`) | `signoff/29-sta-rcx_nom/multi_corner_sta.summary.rpt` |
-
-| Path | Contents |
-|---|---|
-| `timing/summary.rpt` | Post-route static timing table: setup and hold worst slack, TNS and violation counts, per corner |
-| `timing/<corner>/max.rpt` | Worst setup paths, cell by cell |
-| `timing/<corner>/min.rpt` | Worst hold paths |
-| `timing/<corner>/checks.rpt`, `violator_list.rpt` | Timing checks and any violating paths |
-| `timing/<corner>/power.rpt`, `skew.*.rpt`, `clock.rpt` | Power, clock skew and clock reports |
-| `timing/<corner>/ws.*.rpt`, `wns.*.rpt`, `tns.*.rpt` | Single-number slack reports |
-| `timing_prepnr/...` | The same reports before placement, from synthesis only (3 nominal corners) |
-| `runtime.txt` | Seconds per LibreLane step, the total, and the 5 slowest steps |
-| `warning.log`, `error.log` | LibreLane's warnings and errors |
-
-Corners are named `<rc>_<process>_<temp>_<voltage>`, for example `max_ss_100C_1v60` (worst RC, slow-slow, 100 °C, 1.60 V), which is normally the setup-critical corner. `tt` is typical, `ff` is fast-fast.
-
-Designs without a clock (`CLOCK_PORT` null) are timed against a virtual clock with `CLOCK_PERIOD`, from inputs to outputs.
-
-## Results archive
-
-`GET /api/runs/{id}/archive` returns a `.tar.gz` file.
-
-- On success it contains `final/` and `reports/`.
-- If the run failed, it contains the partial `run/` folder and whatever `reports/` exist, for debugging.
-- It returns `409` while the run is still queued or running.
-
-## Delete and storage
-
-- `DELETE /api/runs/{id}` removes a finished run and all its files. It returns `409` if the run is still queued or running.
-- `GET /api/storage` returns `{"runs", "by_status", "runs_bytes", "disk_free_bytes", "disk_total_bytes"}`.
+`DELETE /api/runs/{id}` removes a finished run and all its files. It returns `409` if the run is still queued or running.
 
 ## Timing
 
@@ -218,8 +212,11 @@ From the `rustvue` container (copy `adder4_job.json` in first):
 S=http://192.0.2.10:8080
 curl -s -X POST -H 'Content-Type: application/json' --data @adder4_job.json $S/api/runs
 curl -s "$S/api/runs?status=succeeded&limit=5"
-curl -s "$S/api/runs/<id>/files?prefix=project/runs/run/final/"
-curl -s "$S/api/runs/<id>/reports/timing/summary.rpt"
+curl -s "$S/api/runs/<id>/files?prefix=reports/"
+curl -s "$S/api/runs/<id>/files/reports/timing/summary.rpt"
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"paths":["reports/synthesis/stat.rpt","reports/floorplan/core_area.rpt"]}' \
+  $S/api/runs/<id>/files
 ```
 
 Or from the host: `~/run_adder4.sh http://198.51.100.7:8080 [token]`.
@@ -252,6 +249,6 @@ One container, `librelane_server`, built from `ghcr.io/librelane/librelane:3.0.1
 | `back.py` (admin) | `127.0.0.1:8081`, inside the container only | Run storage and API; never runs LibreLane |
 | `worker.py` | none | Runs each queued run as its own `librelane` process |
 
-The back server and the worker share only the `jobs/` folder, which holds one folder per run (see [Files in a run](#files-in-a-run)). The PDK is read from `~/.ciel`.
+The back server and the worker share only the `jobs/` folder, which holds one folder per run. The PDK is read from `~/.ciel`.
 
 If any process exits, the container exits and Docker restarts it. Any run that was in progress is then marked as failed. On startup the worker also adds reports, timing and sizes to runs stored by older versions.

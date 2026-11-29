@@ -51,6 +51,14 @@ pub(super) struct Block {
     depth: usize,
     /// In an `initial`: what prints is left out.
     initial: bool,
+    /// What a variable is where the block has not given it a value: its
+    /// own bits, but for those it makes for itself.
+    defaults: HashMap<u32, Sig>,
+    /// The clock the block is on, if it is.
+    clock: Option<(BitRef, bool)>,
+    /// Its writes to memories: the memory, and the keys of each one's
+    /// enable, address and data.
+    writes: Vec<(usize, u32, u32, u32)>,
 }
 
 /// A flop being made: its controls, and its data.
@@ -132,14 +140,22 @@ enum Target {
         width: usize,
     },
     Nowhere(usize),
+    /// Bits of a word of a memory, at an address.
+    Memory {
+        memory: usize,
+        address: Sig,
+        low: usize,
+        width: usize,
+    },
 }
 
 impl Target {
     fn width(&self) -> usize {
         match self {
-            Target::At { width, .. } | Target::Moving { width, .. } | Target::Nowhere(width) => {
-                *width
-            }
+            Target::At { width, .. }
+            | Target::Moving { width, .. }
+            | Target::Memory { width, .. }
+            | Target::Nowhere(width) => *width,
         }
     }
 }
@@ -181,7 +197,7 @@ fn settled(values: &Values, key: u32, q: &Sig) -> Sig {
     }
 }
 
-impl Ctx<'_> {
+impl Ctx<'_, '_> {
     fn running(&mut self) -> &mut Block {
         self.block.as_mut().expect("in a block")
     }
@@ -352,9 +368,11 @@ impl Ctx<'_> {
     /// A block on an edge: flops.
     fn clocked(&mut self, clock: (BitRef, bool), reset: Option<Reset>, body: &Stmt) -> Made<()> {
         self.start(false);
+        self.running().clock = Some(clock);
         let Some(reset) = reset else {
             self.perform(body)?;
             let block = self.block.take().unwrap();
+            self.memory_ports(&block);
             for key in &block.order {
                 let q = block.signals[key].bits.clone();
                 let d = settled(&block.values, *key, &q);
@@ -369,12 +387,19 @@ impl Ctx<'_> {
         if let Some(then) = reset.then {
             self.perform(then)?;
         }
+        if !self.running().writes.is_empty() {
+            return self.fail(
+                reset.cond.span,
+                "a memory written by a reset that does not wait for the clock is not taken",
+            );
+        }
         let resets = self.values();
         self.set_values(Values::default());
         if let Some(otherwise) = reset.otherwise {
             self.perform(otherwise)?;
         }
         let block = self.block.take().unwrap();
+        self.memory_ports(&block);
         for key in &block.order {
             let q = block.signals[key].bits.clone();
             let r = settled(&resets, *key, &q);
@@ -790,7 +815,11 @@ impl Ctx<'_> {
                 expr,
                 items,
                 ..
-            } => self.case(keyword, expr, items, span),
+            } => {
+                let said = |name: &str| stmt.attrs.iter().flatten().any(|attr| attr.name == name);
+                let (parallel, full) = (said("parallel_case"), said("full_case"));
+                self.case(keyword, expr, items, span, (parallel, full))
+            }
             StmtKind::For {
                 init,
                 cond,
@@ -939,7 +968,10 @@ impl Ctx<'_> {
                 let (width, signed, msb, lsb) = self.shape_of(ty, span)?;
                 for one in names {
                     if !one.dims.is_empty() {
-                        return self.fail(span, "an array is not read yet: memories come in V7");
+                        return self.fail(
+                            span,
+                            "a memory declared in a block is not taken: declare it in the module",
+                        );
                     }
                     let signal = if self.running().depth > 0 {
                         self.local(width, msb, lsb, signed)
@@ -989,7 +1021,82 @@ impl Ctx<'_> {
         block.locals.insert(key);
         block.signals.insert(key, signal.clone());
         block.values.now.insert(key, vec![X; width as usize]);
+        block.defaults.insert(key, vec![X; width as usize]);
         signal
+    }
+
+    /// What `key` is where nothing has given it a value.
+    fn default_of(&mut self, key: u32) -> Sig {
+        let block = self.running();
+        match block.defaults.get(&key) {
+            Some(value) => value.clone(),
+            None => block.signals[&key].bits.clone(),
+        }
+    }
+
+    /// A write to a memory in a block: a port of its own, its enable,
+    /// address and data what the block leaves them (0, X and X where it
+    /// does not reach the write).
+    fn write_memory(
+        &mut self,
+        memory: usize,
+        address: Sig,
+        low: usize,
+        data: Sig,
+        span: Span,
+    ) -> Made<()> {
+        if self.running().initial {
+            return self.init_word(memory, &address, low, &data, span);
+        }
+        if self.running().clock.is_none() {
+            return self.fail(
+                span,
+                "a memory is written on a clock's edge, not in a block on levels",
+            );
+        }
+        let (width, _) = self.word_shape(memory);
+        let abits = address.len() as u32;
+        let enable = self.local(width, i64::from(width) - 1, 0, false);
+        let place = self.local(abits, i64::from(abits) - 1, 0, false);
+        let value = self.local(width, i64::from(width) - 1, 0, false);
+        let block = self.running();
+        block
+            .defaults
+            .insert(key(&enable), vec![ZERO; width as usize]);
+        let mut on = vec![ZERO; width as usize];
+        let mut word = vec![X; width as usize];
+        for (offset, bit) in data.iter().enumerate() {
+            on[low + offset] = ONE;
+            word[low + offset] = *bit;
+        }
+        block.values.now.insert(key(&enable), on);
+        block.values.now.insert(key(&place), address);
+        block.values.now.insert(key(&value), word);
+        block
+            .writes
+            .push((memory, key(&enable), key(&place), key(&value)));
+        Ok(())
+    }
+
+    /// A clocked block's writes to memories, its ports.
+    fn memory_ports(&mut self, block: &Block) {
+        let clock = block.clock.expect("on a clock");
+        for (memory, enable, address, data) in &block.writes {
+            let value = |key: &u32| {
+                block
+                    .values
+                    .now
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| block.defaults[key].clone())
+            };
+            self.memories[*memory].writes.push(super::memory::Write {
+                clock,
+                enable: value(enable),
+                address: value(address),
+                data: value(data),
+            });
+        }
     }
 
     // ---- assignments ----
@@ -999,19 +1106,28 @@ impl Ctx<'_> {
         let targets = self.targets(lhs)?;
         let width: usize = targets.iter().map(Target::width).sum();
         let sig = self.sized(value, width as u32)?;
-        self.assign_bits(targets, sig, later);
-        Ok(())
+        self.assign_bits(targets, sig, later, lhs.span)
     }
 
     /// Bits given to targets, the lowest first.
-    fn assign_bits(&mut self, targets: Vec<Target>, sig: Sig, later: bool) {
+    fn assign_bits(&mut self, targets: Vec<Target>, sig: Sig, later: bool, span: Span) -> Made<()> {
         let mut offset = 0;
+        let mut pending = Vec::new();
         for target in targets {
             let width = target.width();
             let slice = sig[offset..offset + width].to_vec();
             offset += width;
             let (signal, low) = match target {
                 Target::Nowhere(_) => continue,
+                Target::Memory {
+                    memory,
+                    address,
+                    low,
+                    ..
+                } => {
+                    pending.push((memory, address, low, slice));
+                    continue;
+                }
                 Target::At { signal, low, .. } => (signal, Ok(low)),
                 Target::Moving { signal, low, .. } => (signal, Err(low)),
             };
@@ -1052,6 +1168,10 @@ impl Ctx<'_> {
             };
             map.insert(key, current);
         }
+        for (memory, address, low, data) in pending {
+            self.write_memory(memory, address, low, data, span)?;
+        }
+        Ok(())
     }
 
     /// What `lhs` stands for, the lowest bits first.
@@ -1075,6 +1195,23 @@ impl Ctx<'_> {
                     width,
                 }])
             }
+            ExprKind::Index(base, index) if self.memory_of(base).is_some() => {
+                let memory = self.memory_of(base).unwrap();
+                let address = self.address(memory, index)?;
+                let (width, _) = self.word_shape(memory);
+                Ok(vec![Target::Memory {
+                    memory,
+                    address,
+                    low: 0,
+                    width: width as usize,
+                }])
+            }
+            ExprKind::Index(word, bit) if matches!(&word.kind, ExprKind::Index(base, _) if self.memory_of(base).is_some()) => {
+                self.word_part(word, ":", bit, None, span)
+            }
+            ExprKind::Range(word, op, first, second) if matches!(&word.kind, ExprKind::Index(base, _) if self.memory_of(base).is_some()) => {
+                self.word_part(word, op, first, Some(second), span)
+            }
             ExprKind::Index(base, index) => {
                 let signal = self.variable(base)?;
                 self.place_target(signal, ":", index, None, span)
@@ -1085,6 +1222,46 @@ impl Ctx<'_> {
             }
             _ => self.fail(span, "this cannot be given a value"),
         }
+    }
+
+    /// `mem[a][i]`, `mem[a][h:l]`: part of a word written, at a place
+    /// known.
+    fn word_part(
+        &mut self,
+        word: &Expr,
+        op: &str,
+        first: &Expr,
+        second: Option<&Expr>,
+        span: Span,
+    ) -> Made<Vec<Target>> {
+        let ExprKind::Index(base, index) = &word.kind else {
+            unreachable!()
+        };
+        let memory = self.memory_of(base).unwrap();
+        let address = self.address(memory, index)?;
+        let (msb, lsb) = self.word_range(memory);
+        let shape = Signal {
+            bits: Vec::new(),
+            msb,
+            lsb,
+            signed: false,
+        };
+        let a = self.integer(first)?;
+        let b = match second {
+            None => a,
+            Some(second) => self.integer(second)?,
+        };
+        let (low, width) = self.bounds(if second.is_none() { ":" } else { op }, a, b, &shape);
+        let (words, _) = self.word_shape(memory);
+        if low < 0 || low + i64::from(width) > i64::from(words) {
+            return self.fail(span, "bits past the end of a memory's word");
+        }
+        Ok(vec![Target::Memory {
+            memory,
+            address,
+            low: low as usize,
+            width: width as usize,
+        }])
     }
 
     fn variable(&mut self, expr: &Expr) -> Made<Signal> {
@@ -1198,7 +1375,7 @@ impl Ctx<'_> {
                 keys.extend(pick(values).keys().copied());
             }
             for key in keys {
-                let own = self.running().signals[&key].bits.clone();
+                let own = self.default_of(key);
                 let d = pick(&default)
                     .get(&key)
                     .cloned()
@@ -1282,6 +1459,7 @@ impl Ctx<'_> {
         expr: &Expr,
         items: &[ast::CaseItem],
         span: Span,
+        (said_parallel, said_full): (bool, bool),
     ) -> Made<Flow> {
         let (sw, ss) = self.shape(expr)?;
         // The width the values are compared at, and whether signed.
@@ -1400,13 +1578,14 @@ impl Ctx<'_> {
         // What is left when no item matches: the default's, or nothing
         // at all if every value has an item.
         let bits = vary.len() as u32;
-        let full = default.is_none()
-            && analysable
-            && bits <= 16
-            && (0..1u64 << bits).all(|value| {
-                seen.iter()
-                    .any(|pattern| (value ^ pattern.value) & pattern.care == 0)
-            });
+        let full = default.is_none() && said_full
+            || default.is_none()
+                && analysable
+                && bits <= 16
+                && (0..1u64 << bits).all(|value| {
+                    seen.iter()
+                        .any(|pattern| (value ^ pattern.value) & pattern.care == 0)
+                });
         if let Some((ONE, _, stmt)) = kept
             .last()
             .map(|(select, patterns, stmt)| (*select, patterns, *stmt))
@@ -1415,23 +1594,24 @@ impl Ctx<'_> {
             kept.pop();
             default = Some(stmt);
         }
-        let parallel = analysable && {
-            let all: Vec<(usize, Pattern64)> = kept
-                .iter()
-                .enumerate()
-                .flat_map(|(index, (_, patterns, _))| {
-                    patterns
-                        .clone()
-                        .unwrap()
-                        .into_iter()
-                        .map(move |pattern| (index, pattern))
+        let parallel = said_parallel
+            || analysable && {
+                let all: Vec<(usize, Pattern64)> = kept
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, (_, patterns, _))| {
+                        patterns
+                            .clone()
+                            .unwrap()
+                            .into_iter()
+                            .map(move |pattern| (index, pattern))
+                    })
+                    .collect();
+                all.iter().all(|(i, p)| {
+                    all.iter()
+                        .all(|(j, q)| i == j || (p.value ^ q.value) & p.care & q.care != 0)
                 })
-                .collect();
-            all.iter().all(|(i, p)| {
-                all.iter()
-                    .all(|(j, q)| i == j || (p.value ^ q.value) & p.care & q.care != 0)
-            })
-        };
+            };
         let before = self.values();
         let mut results = Vec::new();
         for (select, _, stmt) in &kept {
@@ -1470,7 +1650,7 @@ impl Ctx<'_> {
                     );
                 }
                 for key in keys {
-                    let own = self.running().signals[&key].bits.clone();
+                    let own = self.default_of(key);
                     let was = (if later { &before.next } else { &before.now })
                         .get(&key)
                         .cloned()
@@ -1636,7 +1816,7 @@ impl Ctx<'_> {
                 let targets = self.targets(actual)?;
                 let width: usize = targets.iter().map(Target::width).sum();
                 let value = fit(&value, width as u32, signal.signed);
-                self.assign_bits(targets, value, false);
+                self.assign_bits(targets, value, false, actual.span)?;
             }
         }
         let value = result.map(|result| self.read(&result)).unwrap_or_default();
@@ -1680,11 +1860,18 @@ impl Ctx<'_> {
                 if printing && self.running().initial {
                     return Ok(Flow::Next);
                 }
-                if name.starts_with("$readmem") {
-                    return self.fail(
-                        span,
-                        format!("`{name}` fills a memory: memories come in V7"),
-                    );
+                if name == "$readmemh" || name == "$readmemb" {
+                    if !self.running().initial {
+                        return self.fail(
+                            span,
+                            format!("`{name}` in a design fills a memory in an `initial`"),
+                        );
+                    }
+                    let ExprKind::System(_, args) = &call.kind else {
+                        unreachable!()
+                    };
+                    self.readmem(name, args.as_deref().unwrap_or(&[]), span)?;
+                    return Ok(Flow::Next);
                 }
                 if printing {
                     return self.fail(span, format!("`{name}` in a design prints when it runs: Yosys makes it a `$print` cell, which the simulator has no model of"));
@@ -1722,7 +1909,8 @@ impl Ctx<'_> {
     /// Every flop of the module made: its enable and synchronous reset
     /// found, as Yosys's `opt_dff` finds them.
     pub(super) fn flops(&mut self) {
-        let flops = std::mem::take(&mut self.flops);
+        let mut flops = std::mem::take(&mut self.flops);
+        self.settle_constants(&mut flops);
         let users = self.users(&flops);
         let mut done = Vec::new();
         for flop in flops {
@@ -1755,6 +1943,7 @@ impl Ctx<'_> {
             }
             done.extend(work);
         }
+        self.settle_constants(&mut done);
         // Flops that take the same are one, as `opt_merge` makes them,
         // if they start the same.
         let mut made: Vec<(String, Sig)> = Vec::new();
@@ -1778,6 +1967,198 @@ impl Ctx<'_> {
                     self.emit(flop);
                 }
             }
+        }
+    }
+
+    /// Constants carried through, as Yosys's `opt` repeats until nothing
+    /// changes: a cell its inputs settle is what it gives, where it is
+    /// read; a flop's bit that can only ever be one constant, that.
+    fn settle_constants(&mut self, flops: &mut Vec<Flop>) {
+        let mut instead: HashMap<BitRef, BitRef> = HashMap::new();
+        let resolve = |instead: &HashMap<BitRef, BitRef>, bit: BitRef| {
+            let mut bit = bit;
+            let mut steps = 0;
+            while let Some(next) = instead.get(&bit) {
+                bit = *next;
+                steps += 1;
+                if steps > 10_000 {
+                    break;
+                }
+            }
+            bit
+        };
+        let mut gone: HashSet<usize> = HashSet::new();
+        for _ in 0..10_000 {
+            let mut changed = false;
+            // Cells read what is put in instead.
+            for (index, cell) in self.b.module.instances.iter_mut().enumerate() {
+                if !cell.kind.starts_with('$') || gone.contains(&index) {
+                    continue;
+                }
+                for conn in cell
+                    .conns
+                    .iter_mut()
+                    .filter(|conn| conn.dir != Some(creda_core::ir::Dir::Out))
+                {
+                    for bit in &mut conn.bits {
+                        let now = resolve(&instead, *bit);
+                        if now != *bit {
+                            *bit = now;
+                        }
+                    }
+                }
+            }
+            for flop in flops.iter_mut() {
+                for bit in flop.d.iter_mut() {
+                    *bit = resolve(&instead, *bit);
+                }
+                flop.clock.0 = resolve(&instead, flop.clock.0);
+                for control in [
+                    flop.enable.as_mut().map(|(bit, _)| bit),
+                    flop.srst.as_mut().map(|(bit, _, _)| bit),
+                    flop.arst.as_mut().map(|(bit, _, _)| bit),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    *control = resolve(&instead, *control);
+                }
+                if let Some((bit, _, ad)) = flop.aload.as_mut() {
+                    *bit = resolve(&instead, *bit);
+                    for each in ad.iter_mut() {
+                        *each = resolve(&instead, *each);
+                    }
+                }
+            }
+            // Cells their inputs settle.
+            for (index, cell) in self.b.module.instances.iter().enumerate() {
+                if gone.contains(&index) {
+                    continue;
+                }
+                let Some(given) = crate::cells::evaluate(cell) else {
+                    continue;
+                };
+                let y = Builder::port(cell, "Y");
+                for (out, value) in y.iter().zip(&given) {
+                    if out != value && matches!(out, BitRef::Wire(_)) && !instead.contains_key(out)
+                    {
+                        instead.insert(*out, *value);
+                        changed = true;
+                    }
+                }
+                gone.insert(index);
+            }
+            // Flops' bits that are constants.
+            let mut kept = Vec::new();
+            for flop in flops.drain(..) {
+                let (fixed, levels) = self.fixed(&flop);
+                if fixed.is_empty() {
+                    kept.push(flop);
+                    continue;
+                }
+                changed = true;
+                let q: Sig = fixed.iter().map(|&at| flop.q[at]).collect();
+                for (bit, level) in q.iter().zip(&levels) {
+                    instead.insert(*bit, *level);
+                }
+                self.b.drive(levels, q);
+                let rest: Vec<usize> = (0..flop.q.len()).filter(|at| !fixed.contains(at)).collect();
+                if !rest.is_empty() {
+                    kept.push(flop.part(&rest));
+                }
+            }
+            *flops = kept;
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// A flop's bits that can only ever be one constant, as `opt_dff`
+    /// finds them: every value each can be given (its data, unless its
+    /// own value; any reset's; its power-up value if it has one) the same.
+    /// One never given a value is what it starts as.
+    fn fixed(&self, flop: &Flop) -> (Vec<usize>, Sig) {
+        let mut fixed: Vec<usize> = Vec::new();
+        let mut levels: Vec<BitRef> = Vec::new();
+        if flop.aload.is_some() {
+            return (fixed, levels);
+        }
+        // Through choices only if that settles every bit, as Yosys folds a
+        // choice that is a constant whole, not a bit of one.
+        let deep =
+            (0..flop.q.len()).all(|at| self.leaves(flop.d[at], flop.q[at], &mut Vec::new(), 0));
+        for at in 0..flop.q.len() {
+            let mut can: Vec<Bit> = Vec::new();
+            // Data that is X, as data that is its own value, may be anything.
+            let mut leaves = Vec::new();
+            let d = flop.d[at];
+            let direct = d == flop.q[at] || d == X || matches!(d, ONE | ZERO);
+            if !(direct || deep) || !self.leaves(d, flop.q[at], &mut leaves, 0) {
+                continue;
+            }
+            can.extend(leaves);
+            if let Some((_, _, value)) = &flop.arst {
+                can.push(value.bit(at as u32));
+            }
+            if let Some((_, _, value)) = &flop.srst {
+                can.push(value.bit(at as u32));
+            }
+            let start = self.init_of(flop.q[at]);
+            if start != Bit::X {
+                can.push(start);
+            }
+            let level = match can.first() {
+                None => start,
+                Some(first) if can.iter().all(|each| each == first) && first.is_known() => *first,
+                Some(_) => continue,
+            };
+            fixed.push(at);
+            levels.push(BitRef::Const(level));
+        }
+        (fixed, levels)
+    }
+
+    /// The constants a flop's data can be, through the choices it is
+    /// made by, its own value and X left out: false if one is not a
+    /// constant.
+    fn leaves(&self, bit: BitRef, own: BitRef, out: &mut Vec<Bit>, depth: usize) -> bool {
+        if bit == own || bit == X {
+            return true;
+        }
+        if let BitRef::Const(level @ (Bit::Zero | Bit::One)) = bit {
+            if !out.contains(&level) {
+                out.push(level);
+            }
+            return out.len() == 1;
+        }
+        if depth > 64 {
+            return false;
+        }
+        let Some((cell, driver)) = self.b.driver(bit) else {
+            return false;
+        };
+        if driver.port != "Y" {
+            return false;
+        }
+        let k = driver.offset;
+        match cell.kind.as_str() {
+            "$mux" => {
+                let (a, b) = (Builder::input(cell, "A", k), Builder::input(cell, "B", k));
+                self.leaves(a, own, out, depth + 1) && self.leaves(b, own, out, depth + 1)
+            }
+            "$pmux" => {
+                let width = Builder::port(cell, "A").len();
+                let arms = Builder::port(cell, "S").len();
+                let a = Builder::input(cell, "A", k);
+                let b: Vec<BitRef> = (0..arms)
+                    .map(|j| Builder::input(cell, "B", j * width + k))
+                    .collect();
+                self.leaves(a, own, out, depth + 1)
+                    && b.into_iter()
+                        .all(|bit| self.leaves(bit, own, out, depth + 1))
+            }
+            _ => false,
         }
     }
 
@@ -1827,7 +2208,11 @@ impl Ctx<'_> {
                 return None;
             }
             match cell.kind.as_str() {
-                "$mux" | "$pmux" => return Some((CellView::of(cell), driver.offset)),
+                "$mux" | "$pmux" => {
+                    let mut view = CellView::of(cell);
+                    view.index = driver.cell;
+                    return Some((view, driver.offset));
+                }
                 "$pos" if Builder::port(cell, "A").len() == Builder::port(cell, "Y").len() => {
                     bit = Builder::input(cell, "A", driver.offset);
                 }
@@ -1919,6 +2304,11 @@ impl Ctx<'_> {
         let mut sets: Vec<BTreeSet<Pattern>> = Vec::new();
         for (d, q) in flop.d.iter().zip(&flop.q) {
             let mut found = BTreeSet::new();
+            // A bit whose data is its own value has no enable to find.
+            if d == q {
+                sets.push(found);
+                continue;
+            }
             self.feedback(*d, *q, Pattern::new(), users, &mut found);
             simplify(&mut found);
             sets.push(found);
@@ -2040,8 +2430,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// A flop's data once its enable is: a choice that only keeps the
-    /// value gone; the flop's own value where it is still reached, X.
+    /// A flop's data once its enable is, as `opt_dff` leaves it, the
+    /// choices changed where they are: one that only keeps the value
+    /// passed by; the flop's own value, where a choice still reaches it, X.
     fn bypass(
         &mut self,
         sig: &[BitRef],
@@ -2049,77 +2440,69 @@ impl Ctx<'_> {
         single: &HashSet<(BitRef, bool)>,
         users: &HashMap<BitRef, usize>,
     ) -> Sig {
-        let mut out: Vec<BitRef> = sig.to_vec();
-        let mut groups: Vec<(CellView, Vec<(usize, usize)>)> = Vec::new();
-        for (at, bit) in sig.iter().enumerate() {
-            if *bit == own[at] {
-                out[at] = X;
-                continue;
-            }
-            if let Some((cell, k)) = self.mux_of(*bit, users) {
-                match groups.iter_mut().find(|(each, _)| each.name == cell.name) {
-                    Some((_, positions)) => positions.push((at, k)),
-                    None => groups.push((cell, vec![(at, k)])),
-                }
-            }
+        sig.iter()
+            .zip(own)
+            .map(|(bit, own)| self.rewrite(*bit, *own, single, users))
+            .collect()
+    }
+
+    fn rewrite(
+        &mut self,
+        bit: BitRef,
+        own: BitRef,
+        single: &HashSet<(BitRef, bool)>,
+        users: &HashMap<BitRef, usize>,
+    ) -> BitRef {
+        if bit == own {
+            return X;
         }
-        for (cell, positions) in groups {
-            let owns: Sig = positions.iter().map(|(at, _)| own[*at]).collect();
-            let a: Sig = positions.iter().map(|(_, k)| cell.a[*k]).collect();
-            let result = if cell.kind == "$mux" {
-                let s = cell.s[0];
-                let b: Sig = positions.iter().map(|(_, k)| cell.b[*k]).collect();
-                if single.contains(&(s, false)) {
-                    self.bypass(&b, &owns, single, users)
-                } else if single.contains(&(s, true)) {
-                    self.bypass(&a, &owns, single, users)
-                } else {
-                    let a = self.bypass(&a, &owns, single, users);
-                    let b = self.bypass(&b, &owns, single, users);
-                    self.b.mux(a, b, cell.s.clone())
-                }
+        let Some((cell, k)) = self.mux_of(bit, users) else {
+            return bit;
+        };
+        if cell.kind == "$mux" {
+            let s = cell.s[0];
+            if single.contains(&(s, false)) {
+                return self.rewrite(cell.b[k], own, single, users);
+            }
+            if single.contains(&(s, true)) {
+                return self.rewrite(cell.a[k], own, single, users);
+            }
+            let a = self.rewrite(cell.a[k], own, single, users);
+            let b = self.rewrite(cell.b[k], own, single, users);
+            self.b.set_input(cell.index, "A", k, a);
+            self.b.set_input(cell.index, "B", k, b);
+            return bit;
+        }
+        let a = self.rewrite(cell.a[k], own, single, users);
+        self.b.set_input(cell.index, "A", k, a);
+        for (j, select) in cell.s.iter().enumerate() {
+            let at = j * cell.width + k;
+            let b = if single.contains(&(*select, true)) {
+                X
             } else {
-                let a = self.bypass(&a, &owns, single, users);
-                let mut arms = Vec::new();
-                for (j, select) in cell.s.iter().enumerate() {
-                    if single.contains(&(*select, true)) {
-                        continue;
-                    }
-                    let b: Sig = positions
-                        .iter()
-                        .map(|(_, k)| cell.b[j * cell.width + *k])
-                        .collect();
-                    let b = self.bypass(&b, &owns, single, users);
-                    arms.push((*select, b));
-                }
-                arms.reverse();
-                self.b.pmux(a, arms)
+                self.rewrite(cell.b[at], own, single, users)
             };
-            for ((at, _), bit) in positions.iter().zip(result) {
-                out[*at] = bit;
-            }
+            self.b.set_input(cell.index, "B", at, b);
         }
-        out
+        bit
     }
 
     /// A flop as a cell: a plain one whose data is a constant, and that
     /// starts with no other value, is only that constant.
     fn emit(&mut self, flop: Flop) {
-        let plain = flop.enable.is_none()
-            && flop.srst.is_none()
-            && flop.arst.is_none()
-            && flop.aload.is_none();
-        if plain && flop.d.iter().all(|bit| matches!(*bit, ONE | ZERO)) {
-            let starts: Vec<Bit> = flop.q.iter().map(|bit| self.init_of(*bit)).collect();
-            if flop
-                .d
-                .iter()
-                .zip(&starts)
-                .all(|(d, start)| *start == Bit::X || BitRef::Const(*start) == *d)
-            {
-                self.b.drive(flop.d, flop.q);
+        // A bit that can only ever be one constant is that constant, as
+        // `opt_dff` has it: its data, any reset's value and its power-up
+        // value (if it has one) all the same.
+        let (fixed, levels) = self.fixed(&flop);
+        if !fixed.is_empty() {
+            let d: Sig = levels;
+            let q: Sig = fixed.iter().map(|&at| flop.q[at]).collect();
+            self.b.drive(d, q);
+            let rest: Vec<usize> = (0..flop.q.len()).filter(|at| !fixed.contains(at)).collect();
+            if rest.is_empty() {
                 return;
             }
+            return self.emit(flop.part(&rest));
         }
         let level = |on: bool| Param::Bits(Value::from_u64(1, u64::from(on)));
         let mut params = vec![("CLK_POLARITY", level(flop.clock.1))];
@@ -2174,6 +2557,46 @@ impl Ctx<'_> {
             inputs,
             q: flop.q,
         });
+    }
+
+    /// A net nothing drives that is given a value at power-up keeps it:
+    /// that value, a constant, as Yosys has it (`integer i` of an
+    /// `initial`'s loop).
+    pub(super) fn constants_kept(&mut self) {
+        let mut driven: HashSet<BitRef> = HashSet::new();
+        for cell in &self.b.module.instances {
+            for conn in &cell.conns {
+                if conn.dir == Some(creda_core::ir::Dir::Out)
+                    || (!cell.kind.starts_with('$') && conn.dir.is_none())
+                {
+                    driven.extend(conn.bits.iter().copied());
+                }
+            }
+        }
+        for port in self
+            .b
+            .module
+            .ports
+            .iter()
+            .filter(|port| port.dir != creda_core::ir::Dir::Out)
+        {
+            driven.extend(port.bits.iter().copied());
+        }
+        let mut drives = Vec::new();
+        for net in self.b.module.nets.iter().filter(|net| net.public) {
+            let Some(init) = &net.init else { continue };
+            for (at, bit) in net.bits.iter().enumerate() {
+                let start = init.bit(at as u32);
+                if start.is_known() && !driven.contains(bit) && matches!(bit, BitRef::Wire(_)) {
+                    driven.insert(*bit);
+                    drives.push((BitRef::Const(start), *bit));
+                }
+            }
+        }
+        if !drives.is_empty() {
+            let (values, bits): (Sig, Sig) = drives.into_iter().unzip();
+            self.b.drive(values, bits);
+        }
     }
 
     fn init_of(&self, bit: BitRef) -> Bit {

@@ -328,6 +328,7 @@ dependencies = [
  "creda_live",
  "creda_schem",
  "creda_sim",
+ "creda_synth",
  "creda_verilog",
  "creda_wave",
  "js-sys",

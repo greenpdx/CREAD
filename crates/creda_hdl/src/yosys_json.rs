@@ -273,3 +273,140 @@ fn read_module(name: &str, json: &JsonModule) -> Result<Module, ReadError> {
     module.wire_count = wires.len() as u32;
     Ok(module)
 }
+
+/// Writes a design as Yosys's `write_json` does, in the form [`read`]
+/// takes: what CReda makes of Verilog kept where Yosys's would be.
+pub fn write(design: &Design, creator: &str) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!("  \"creator\": {},\n", text(creator)));
+    out.push_str("  \"modules\": {\n");
+    for (index, module) in design.modules.iter().enumerate() {
+        let top = index == design.top;
+        out.push_str(&format!("    {}: {{\n", text(&module.name)));
+        let attributes = if top {
+            format!("\"top\": {}", text(&format!("{}1", "0".repeat(31))))
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("      \"attributes\": {{{attributes}}},\n"));
+        // Ports, in order.
+        let ports: Vec<String> = module
+            .ports
+            .iter()
+            .map(|port| {
+                let direction = match port.dir {
+                    Dir::In => "input",
+                    Dir::Out => "output",
+                    Dir::InOut => "inout",
+                };
+                format!(
+                    "        {}: {{\"direction\": \"{direction}\", \"bits\": {}}}",
+                    text(&port.name),
+                    bits(&port.bits)
+                )
+            })
+            .collect();
+        out.push_str(&format!(
+            "      \"ports\": {{\n{}\n      }},\n",
+            ports.join(",\n")
+        ));
+        let cells: Vec<String> = module
+            .instances
+            .iter()
+            .map(|cell| {
+                let params: Vec<String> = cell.params.iter().map(|(name, value)| format!("{}: {}", text(name), param(value))).collect();
+                let directions: Vec<String> = cell
+                    .conns
+                    .iter()
+                    .filter_map(|conn| {
+                        let dir = match conn.dir? {
+                            Dir::In => "input",
+                            Dir::Out => "output",
+                            Dir::InOut => "inout",
+                        };
+                        Some(format!("{}: \"{dir}\"", text(&conn.port)))
+                    })
+                    .collect();
+                let connections: Vec<String> = cell.conns.iter().map(|conn| format!("{}: {}", text(&conn.port), bits(&conn.bits))).collect();
+                let src = cell.src.as_ref().map(|src| format!("\"src\": {}", text(src))).unwrap_or_default();
+                format!(
+                    "        {}: {{\"hide_name\": {}, \"type\": {}, \"parameters\": {{{}}}, \"attributes\": {{{src}}}, \"port_directions\": {{{}}}, \"connections\": {{{}}}}}",
+                    text(&cell.name),
+                    u8::from(!cell.public),
+                    text(&cell.kind),
+                    params.join(", "),
+                    directions.join(", "),
+                    connections.join(", ")
+                )
+            })
+            .collect();
+        out.push_str(&format!(
+            "      \"cells\": {{\n{}\n      }},\n",
+            cells.join(",\n")
+        ));
+        let nets: Vec<String> = module
+            .nets
+            .iter()
+            .map(|net| {
+                let mut attributes = Vec::new();
+                if let Some(init) = &net.init {
+                    attributes.push(format!("\"init\": {}", text(&format!("{init}"))));
+                }
+                if let Some(src) = &net.src {
+                    attributes.push(format!("\"src\": {}", text(src)));
+                }
+                format!(
+                    "        {}: {{\"hide_name\": {}, \"bits\": {}, \"attributes\": {{{}}}}}",
+                    text(&net.name),
+                    u8::from(!net.public),
+                    bits(&net.bits),
+                    attributes.join(", ")
+                )
+            })
+            .collect();
+        out.push_str(&format!(
+            "      \"netnames\": {{\n{}\n      }}\n",
+            nets.join(",\n")
+        ));
+        out.push_str(if index + 1 == design.modules.len() {
+            "    }\n"
+        } else {
+            "    },\n"
+        });
+    }
+    out.push_str("  }\n}\n");
+    out
+}
+
+/// Bits as Yosys numbers them: a wire from 2, a constant its digit.
+fn bits(bits: &[BitRef]) -> String {
+    let each: Vec<String> = bits
+        .iter()
+        .map(|bit| match bit {
+            BitRef::Wire(wire) => (u64::from(*wire) + 2).to_string(),
+            BitRef::Const(bit) => format!("\"{}\"", bit.to_char()),
+        })
+        .collect();
+    format!("[{}]", each.join(", "))
+}
+
+/// A parameter: binary digits, the most significant first, or text (with
+/// a space after it if it looks like digits).
+fn param(value: &Param) -> String {
+    match value {
+        Param::Bits(value) => text(&format!("{value}")),
+        Param::Str(words) => {
+            let looks = !words.is_empty() && words.chars().all(|c| "01xz".contains(c));
+            text(&if looks {
+                format!("{words} ")
+            } else {
+                words.clone()
+            })
+        }
+    }
+}
+
+fn text(words: &str) -> String {
+    serde_json::to_string(words).expect("a string")
+}

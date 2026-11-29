@@ -13,6 +13,7 @@ use creda_verilog::ast::{
     self, DeclKind, Dim, Expr, ExprKind, GenBlock, GenBody, Item, ItemKind, Ports, Stmt, StmtKind,
 };
 
+mod memory;
 mod process;
 
 use crate::File;
@@ -65,8 +66,10 @@ pub struct PortShape {
     pub width: u32,
 }
 
-pub struct Synth {
+pub struct Synth<'r> {
     modules: HashMap<String, (Rc<File>, Rc<ast::Module>)>,
+    /// A file a design reads (`$readmemh`), by the name it gives.
+    read: &'r dyn Fn(&str) -> Option<String>,
     /// What each module made is called, by its name and its parameters'
     /// values.
     done: HashMap<String, String>,
@@ -78,10 +81,14 @@ pub struct Synth {
 /// A parameter given by an instance: by name or in order, its value.
 pub type Given = (Option<String>, Value, bool);
 
-impl Synth {
-    pub fn new(modules: HashMap<String, (Rc<File>, Rc<ast::Module>)>) -> Self {
+impl<'r> Synth<'r> {
+    pub fn new(
+        modules: HashMap<String, (Rc<File>, Rc<ast::Module>)>,
+        read: &'r dyn Fn(&str) -> Option<String>,
+    ) -> Self {
         Synth {
             modules,
+            read,
             done: HashMap::new(),
             out: Vec::new(),
             ports: HashMap::new(),
@@ -114,6 +121,7 @@ impl Synth {
             functions: Vec::new(),
             block: None,
             flops: Vec::new(),
+            memories: Vec::new(),
         };
         ctx.header(&module, given)?;
         // Made once for each set of values.
@@ -191,10 +199,12 @@ enum Entry {
     Const(Value, bool, i64, i64),
     Function(Rc<ast::Subroutine>),
     Task(Rc<ast::Subroutine>),
+    /// A memory: its place among the module's.
+    Memory(usize),
 }
 
-struct Ctx<'s> {
-    synth: &'s mut Synth,
+struct Ctx<'s, 'r> {
+    synth: &'s mut Synth<'r>,
     file: Rc<File>,
     b: Builder,
     scopes: Vec<HashMap<String, Entry>>,
@@ -213,6 +223,7 @@ struct Ctx<'s> {
     block: Option<process::Block>,
     /// The flops the module's blocks make.
     flops: Vec<process::Flop>,
+    memories: Vec<memory::Memory>,
 }
 
 /// How a constant function's statements end.
@@ -221,7 +232,7 @@ enum Flow {
     Return,
 }
 
-impl Ctx<'_> {
+impl Ctx<'_, '_> {
     fn fail<T>(&self, span: Span, message: impl Into<String>) -> Made<T> {
         Err(self.file.at(span, message))
     }
@@ -456,7 +467,9 @@ impl Ctx<'_> {
                 bits: signal.bits,
             });
         }
+        self.emit_memories();
         self.flops();
+        self.constants_kept();
         self.b.sweep();
         Ok(())
     }
@@ -515,7 +528,8 @@ impl Ctx<'_> {
                 let (width, signed, msb, lsb) = self.shape_of(ty, span)?;
                 for one in names {
                     if !one.dims.is_empty() {
-                        return self.fail(span, "an array is not read yet: memories come in V7");
+                        self.declare_memory(&one.name, (width, signed, msb, lsb), &one.dims, span)?;
+                        continue;
                     }
                     match self.lookup(&one.name) {
                         // A port declared again as a wire or reg, its
@@ -1033,9 +1047,18 @@ impl Ctx<'_> {
                 Some(Entry::Task(_)) => {
                     return self.fail(span, format!("`{name}` is a task: it has no value"));
                 }
+                Some(Entry::Memory(_)) => {
+                    return self.fail(
+                        span,
+                        format!("`{name}` is a memory: it is read a word at a time"),
+                    );
+                }
                 None => return self.fail(span, format!("there is no `{name}`")),
             },
-            ExprKind::Index(..) => (1, false),
+            ExprKind::Index(base, _) => match self.memory_of(base) {
+                Some(memory) => self.word_shape(memory),
+                None => (1, false),
+            },
             ExprKind::Range(base, op, first, second) => {
                 if op == ":" {
                     let (a, b) = (self.integer(first)?, self.integer(second)?);
@@ -1159,12 +1182,24 @@ impl Ctx<'_> {
                 Some(Entry::Task(_)) => {
                     return self.fail(span, format!("`{name}` is a task: it has no value"));
                 }
+                Some(Entry::Memory(_)) => {
+                    return self.fail(
+                        span,
+                        format!("`{name}` is a memory: it is read a word at a time"),
+                    );
+                }
                 None => return self.fail(span, format!("there is no `{name}`")),
             },
-            ExprKind::Index(base, index) => {
-                let bit = self.select(base, ":", index, index, span)?;
-                fit(&bit, width, false)
-            }
+            ExprKind::Index(base, index) => match self.memory_of(base) {
+                Some(memory) => {
+                    let word = self.read_memory(memory, index)?;
+                    fit(&word, width, signed)
+                }
+                None => {
+                    let bit = self.select(base, ":", index, index, span)?;
+                    fit(&bit, width, false)
+                }
+            },
             ExprKind::Range(base, op, first, second) => {
                 let bits = self.select(base, op, first, second, span)?;
                 fit(&bits, width, false)
@@ -1402,6 +1437,13 @@ impl Ctx<'_> {
             },
             ExprKind::Member(..) => {
                 return self.fail(base.span, "a name inside another module is not taken");
+            }
+            // Part of a word read from a memory: by the word's own range.
+            ExprKind::Index(memory, index) if self.memory_of(memory).is_some() => {
+                let memory = self.memory_of(memory).unwrap();
+                let word = self.read_memory(memory, index)?;
+                let (msb, lsb) = self.word_range(memory);
+                (word, msb, lsb)
             }
             _ => {
                 let (width, signed) = self.shape(base)?;

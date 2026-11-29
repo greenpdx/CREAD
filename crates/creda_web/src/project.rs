@@ -472,6 +472,62 @@ impl Project {
         })
     }
 
+    /// Brings Verilog into the project as a block, made by CReda's own
+    /// synthesis, as `creda import --creda` does: `file` the name it was
+    /// given, `top` its module if more than one could be, `name` what the
+    /// block is called if not that. What it says it made, or why not.
+    pub fn import(
+        &mut self,
+        file: &str,
+        source: &str,
+        top: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<String, String> {
+        let files = self.files();
+        // A file the design reads, among the project's.
+        let reader = |want: &str| {
+            let base = want.rsplit('/').next().unwrap_or(want);
+            files
+                .get(want)
+                .or_else(|| files.get(&format!("memory/{base}")))
+                .cloned()
+        };
+        let design = creda_synth::synthesize_with(
+            &[(file.to_owned(), source.to_owned())],
+            top,
+            &[],
+            &reader,
+        )
+        .map_err(|problems| problems.join("\n"))?;
+        let top_name = design.modules[design.top].name.clone();
+        let block = name.unwrap_or(&top_name).to_owned();
+        // Something the simulator runs, or nothing is kept.
+        let netlist = creda_core::elab::elaborate(&design)
+            .map_err(|error| format!("`{top_name}`: {error}"))?;
+        for cell in &netlist.cells {
+            creda_sim::kernel::Kernel::for_cell(&netlist, cell)
+                .map_err(|error| format!("cell `{}`: {error}", cell.name))?;
+        }
+        let written = creda_hdl::yosys_json::write(&design, "CReda");
+        let note = format!(
+            "{{\n  \"creda\": {{\n    \"source\": \"{}\",\n    \"top\": \"{top_name}\",\n    \"params\": \"\"\n  }},",
+            creda_schem::verilog::mark(source)
+        );
+        let netlist_text = format!("{note}{}", written.strip_prefix('{').expect("an object"));
+        let module = creda_schem::verilog::read(&block, source, &netlist_text)?;
+        self.work.add_verilog(module)?;
+        let ports: Vec<String> = design.modules[design.top]
+            .ports
+            .iter()
+            .map(|port| format!("{}[{}]", port.name, port.bits.len()))
+            .collect();
+        Ok(format!(
+            "imported `{top_name}` as the block `{block}`: {} cells, ports {}",
+            netlist.cells.len(),
+            ports.join(" ")
+        ))
+    }
+
     /// See [`Project::set_testbench`].
     pub fn keep_testbench(&mut self, name: &str, text: &str) -> Result<(), String> {
         let fine = (name.ends_with(".v") || name.ends_with(".sv"))
@@ -929,6 +985,21 @@ impl Project {
 
     /// Verilog in the one layout, its comments kept; refused, with why,
     /// if it does not read or uses macros or `ifdef.
+    /// Verilog brought in as a block, without Yosys: `top` and `name`
+    /// empty if not given. What was made.
+    pub fn import_verilog(
+        &mut self,
+        file: &str,
+        source: &str,
+        top: &str,
+        name: &str,
+    ) -> Result<String, JsError> {
+        let given = |text: &str| (!text.trim().is_empty()).then(|| text.trim().to_owned());
+        let (top, name) = (given(top), given(name));
+        self.import(file, source, top.as_deref(), name.as_deref())
+            .map_err(|error| JsError::new(&error))
+    }
+
     pub fn format_verilog(name: &str, text: &str) -> Result<String, JsError> {
         creda_verilog::format(name, text).map_err(|error| JsError::new(&error))
     }
@@ -2642,6 +2713,114 @@ mod tests {
             Project::blank("  ", 640.0, 400.0, 1).err().unwrap(),
             "a project needs a name"
         );
+    }
+
+    #[test]
+    fn verilog_is_imported_as_a_block_without_yosys() {
+        let store = include_str!("../../../tests/designs/vblock/store.v");
+        let mut project = sample();
+        let said = project.import("store.v", store, None, None).unwrap();
+        assert!(
+            said.starts_with("imported `store` as the block `store`"),
+            "{said}"
+        );
+        assert!(
+            said.contains("ports clk[1] we[1] waddr[2] wdata[4] raddr[2] rdata[4]"),
+            "{said}"
+        );
+        let netlist = project.file("verilog/store.json").unwrap();
+        assert!(netlist.contains("\"creator\": \"CReda\""));
+        assert!(netlist.contains("\"$mem_v2\""));
+        assert_eq!(project.file("verilog/store.v").unwrap(), store);
+        // A project with a Verilog block is format 3.
+        assert!(project.file("creda.toml").unwrap().contains("format = 3"));
+        assert!(
+            project.modules().contains("\"store\""),
+            "{}",
+            project.modules()
+        );
+        assert!(project.palette().contains("store"));
+        assert!(project.dirty());
+        // As the command line keeps it: not stale when read again.
+        let files: Vec<(String, String)> = project.files().into_iter().collect();
+        let reread = Project::load(&files, 640.0, 400.0, 1).unwrap();
+        assert!(reread.notes.is_empty(), "{:?}", reread.notes);
+
+        // Again, as another name, and the first replaced by its own again.
+        let said = project
+            .import("store.v", store, Some("store"), Some("memory"))
+            .unwrap();
+        assert!(said.contains("as the block `memory`"), "{said}");
+        project.import("store.v", store, None, None).unwrap();
+
+        // Refused, each with why, and nothing changed.
+        let files = project.files();
+        let refusals = [
+            (
+                project.import(
+                    "broken.v",
+                    "module m (input a);\n  assign = a;\nendmodule\n",
+                    None,
+                    None,
+                ),
+                "broken.v:2:10: expected",
+            ),
+            (
+                project.import("store.v", store, None, Some("counter")),
+                "the project has a module `counter` drawn already",
+            ),
+            (
+                project.import("store.v", store, None, Some("add")),
+                "`add` is a block of the library",
+            ),
+            (
+                project.import("store.v", store, Some("nope"), None),
+                "there is no module `nope`",
+            ),
+            (
+                project.import(
+                    "p.v",
+                    "module p (input c);\n  always @(posedge c) $display(\"x\");\nendmodule\n",
+                    None,
+                    None,
+                ),
+                "`$display` in a design prints",
+            ),
+        ];
+        for (result, reason) in refusals {
+            let error = result.unwrap_err();
+            assert!(error.contains(reason), "{error}, not {reason}");
+        }
+        assert_eq!(project.files(), files);
+
+        // Over a block imported with Yosys, and undone: as it was.
+        let mut kept =
+            Project::kept("vblock", 640.0, 400.0, 1.0).unwrap_or_else(|_| panic!("kept"));
+        let before = kept.files();
+        let wide = store.replace("parameter W = 4", "parameter W = 8");
+        let revision = |project: &Project| json(&project.status())["revision"].as_u64().unwrap();
+        let first = revision(&kept);
+        kept.import("store.v", &wide, None, None).unwrap();
+        assert_ne!(kept.files(), before);
+        // A block put in where one was: the revision still goes up, and
+        // again when it is undone, so the page looks again.
+        let second = revision(&kept);
+        assert!(second > first, "{first} then {second}");
+        kept.undo();
+        assert!(revision(&kept) > second);
+        let after = kept.files();
+        for (path, text) in &before {
+            assert_eq!(after.get(path), Some(text), "{path}");
+        }
+        assert_eq!(after.len(), before.len());
+        assert!(!kept.dirty(), "{:?}", kept.unsaved());
+
+        // Undone, gone.
+        project.undo();
+        project.undo();
+        project.undo();
+        assert!(project.file("verilog/store.json").is_none());
+        assert!(project.file("verilog/memory.json").is_none());
     }
 
     #[test]

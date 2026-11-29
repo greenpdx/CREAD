@@ -67,6 +67,8 @@ pub struct Builder {
 /// A `$mux` or `$pmux` as what it takes.
 #[derive(Clone, Debug)]
 pub struct CellView {
+    /// Its place among the module's cells.
+    pub index: usize,
     pub name: String,
     pub kind: String,
     pub a: Sig,
@@ -79,6 +81,7 @@ impl CellView {
     pub fn of(cell: &ir::Instance) -> Self {
         let a = Builder::port(cell, "A");
         CellView {
+            index: 0,
             name: cell.name.clone(),
             kind: cell.kind.clone(),
             width: a.len(),
@@ -134,6 +137,16 @@ impl Builder {
             .find(|conn| conn.port == port)
             .map(|conn| conn.bits.clone())
             .unwrap_or_default()
+    }
+
+    /// One bit of a cell's input changed, where it is.
+    pub fn set_input(&mut self, cell: usize, port: &str, offset: usize, bit: BitRef) {
+        let conn = self.module.instances[cell]
+            .conns
+            .iter_mut()
+            .find(|conn| conn.port == port)
+            .expect("the port");
+        conn.bits[offset] = bit;
     }
 
     /// A 1-bit `$not` or `$logic_not`'s input, if `bit` is one's output.
@@ -207,22 +220,7 @@ impl Builder {
     /// `$logic_not`. `a` is as wide as the cell takes it.
     pub fn unary(&mut self, kind: &str, a: Sig, signed: bool, width: u32) -> Sig {
         if let Some(value) = value_of(&a) {
-            let value = match kind {
-                "$not" => ops::not(&ops::resize(&value, width, signed)),
-                "$neg" => ops::neg(&ops::resize(&value, width, signed)),
-                "$pos" => ops::resize(&value, width, signed),
-                "$logic_not" => ops::resize(
-                    &ops::bool_value(ops::truth(&value).map(|on| !on)),
-                    width,
-                    false,
-                ),
-                "$reduce_bool" => ops::resize(&ops::bool_value(ops::truth(&value)), width, false),
-                "$reduce_and" => ops::resize(&ops::reduce("&", &value), width, false),
-                "$reduce_or" => ops::resize(&ops::reduce("|", &value), width, false),
-                "$reduce_xor" => ops::resize(&ops::reduce("^", &value), width, false),
-                _ => ops::resize(&ops::reduce("~^", &value), width, false),
-            };
-            return constant(&value);
+            return constant(&fold_unary(kind, &value, signed, width));
         }
         // `~~a` and `~!a` of one bit are `a`.
         if kind == "$not"
@@ -262,6 +260,9 @@ impl Builder {
     pub fn binary(&mut self, kind: &str, a: Sig, b: Sig, signed: (bool, bool), width: u32) -> Sig {
         if let (Some(left), Some(right)) = (value_of(&a), value_of(&b)) {
             return constant(&fold(kind, &left, &right, signed, width));
+        }
+        if let Some(settled) = settle(kind, &a, &b, signed, width) {
+            return constant(&settled);
         }
         let key: Key = (
             kind.to_owned(),
@@ -307,14 +308,14 @@ impl Builder {
         if a == b {
             return a;
         }
-        // Of one bit, between 0 and 1: the select, or its inverse.
-        let zero = [BitRef::Const(Bit::Zero)];
-        let one = [BitRef::Const(Bit::One)];
-        if a == zero && b == one {
-            return s;
+        // Between all 0 and all 1: the select, or its inverse, in each bit.
+        let all = |sig: &Sig, bit: Bit| sig.iter().all(|each| *each == BitRef::Const(bit));
+        if all(&a, Bit::Zero) && all(&b, Bit::One) {
+            return vec![s[0]; a.len()];
         }
-        if a == one && b == zero {
-            return self.unary("$not", s, false, 1);
+        if all(&a, Bit::One) && all(&b, Bit::Zero) {
+            let not = self.unary("$not", s, false, 1)[0];
+            return vec![not; a.len()];
         }
         let width = a.len() as u32;
         let key: Key = (
@@ -395,6 +396,16 @@ impl Builder {
         );
         self.made.insert(key, y.clone());
         y
+    }
+
+    /// A `$mem_v2`, its read data its output.
+    pub fn memory(&mut self, params: Vec<(&str, Param)>, inputs: Vec<(&str, Sig)>, data: Sig) {
+        let mut conns: Vec<(&str, Dir, Sig)> = inputs
+            .into_iter()
+            .map(|(port, bits)| (port, Dir::In, bits))
+            .collect();
+        conns.push(("RD_DATA", Dir::Out, data));
+        self.cell("$mem_v2", params, conns);
     }
 
     /// A flop or a latch.
@@ -536,6 +547,158 @@ impl Builder {
                 .collect(),
             src: None,
         });
+    }
+}
+
+/// A cell of one operand on a constant, as the cell would give it.
+pub fn fold_unary(kind: &str, value: &Value, signed: bool, width: u32) -> Value {
+    match kind {
+        "$not" => ops::not(&ops::resize(value, width, signed)),
+        "$neg" => ops::neg(&ops::resize(value, width, signed)),
+        "$pos" => ops::resize(value, width, signed),
+        "$logic_not" => ops::resize(
+            &ops::bool_value(ops::truth(value).map(|on| !on)),
+            width,
+            false,
+        ),
+        "$reduce_bool" => ops::resize(&ops::bool_value(ops::truth(value)), width, false),
+        "$reduce_and" => ops::resize(&ops::reduce("&", value), width, false),
+        "$reduce_or" => ops::resize(&ops::reduce("|", value), width, false),
+        "$reduce_xor" => ops::resize(&ops::reduce("^", value), width, false),
+        _ => ops::resize(&ops::reduce("~^", value), width, false),
+    }
+}
+
+/// One side that settles a cell of two, whatever the other: `0 && x`,
+/// `1 || x`, `x & 0`, `x | ~0`, as `opt_expr` folds them.
+pub fn settle(
+    kind: &str,
+    a: &[BitRef],
+    b: &[BitRef],
+    signed: (bool, bool),
+    width: u32,
+) -> Option<Value> {
+    for side in [a, b] {
+        let Some(value) = value_of(side) else {
+            continue;
+        };
+        let unsigned = !signed.0 && !signed.1 && side.len() as u32 >= width;
+        let settled = match kind {
+            "$logic_and" if ops::truth(&value) == Some(false) => Some(Value::from_u64(width, 0)),
+            "$logic_or" if ops::truth(&value) == Some(true) => {
+                Some(ops::resize(&Value::from_u64(1, 1), width, false))
+            }
+            "$and"
+                if unsigned
+                    && value
+                        .bits()
+                        .take(width as usize)
+                        .all(|bit| bit == Bit::Zero) =>
+            {
+                Some(Value::from_u64(width, 0))
+            }
+            "$or" if unsigned && value.bits().take(width as usize).all(|bit| bit == Bit::One) => {
+                Some(Value::filled(width, Bit::One))
+            }
+            _ => None,
+        };
+        if settled.is_some() {
+            return settled;
+        }
+    }
+    None
+}
+
+const UNARY: &[&str] = &[
+    "$not",
+    "$neg",
+    "$pos",
+    "$logic_not",
+    "$reduce_bool",
+    "$reduce_and",
+    "$reduce_or",
+    "$reduce_xor",
+    "$reduce_xnor",
+];
+const BINARY: &[&str] = &[
+    "$add",
+    "$sub",
+    "$mul",
+    "$div",
+    "$mod",
+    "$and",
+    "$or",
+    "$xor",
+    "$xnor",
+    "$pow",
+    "$shl",
+    "$sshl",
+    "$shr",
+    "$sshr",
+    "$eq",
+    "$ne",
+    "$eqx",
+    "$nex",
+    "$lt",
+    "$le",
+    "$gt",
+    "$ge",
+    "$logic_and",
+    "$logic_or",
+];
+
+/// What a cell gives, if its inputs settle it: bits, constants or the
+/// inputs it passes on.
+pub fn evaluate(cell: &ir::Instance) -> Option<Sig> {
+    let number = |name: &str| match cell.params.get(name) {
+        Some(Param::Bits(value)) => value.to_u64(),
+        _ => None,
+    };
+    let kind = cell.kind.as_str();
+    let a = Builder::port(cell, "A");
+    if UNARY.contains(&kind) {
+        let value = value_of(&a)?;
+        return Some(constant(&fold_unary(
+            kind,
+            &value,
+            number("A_SIGNED")? == 1,
+            number("Y_WIDTH")? as u32,
+        )));
+    }
+    if BINARY.contains(&kind) {
+        let b = Builder::port(cell, "B");
+        let signed = (number("A_SIGNED")? == 1, number("B_SIGNED")? == 1);
+        let width = number("Y_WIDTH")? as u32;
+        if let (Some(left), Some(right)) = (value_of(&a), value_of(&b)) {
+            return Some(constant(&fold(kind, &left, &right, signed, width)));
+        }
+        return settle(kind, &a, &b, signed, width).map(|value| constant(&value));
+    }
+    let b = Builder::port(cell, "B");
+    let s = Builder::port(cell, "S");
+    match kind {
+        "$mux" => match s[0] {
+            BitRef::Const(Bit::Zero) => Some(a),
+            BitRef::Const(Bit::One) => Some(b),
+            _ if a == b => Some(a),
+            _ => None,
+        },
+        "$pmux" => {
+            let width = a.len();
+            let mut chosen = None;
+            for (j, select) in s.iter().enumerate() {
+                match select {
+                    BitRef::Const(Bit::Zero) => {}
+                    BitRef::Const(Bit::One) if chosen.is_none() => chosen = Some(j),
+                    _ => return None,
+                }
+            }
+            Some(match chosen {
+                Some(j) => b[j * width..(j + 1) * width].to_vec(),
+                None => a,
+            })
+        }
+        _ => None,
     }
 }
 

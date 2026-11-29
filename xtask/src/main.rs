@@ -428,6 +428,78 @@ fn imports() -> Result<()> {
         ));
     }
     println!("import: Verilog changed after it was imported is reported by `creda check`");
+
+    // Without Yosys: the block made by CReda runs the project's
+    // testbench to what it printed with Yosys's.
+    let fresh = work.join("vblock_creda");
+    for folder in ["modules", "verilog"] {
+        fs::create_dir_all(fresh.join(folder)).map_err(|e| format!("{}: {e}", fresh.display()))?;
+        for path in read_dir(&kept.join(folder))? {
+            let to = fresh.join(folder).join(path.file_name().expect("a file"));
+            fs::copy(&path, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    fs::copy(kept.join("creda.toml"), fresh.join("creda.toml")).map_err(|e| e.to_string())?;
+    let bench = root.join("tests/designs/vblock/tb.v");
+    let expected = text(&read(&root.join("tests/designs/vblock/expect.log"))?);
+    let play = || -> Result<String> {
+        let output = creda(&["play".as_ref(), fresh.as_os_str(), bench.as_os_str()])?;
+        if !output.status.success() {
+            return Err(format!(
+                "import: `creda play` failed\n{}",
+                text(&output.stderr)
+            ));
+        }
+        Ok(text(&output.stdout))
+    };
+    let printed = |said: &str| -> Vec<String> {
+        said.lines()
+            .filter(|line| line.starts_with("word "))
+            .map(str::to_owned)
+            .collect()
+    };
+    let with_yosys = play()?;
+    let output = creda(&[
+        "import".as_ref(),
+        fresh.as_os_str(),
+        source.as_os_str(),
+        "--top".as_ref(),
+        "store".as_ref(),
+        "--param".as_ref(),
+        "W=8".as_ref(),
+        "--creda".as_ref(),
+    ])?;
+    if !output.status.success() || !text(&output.stdout).contains("the netlist CReda made of it") {
+        return Err(format!(
+            "import: `--creda` should import the block\n{}{}",
+            text(&output.stdout),
+            text(&output.stderr)
+        ));
+    }
+    let kept_json = text(&read(&fresh.join("verilog/store.json"))?);
+    if !kept_json.contains("\"creator\": \"CReda\"") {
+        return Err("import: `--creda` should keep CReda's netlist".into());
+    }
+    let with_creda = play()?;
+    if printed(&with_creda) != printed(&with_yosys)
+        || printed(&with_creda) != printed(&expected)
+        || printed(&expected).is_empty()
+    {
+        return Err(format!(
+            "import: the block CReda made should print what Yosys's did\nYosys's:\n{with_yosys}\nCReda's:\n{with_creda}"
+        ));
+    }
+    let checked = creda(&["check".as_ref(), fresh.as_os_str()])?;
+    if !checked.status.success() {
+        return Err(format!(
+            "import: a block CReda made should check\n{}",
+            text(&checked.stderr)
+        ));
+    }
+    println!(
+        "import: made by CReda, not Yosys, the block runs the testbench to what it printed with Yosys's: {} lines",
+        printed(&expected).len()
+    );
     Ok(())
 }
 
@@ -636,6 +708,10 @@ fn web() -> Result<()> {
     println!("web: inputs typed on the sheet, in a browser");
     run(Command::new("node")
         .arg("tests/sheet_field.mjs")
+        .current_dir(&app))?;
+    println!("web: Verilog imported in the page, made into a block without Yosys");
+    run(Command::new("node")
+        .arg("tests/import_verilog.mjs")
         .current_dir(&app))?;
     println!("web: the ALU demo the page opens with, in a browser");
     run(Command::new("node").arg("tests/demo.mjs").current_dir(&app))?;

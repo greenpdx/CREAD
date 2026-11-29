@@ -19,6 +19,7 @@ creda_live.workspace = true
 creda_verilog.workspace = true
 creda_schem.workspace = true
 creda_sim.workspace = true
+creda_synth.workspace = true
 creda_wave.workspace = true
 js-sys = "0.3"
 miniz_oxide = "0.9"

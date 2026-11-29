@@ -285,6 +285,7 @@ pub fn import(
     top: Option<&str>,
     params: &[String],
     name: Option<&str>,
+    creda: bool,
 ) -> Result<(), String> {
     let (files, project) = read(dir)?;
     // The Verilog, as given: several files one after another.
@@ -306,46 +307,75 @@ pub fn import(
     let given = sources[0].file_stem().and_then(|stem| stem.to_str());
     let stem = name.or(top).or(given).unwrap_or("block");
     let work = std::env::temp_dir().join(format!("creda-import-{}", std::process::id()));
-    fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let done = (|| {
-        fs::write(work.join(format!("{stem}.v")), &source).map_err(|e| e.to_string())?;
-        let mut script = format!("read_verilog {stem}.v; ");
-        let top_flag = match top {
-            Some(top) => format!("-top {top}"),
-            None => "-auto-top".to_owned(),
-        };
+    let made_here = || -> Result<String, String> {
+        // Made by CReda: a file the design reads is beside its source.
+        let mut pairs = Vec::new();
         for param in params {
             let (key, value) = param.split_once('=').ok_or_else(|| {
                 format!("`{param}` is not a parameter and a value: write NAME=value")
             })?;
-            let module = top.ok_or("to give a parameter a value, name the module with --top")?;
-            script.push_str(&format!("chparam -set {key} {value} {module}; "));
+            top.ok_or("to give a parameter a value, name the module with --top")?;
+            pairs.push((key.to_owned(), value.to_owned()));
         }
-        script.push_str(&format!("hierarchy -check {top_flag}; "));
-        for pass in PASSES
-            .lines()
-            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
-        {
-            script.push_str(&format!("{pass}; "));
-        }
-        script.push_str("write_json out.json");
-        let ran = std::process::Command::new("yosys")
-            .args(["-q", "-p", &script])
-            .current_dir(&work)
-            .output()
-            .map_err(|e| format!("cannot run yosys: {e}"))?;
-        if !ran.status.success() {
-            // In Yosys's own words: the last lines it wrote.
-            let said = String::from_utf8_lossy(&ran.stderr);
-            let said: Vec<&str> = said
+        let beside = sources[0]
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let reader = |file: &str| fs::read_to_string(beside.join(file)).ok();
+        let design = creda_synth::synthesize_with(
+            &[(format!("{stem}.v"), source.clone())],
+            top,
+            &pairs,
+            &reader,
+        )
+        .map_err(|problems| format!("CReda refused it:\n{}", problems.join("\n")))?;
+        Ok(creda_hdl::yosys_json::write(&design, "CReda"))
+    };
+    let done = if creda {
+        made_here()
+    } else {
+        (|| {
+            fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+            fs::write(work.join(format!("{stem}.v")), &source).map_err(|e| e.to_string())?;
+            let mut script = format!("read_verilog {stem}.v; ");
+            let top_flag = match top {
+                Some(top) => format!("-top {top}"),
+                None => "-auto-top".to_owned(),
+            };
+            for param in params {
+                let (key, value) = param.split_once('=').ok_or_else(|| {
+                    format!("`{param}` is not a parameter and a value: write NAME=value")
+                })?;
+                let module =
+                    top.ok_or("to give a parameter a value, name the module with --top")?;
+                script.push_str(&format!("chparam -set {key} {value} {module}; "));
+            }
+            script.push_str(&format!("hierarchy -check {top_flag}; "));
+            for pass in PASSES
                 .lines()
-                .filter(|line| !line.trim().is_empty())
-                .collect();
-            let from = said.len().saturating_sub(6);
-            return Err(format!("Yosys refused it:\n{}", said[from..].join("\n")));
-        }
-        fs::read_to_string(work.join("out.json")).map_err(|e| e.to_string())
-    })();
+                .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+            {
+                script.push_str(&format!("{pass}; "));
+            }
+            script.push_str("write_json out.json");
+            let ran = std::process::Command::new("yosys")
+                .args(["-q", "-p", &script])
+                .current_dir(&work)
+                .output()
+                .map_err(|e| format!("cannot run yosys: {e}"))?;
+            if !ran.status.success() {
+                // In Yosys's own words: the last lines it wrote.
+                let said = String::from_utf8_lossy(&ran.stderr);
+                let said: Vec<&str> = said
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .collect();
+                let from = said.len().saturating_sub(6);
+                return Err(format!("Yosys refused it:\n{}", said[from..].join("\n")));
+            }
+            fs::read_to_string(work.join("out.json")).map_err(|e| e.to_string())
+        })()
+    };
     let _ = fs::remove_dir_all(&work);
     let written = done?;
 
@@ -418,7 +448,10 @@ pub fn import(
         ports.join(" ")
     );
     println!("  verilog/{block}.v     the Verilog, as given");
-    println!("  verilog/{block}.json  the netlist Yosys made of it");
+    println!(
+        "  verilog/{block}.json  the netlist {} made of it",
+        if creda { "CReda" } else { "Yosys" }
+    );
     Ok(())
 }
 

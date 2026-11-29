@@ -39,6 +39,45 @@ impl File {
 /// Makes the netlist of Verilog sources, each a file's name and text:
 /// the top is the module given, or the one no other places.
 pub fn synthesize(files: &[(String, String)], top: Option<&str>) -> Result<Design, Vec<String>> {
+    synthesize_reading(files, top, &|_| None)
+}
+
+/// As [`synthesize`], with the files the design reads itself
+/// (`$readmemh`) given by `read`, by the name the design gives.
+pub fn synthesize_reading(
+    files: &[(String, String)],
+    top: Option<&str>,
+    reader: &dyn Fn(&str) -> Option<String>,
+) -> Result<Design, Vec<String>> {
+    synthesize_with(files, top, &[], reader)
+}
+
+/// As [`synthesize_reading`], the top module's parameters given values,
+/// each a name and a Verilog number (`8`, `4'b1010`, `-3`).
+pub fn synthesize_with(
+    files: &[(String, String)],
+    top: Option<&str>,
+    params: &[(String, String)],
+    reader: &dyn Fn(&str) -> Option<String>,
+) -> Result<Design, Vec<String>> {
+    let mut given = Vec::new();
+    for (name, text) in params {
+        let (negative, digits) = match text.trim().strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text.trim()),
+        };
+        let Some((value, signed)) = creda_core::ops::number(digits) else {
+            return Err(vec![format!(
+                "`{name}={text}`: `{text}` is not a Verilog number"
+            )]);
+        };
+        let value = if negative {
+            creda_core::ops::neg(&value)
+        } else {
+            value
+        };
+        given.push((Some(name.clone()), value, signed || negative));
+    }
     let mut problems = Vec::new();
     let mut read = Vec::new();
     for (name, text) in files {
@@ -94,11 +133,21 @@ pub fn synthesize(files: &[(String, String)], top: Option<&str>) -> Result<Desig
             }
         }
     };
-    let mut synth = module::Synth::new(modules);
-    let name = synth
-        .specialize(&top, &[])
+    let mut synth = module::Synth::new(modules, reader);
+    let mut name = synth
+        .specialize(&top, &given)
         .map_err(|problem| vec![problem])?;
-    let modules = synth.finish();
+    let mut modules = synth.finish();
+    // The top keeps its own name, given values or not, as Yosys's
+    // `chparam` leaves it, if no other module has it.
+    if name != top && !modules.iter().any(|module| module.name == top) {
+        for module in &mut modules {
+            if module.name == name {
+                module.name = top.clone();
+            }
+        }
+        name = top.clone();
+    }
     let top = modules
         .iter()
         .position(|module| module.name == name)

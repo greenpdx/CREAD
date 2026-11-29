@@ -129,6 +129,9 @@ enum Command {
         /// module is called.
         #[arg(long = "as", value_name = "NAME")]
         name: Option<String>,
+        /// Make the netlist with CReda's own synthesis, not Yosys.
+        #[arg(long)]
+        creda: bool,
     },
     /// Check a project: that every module is well formed and that the
     /// project makes a circuit the simulator can run.
@@ -358,7 +361,15 @@ fn main() -> ExitCode {
             top,
             params,
             name,
-        } => project::import(&project, &sources, top.as_deref(), &params, name.as_deref()),
+            creda,
+        } => project::import(
+            &project,
+            &sources,
+            top.as_deref(),
+            &params,
+            name.as_deref(),
+            creda,
+        ),
         Command::Check { project } => project::check(&project),
         Command::Fmt { project, check } => project::fmt(&project, check),
         Command::LayOut { project } => project::lay_out(&project),

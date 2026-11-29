@@ -95,6 +95,7 @@ const SHORTCUTS: [string, string][] = [
 
 const canvas = ref<HTMLCanvasElement | null>(null);
 const zipInput = ref<HTMLInputElement | null>(null);
+const verilogInput = ref<HTMLInputElement | null>(null);
 // The Flow view, over the sheet: the LibreLane server's runs. `?flow=URL`
 // opens it on that server.
 const flowServer = new URLSearchParams(location.search).get("flow") ?? "";
@@ -1339,6 +1340,17 @@ async function reopen() {
   }
 }
 
+/// Verilog brought in as a block, made by CReda without Yosys.
+async function importVerilog(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (file && project) {
+    const text = await file.text();
+    say(project.import_verilog(file.name, text, "", ""));
+  }
+}
+
 async function openZip(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -1490,7 +1502,7 @@ onBeforeUnmount(() => {
             <button type="button" class="name" :title="`Show ${entry.name}`" @click="showModule(entry.name)">{{ entry.name }}</button>
             <span v-if="entry.top" class="top" title="The top module: simulation starts here">top</span>
             <template v-else>
-              <span v-if="entry.verilog" class="top" data-verilog title="A Verilog block, brought in by `creda import`: place it from the palette. It has no drawing">verilog</span>
+              <span v-if="entry.verilog" class="top" data-verilog title="A Verilog block, imported: place it from the palette. It has no drawing">verilog</span>
               <button v-else type="button" class="small" data-act="top" :title="`Make ${entry.name} the top module`" @click="setTop(entry.name)">top</button>
               <button type="button" class="small" data-act="remove" :title="`Remove ${entry.name}`" @click="removeModule(entry.name)">×</button>
             </template>
@@ -1500,6 +1512,8 @@ onBeforeUnmount(() => {
           <input id="new-module" v-model="newModule" placeholder="new module" spellcheck="false" />
           <button id="add-module" type="submit" title="Add a module with this name">Add</button>
         </form>
+        <button id="import-verilog" type="button" title="Bring in Verilog (.v, .sv) as a block to place, made into a netlist here, without Yosys" @click="verilogInput?.click()">Import Verilog</button>
+        <input id="verilog-input" ref="verilogInput" type="file" accept=".v,.sv" hidden @change="attempt(() => importVerilog($event))" />
       </section>
       <section v-if="treeRows.length > 0" id="tree">
         <h2>Instances</h2>

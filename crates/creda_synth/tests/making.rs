@@ -204,8 +204,8 @@ fn what_cannot_be_made_said_where_it_is() {
         ["t.v:1:45: expected a constant"]
     );
     assert_eq!(
-        problems("module top (input c, input [1:0] a); reg [3:0] m [0:3]; endmodule"),
-        ["t.v:1:38: an array is not read yet: memories come in V7"]
+        problems("module top (input c, input [1:0] a); reg [3:0] m [0:3][0:1]; endmodule"),
+        ["t.v:1:38: a memory of more than one dimension is not taken"]
     );
     assert_eq!(
         problems(
@@ -547,4 +547,237 @@ fn flops_alike_but_for_their_power_up_are_two() {
         .filter(|cell| cell.kind == "$dff")
         .count();
     assert_eq!(flops, 3);
+}
+
+fn memory_of(design: &Design) -> &creda_core::ir::Instance {
+    design
+        .top()
+        .instances
+        .iter()
+        .find(|cell| cell.kind == "$mem_v2")
+        .expect("a memory")
+}
+
+fn param(cell: &creda_core::ir::Instance, name: &str) -> creda_core::value::Value {
+    match &cell.params[name] {
+        creda_core::ir::Param::Bits(value) => value.clone(),
+        creda_core::ir::Param::Str(text) => panic!("{name} is {text:?}"),
+    }
+}
+
+#[test]
+fn a_memory_is_one_cell_with_its_ports_as_yosys_collects_them() {
+    let design = made(
+        "module top (input clk, input we, input [1:0] b, input [3:0] wa, input [3:0] ra, input [7:0] d, output [7:0] q, output [7:0] r, output reg [7:0] s);\n\
+         reg [7:0] m [0:15];\n\
+         always @(posedge clk) begin\n\
+           if (we) m[wa] <= d;\n\
+           if (b[0]) m[ra][3:0] <= d[3:0];\n\
+           s <= m[ra];\n\
+         end\n\
+         assign q = m[ra];\n\
+         assign r = m[wa];\n\
+         endmodule\n",
+    );
+    let memory = memory_of(&design);
+    let number = |name: &str| param(memory, name).to_u64().unwrap();
+    // `m[ra]` read twice is one port.
+    assert_eq!(
+        (
+            number("SIZE"),
+            number("WIDTH"),
+            number("ABITS"),
+            number("OFFSET")
+        ),
+        (16, 8, 4, 0)
+    );
+    assert_eq!((number("RD_PORTS"), number("WR_PORTS")), (2, 2));
+    assert_eq!(number("RD_CLK_ENABLE"), 0);
+    assert_eq!((number("WR_CLK_ENABLE"), number("WR_CLK_POLARITY")), (3, 3));
+    // The later write wins: port 1 over port 0.
+    assert_eq!(number("WR_PRIORITY_MASK"), 0b0100);
+    match &memory.params["MEMID"] {
+        creda_core::ir::Param::Str(text) => assert_eq!(text, "\\m"),
+        _ => panic!(),
+    }
+    // The second write's enable: the low four bits only.
+    let enable = &memory
+        .conns
+        .iter()
+        .find(|conn| conn.port == "WR_EN")
+        .unwrap()
+        .bits;
+    let b0 = design
+        .top()
+        .ports
+        .iter()
+        .find(|port| port.name == "b")
+        .unwrap()
+        .bits[0];
+    assert!(enable[8..12].iter().all(|bit| *bit == b0), "{enable:?}");
+    assert!(
+        enable[12..16]
+            .iter()
+            .all(|bit| *bit == BitRef::Const(Bit::Zero)),
+        "{enable:?}"
+    );
+}
+
+#[test]
+fn a_memory_s_contents_from_an_initial_and_from_a_file() {
+    let design = made(
+        "module top (input [1:0] a, output [3:0] q);\n\
+         reg [3:0] m [1:4];\n\
+         integer i;\n\
+         initial begin for (i = 1; i <= 3; i = i + 1) m[i] = i * 3; m[2][3] = 1'b1; end\n\
+         assign q = m[a];\n\
+         endmodule\n",
+    );
+    let memory = memory_of(&design);
+    assert_eq!(param(memory, "OFFSET").to_u64(), Some(1));
+    // Words 1, 2, 3 given (2 with its top bit set too), 4 not: X.
+    assert_eq!(format!("{}", param(memory, "INIT")), "xxxx100111100011");
+    let read = |name: &str| match name {
+        "words.hex" => Some("// a comment\n5 a\n@3 f /* more */ x\n@1a 7\n".to_owned()),
+        _ => None,
+    };
+    let design = creda_synth::synthesize_reading(
+        &[("t.v".into(), "module top (input [2:0] a, output [3:0] q);\nreg [3:0] m [0:4];\ninitial $readmemh(\"words.hex\", m);\nassign q = m[a];\nendmodule\n".into())],
+        None,
+        &read,
+    )
+    .unwrap();
+    assert_eq!(
+        format!("{}", param(memory_of(&design), "INIT")),
+        "xxxx1111xxxx10100101"
+    );
+    let problems = creda_synth::synthesize_reading(
+        &[("t.v".into(), "module top (input [2:0] a, output [3:0] q);\nreg [3:0] m [0:4];\ninitial $readmemh(\"gone.hex\", m);\nassign q = m[a];\nendmodule\n".into())],
+        None,
+        &read,
+    )
+    .unwrap_err();
+    assert_eq!(
+        problems,
+        ["t.v:3:19: `gone.hex` cannot be read: give it with the sources"]
+    );
+}
+
+#[test]
+fn a_memory_written_where_yosys_would_not_is_refused() {
+    assert_eq!(
+        problems(
+            "module top (input [1:0] a, input [3:0] d); reg [3:0] m [0:3]; always @* m[a] = d; endmodule"
+        ),
+        ["t.v:1:73: a memory is written on a clock's edge, not in a block on levels"]
+    );
+    assert_eq!(
+        problems(
+            "module top (input c, input r, input [1:0] a, input [3:0] d); reg [3:0] m [0:3]; always @(posedge c or posedge r) if (r) m[0] <= 0; else m[a] <= d; endmodule"
+        ),
+        ["t.v:1:118: a memory written by a reset that does not wait for the clock is not taken"]
+    );
+    assert_eq!(
+        problems("module top (output [3:0] q); reg [3:0] m [0:3]; assign q = m; endmodule"),
+        ["t.v:1:60: `m` is a memory: it is read a word at a time"]
+    );
+}
+
+#[test]
+fn the_top_given_values_keeps_its_name() {
+    let text = "module top #(parameter W = 2) (input [W-1:0] a, output [W-1:0] y); assign y = ~a; endmodule";
+    let design = creda_synth::synthesize_with(
+        &[("t.v".into(), text.into())],
+        None,
+        &[("W".into(), "8".into())],
+        &|_| None,
+    )
+    .unwrap();
+    assert_eq!(design.top().name, "top");
+    assert_eq!(design.top().ports[0].bits.len(), 8);
+    let design = creda_synth::synthesize_with(
+        &[("t.v".into(), text.into())],
+        None,
+        &[("W".into(), "3'd5".into())],
+        &|_| None,
+    )
+    .unwrap();
+    assert_eq!(design.top().ports[0].bits.len(), 5);
+    let problems = creda_synth::synthesize_with(
+        &[("t.v".into(), text.into())],
+        None,
+        &[("W".into(), "eight".into())],
+        &|_| None,
+    )
+    .unwrap_err();
+    assert_eq!(problems, ["`W=eight`: `eight` is not a Verilog number"]);
+    let problems = creda_synth::synthesize_with(
+        &[("t.v".into(), text.into())],
+        None,
+        &[("V".into(), "1".into())],
+        &|_| None,
+    )
+    .unwrap_err();
+    assert_eq!(problems, ["`top` has no parameter `V`"]);
+}
+
+#[test]
+fn a_memory_s_addresses_are_as_wide_as_its_last_index() {
+    for (range, abits) in [
+        ("[0:15]", 4),
+        ("[0:16]", 5),
+        ("[0:1]", 1),
+        ("[0:2]", 2),
+        ("[8:11]", 4),
+    ] {
+        let design = made(&format!(
+            "module top (input [4:0] a, output [3:0] q); reg [3:0] m {range}; assign q = m[a]; endmodule"
+        ));
+        assert_eq!(
+            param(memory_of(&design), "ABITS").to_u64(),
+            Some(abits),
+            "{range}"
+        );
+    }
+    // `@1a` is hex: past the end of five words, nothing.
+    let read = |_: &str| Some("@1a 7\n@2 3\n".to_owned());
+    let design = creda_synth::synthesize_reading(
+        &[("t.v".into(), "module top (input [4:0] a, output [3:0] q);\nreg [3:0] m [0:31];\ninitial $readmemh(\"w.hex\", m);\nassign q = m[a];\nendmodule\n".into())],
+        None,
+        &read,
+    )
+    .unwrap();
+    let init = format!("{}", param(memory_of(&design), "INIT"));
+    let word = |at: usize| init[init.len() - 4 * (at + 1)..init.len() - 4 * at].to_owned();
+    assert_eq!(
+        (word(26), word(2), word(10)),
+        ("0111".to_owned(), "0011".to_owned(), "xxxx".to_owned())
+    );
+}
+
+#[test]
+fn a_case_said_to_be_parallel_or_full_is_taken_so() {
+    // Items that overlap, said parallel: a `$pmux`, as Yosys makes it.
+    assert!(cells_of("always @* (* parallel_case *) casez (p) 3'b1??: q = a; 3'b?1?: q = b; default: q = 0; endcase").contains(&"$pmux".to_owned()));
+    assert!(
+        !cells_of("always @* casez (p) 3'b1??: q = a; 3'b?1?: q = b; default: q = 0; endcase")
+            .contains(&"$pmux".to_owned())
+    );
+    // Not every value has an item, but it is said full: no latch.
+    assert!(
+        !cells_of("always @* (* full_case *) case (s) 0: q = a; 1: q = b; endcase")
+            .contains(&"$dlatch".to_owned())
+    );
+    assert!(
+        cells_of("always @* case (s) 0: q = a; 1: q = b; endcase").contains(&"$dlatch".to_owned())
+    );
+}
+
+#[test]
+fn a_flop_that_is_a_constant_makes_those_it_feeds_constants() {
+    // `b` takes `a`, which only ever takes 0: both 0, no flop.
+    let kinds = cells_of(
+        "reg b0; always @(posedge clk) if (en) begin q[0] <= 1'b0; b0 <= q[0]; q[1] <= b0; end",
+    );
+    assert!(!kinds.iter().any(|kind| kind.contains("dff")), "{kinds:?}");
 }

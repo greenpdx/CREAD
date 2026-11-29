@@ -113,6 +113,9 @@ pub struct Workspace {
     seed: u64,
     /// Goes up when modules come and go, as an editor's does for edits.
     revision: u64,
+    /// The revisions of editors gone or put aside, so that the whole
+    /// only ever goes up.
+    retired: u64,
     done: Vec<Entry>,
     undone: Vec<Entry>,
     /// How many steps each editor had when last looked at.
@@ -166,6 +169,7 @@ impl Workspace {
             size: (width, height),
             seed,
             revision: 0,
+            retired: 0,
             done: Vec::new(),
             undone: Vec::new(),
             counts: BTreeMap::new(),
@@ -278,7 +282,7 @@ impl Workspace {
     /// A number that goes up whenever the project may have changed.
     pub fn revision(&self) -> u64 {
         let edits: u64 = self.editors.values().map(Editor::revision).sum();
-        edits + self.revision
+        edits + self.revision + self.retired
     }
 
     /// What the last undo or redo did, or why the last thing asked of
@@ -1047,6 +1051,28 @@ impl Workspace {
         self.show(name)
     }
 
+    /// Brings in a module made of Verilog: a block to place, with no
+    /// drawing. One made of Verilog before under that name, replaced.
+    pub fn add_verilog(&mut self, module: Module) -> Result<(), String> {
+        let name = module.name.clone();
+        match self.editors.get(&name) {
+            Some(editor) if editor.module().verilog.is_none() => {
+                return Err(format!(
+                    "the project has a module `{name}` drawn already; give the block another name"
+                ));
+            }
+            Some(_) => {}
+            None => {
+                if let Some(why) = self.bad_name(&name) {
+                    return Err(why);
+                }
+            }
+        }
+        let seed = self.next_seed();
+        let editor = Editor::open(module, Parts::library(), self.size.0, self.size.1, seed)?;
+        self.step(vec![Change::Module(name, Some(Box::new(editor)))])
+    }
+
     /// Removes a module that is not the top and that no other uses.
     pub fn remove(&mut self, name: &str) -> Result<(), String> {
         if !self.editors.contains_key(name) {
@@ -1277,11 +1303,18 @@ impl Workspace {
             }
             Change::Module(name, Some(editor)) => {
                 self.counts.insert(name.clone(), editor.steps());
-                self.editors.insert(name.clone(), *editor);
-                Change::Module(name, None)
+                // One put in where one was: taken back, that one again.
+                match self.editors.insert(name.clone(), *editor) {
+                    Some(old) => {
+                        self.retired += old.revision() + 1;
+                        Change::Module(name, Some(Box::new(old)))
+                    }
+                    None => Change::Module(name, None),
+                }
             }
             Change::Module(name, None) => {
                 let editor = self.editors.remove(&name).expect("a module of the project");
+                self.retired += editor.revision() + 1;
                 self.counts.remove(&name);
                 if self.current == name {
                     self.current = self.top.clone();

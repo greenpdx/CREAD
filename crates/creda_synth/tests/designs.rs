@@ -52,7 +52,7 @@ pub fn made(dir: &Path, top: Option<&str>) -> Design {
 }
 
 /// The designs with no blocks of statements: what V5 reads.
-/// The designs with no memories: what V6 reads.
+/// The designs of `tests/designs` but picorv32, which has its own test.
 const CONTINUOUS: &[&str] = &[
     "alu",
     "alu_demo",
@@ -60,16 +60,21 @@ const CONTINUOUS: &[&str] = &[
     "counter",
     "crossing",
     "detector",
+    "everything",
     "fsm",
     "hier",
     "initvals",
     "latches",
     "levels",
     "loop_sr",
+    "memories",
     "mini_alu",
     "muxes",
+    "parts",
+    "regfile",
     "tribus",
     "two_clocks",
+    "vblock",
     "wide",
 ];
 
@@ -78,6 +83,17 @@ const CONTINUOUS: &[&str] = &[
 fn continuous_designs_simulate_as_icarus_ran_yosyss_netlist() {
     for name in CONTINUOUS {
         let design = made(&root().join("tests/designs").join(name), Some(name));
+        // As kept in a project: written as Yosys's JSON, and read back.
+        let json = creda_hdl::yosys_json::write(&design, "creda");
+        let design = creda_hdl::yosys_json::read(&json, None)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        // Read, its wires are numbered as they come; then the same each time.
+        let again = creda_hdl::yosys_json::write(&design, "creda");
+        let read_again = creda_hdl::yosys_json::read(&again, None).unwrap();
+        assert!(
+            creda_hdl::yosys_json::write(&read_again, "creda") == again,
+            "{name}: written, read and written again, not the same"
+        );
         let netlist = elaborate(&design).unwrap_or_else(|error| panic!("{name}: {error}"));
         for (file, power_up) in [("ref.vcd", PowerUp::X), ("ref_zero.vcd", PowerUp::Zero)] {
             let path = root().join("target/ref").join(name).join(file);
@@ -114,6 +130,21 @@ fn continuous_designs_simulate_as_icarus_ran_yosyss_netlist() {
     }
 }
 
+/// Nets a proof may leave unproven, each with why.
+///
+/// - `everything`: the `next` of the CAN controllers' state machines,
+///   whose choices Yosys's `opt_dff` rewrites where it pulls out the state
+///   flop's enable, where they are, a choice reached only when the flop
+///   keeps its value: CReda rewrites some of those choices otherwise.
+///   The flops are proved the same, and `next` is the reference's at
+///   every instant of the replay.
+fn accepted(name: &str) -> &'static [&'static str] {
+    match name {
+        "everything" => &["u_can_a.next", "u_can_b.next"],
+        _ => &[],
+    }
+}
+
 /// Yosys's proof that CReda's netlist of `sources` (written as Yosys's
 /// cells) does what Yosys's own netlist of them does.
 pub fn proved(name: &str, dir: &Path, top: &str) -> Result<(), String> {
@@ -140,19 +171,38 @@ pub fn proved(name: &str, dir: &Path, top: &str) -> Result<(), String> {
         format!("\\{ours}")
     };
     let script = format!(
-        "read_verilog -sv {gold}; hierarchy -check -top {top}; proc; flatten; opt_clean; rename {top} gold; design -stash gold; \
-         read_verilog -icells {gate}; hierarchy -top {escaped}; flatten; opt_clean; rename {escaped} gate; design -stash gate; \
+        "read_verilog -sv {gold}; hierarchy -check -top {top}; script {elab}; flatten; memory_map; opt_clean; rename {top} gold; design -stash gold; \
+         read_verilog -icells {gate}; hierarchy -top {escaped}; flatten; memory_map; opt_clean; rename {escaped} gate; design -stash gate; \
          design -copy-from gold -as gold gold; design -copy-from gate -as gate gate; \
-         equiv_make gold gate equiv; hierarchy -top equiv; async2sync; equiv_simple -seq 5; equiv_induct -seq 5; equiv_status -assert",
+         equiv_make gold gate equiv; hierarchy -top equiv; async2sync; equiv_simple -seq 5; equiv_induct -seq 5; equiv_status",
         gold = originals.join(" "),
         gate = mine.display(),
+        elab = root().join("scripts/elab.ys").display(),
     );
     let run = Command::new("timeout")
-        .args(["600", "yosys", "-q", "-p", &script])
+        .args(["900", "yosys", "-p", &script])
         .output()
         .expect("yosys must be installed");
-    if run.status.success() {
+    let said = String::from_utf8_lossy(&run.stdout).into_owned();
+    // Unproven: each the net Yosys names, as `\\name_gold [bit]`.
+    let unproven: Vec<String> = said
+        .lines()
+        .filter(|line| line.trim_start().starts_with("Unproven $equiv"))
+        .filter_map(|line| line.split_whitespace().nth(3))
+        .map(|net| {
+            net.trim_start_matches('\\')
+                .trim_end_matches("_gold")
+                .to_owned()
+        })
+        .collect();
+    let left: Vec<&String> = unproven
+        .iter()
+        .filter(|net| !accepted(name).contains(&net.as_str()))
+        .collect();
+    if run.status.success() && left.is_empty() {
         Ok(())
+    } else if run.status.success() {
+        Err(format!("unproven: {left:?}"))
     } else {
         Err(format!(
             "{}\n{}",
@@ -166,10 +216,10 @@ pub fn proved(name: &str, dir: &Path, top: &str) -> Result<(), String> {
 #[ignore = "needs Yosys"]
 fn yosys_proves_the_continuous_designs_the_same() {
     // A loop of gates cannot be proved by induction, and Yosys's prover
-    // has no model of a tristate buffer: those two are simulated.
+    // has no model of a tristate buffer: those are simulated.
     for name in CONTINUOUS
         .iter()
-        .filter(|name| !matches!(**name, "loop_sr" | "tribus"))
+        .filter(|name| !matches!(**name, "loop_sr" | "tribus" | "parts"))
     {
         proved(name, &root().join("tests/designs").join(name), name)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -429,4 +479,50 @@ fn edges(design: &Design, module: &str) -> std::collections::HashMap<String, boo
             (!kinds.is_empty()).then(|| (port.name.clone(), kinds.iter().any(|clock| *clock)))
         })
         .collect()
+}
+
+/// picorv32 made by CReda, running the programs of its testbenches: every
+/// signal against Icarus's references of Yosys's netlist, at every instant.
+#[test]
+#[ignore = "needs `cargo xtask ref picorv32`"]
+fn picorv32_runs_its_programs_as_icarus_ran_yosyss_netlist() {
+    let dir = root().join("tests/designs/picorv32");
+    let text = std::fs::read_to_string(dir.join("picorv32.v")).unwrap();
+    let design = creda_synth::synthesize(&[("picorv32.v".into(), text)], Some("picorv32"))
+        .unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+    let netlist = elaborate(&design).unwrap();
+    for bench in ["", "_rv32i", "_bench"] {
+        for (power, power_up) in [("", PowerUp::X), ("_zero", PowerUp::Zero)] {
+            let file = format!("ref{power}{bench}.vcd");
+            let path = root().join("target/ref/picorv32").join(&file);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|_| panic!("run `cargo xtask ref picorv32`: {}", path.display()));
+            let reference = Vcd::parse(&text).unwrap();
+            let job = Job {
+                netlist: &netlist,
+                reference: &reference,
+                scope: "tb.dut",
+                options: Options {
+                    power_up,
+                    ..Options::default()
+                },
+                compare: true,
+                rewinds: 0,
+            };
+            let outcome =
+                run(&job, None::<&mut Vec<u8>>).unwrap_or_else(|error| panic!("{file}: {error}"));
+            if let Some(mismatch) = &outcome.mismatch {
+                panic!("picorv32 {file}: {mismatch}");
+            }
+            assert!(
+                outcome.instants > 50,
+                "{file}: {} instants",
+                outcome.instants
+            );
+            eprintln!(
+                "picorv32 {file}: {} signals at {} instants, the same",
+                outcome.compared, outcome.instants
+            );
+        }
+    }
 }

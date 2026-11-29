@@ -1,6 +1,6 @@
 # Plan: inputs set where they are seen, and a testbench written in the page
 
-Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet), V4 done (drawings written as Verilog), V5 done (Verilog made into a netlist without Yosys: elaboration and continuous logic), V6 done (blocks of statements: flops, latches, power-up values). Order: V7, and S2.
+Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet), V4 done (drawings written as Verilog), V5 done (Verilog made into a netlist without Yosys: elaboration and continuous logic), V6 done (blocks of statements: flops, latches, power-up values), V7 done (memories, `$readmemh`, picorv32, and Verilog imported without Yosys, in the page too). Order: S2.
 
 Asked for: inputs set on the display, on the sheet and in the waveform; and a testbench
 script written, run and checked in the page. (This is item 1 of `user-list.md`, the
@@ -426,6 +426,57 @@ a tristate driven from the `else`, an `initial` of one bit over a declaration's 
 overlapping item giving what the default does on some bits, a reset whose constant is the
 `else`'s, a `case` on an edge with no default, and two flops alike but for their power-up.
 Each added; caught now.
+
+### V7: done
+
+Memories and their contents, every design of `tests/designs` and picorv32 made by CReda,
+and Verilog imported as a block without Yosys, on the command line and in the page.
+
+- **Memories** (`src/module/memory.rs`), as `scripts/elab.ys` makes them: a read where its
+  value is used, at once (the same address read twice one port); a write on a block's
+  clock a port of its own, its enable, address and data what the block's choices leave
+  them (0, X, X where it is not reached), part of a word too, the later of a block's
+  writes the one that wins (`WR_PRIORITY_MASK`); contents from an `initial` (a loop of
+  them too) and from `$readmemh` and `$readmemb` (comments, `@address`, a start and an
+  end), a file read through what the caller gives; a memory's ports one `$mem_v2`. Refused,
+  with the line: one written in a block on levels or by a reset that does not wait, of
+  more than one dimension, read whole.
+- **What Yosys's `opt` does that shows**, found by picorv32: a cell one input settles
+  (`0 && x`, `x & 0`, ...) folded; constants carried through the netlist until nothing
+  changes; a flop's bit that can only ever be one constant (its data, its resets, its
+  power-up value; X and its own value anything) that constant, through its choices too
+  when that settles the whole flop, as Yosys folds a choice whole; a flop's data
+  rewritten where it is when its enable is pulled out, so the net the block named shows
+  what Yosys's does; a net nothing drives that has a power-up value that value
+  (`integer i` of an `initial` loop); `(* parallel_case *)` and `(* full_case *)` taken.
+- **Kept as Yosys keeps it:** `creda_hdl::yosys_json::write`, the netlist as `write_json`
+  writes it, which `read` reads back.
+- **Import without Yosys:** `creda import --creda` (Yosys still the default, so the kept
+  netlists stay as they are); `creda_synth::synthesize_with` gives the top's parameters
+  values, the top keeping its name. In the page, **Import Verilog** in the Modules panel
+  (`Project::import_verilog`): the block made in the browser, checked to be something the
+  simulator runs, kept as `verilog/<block>.json` and `.v` with the same note as
+  `creda import`, one step to undo. A block imported again replaces its earlier self.
+
+Found and put right on the way: undoing a module put in where one was took it away
+altogether (`Workspace`'s turn now gives the one it replaced back); a workspace's revision
+could stay the same over such a change, so the page did not look again (editors' revisions
+are now kept when they go); `creda_hdl::verilog` wrote a string parameter (`MEMID`) without
+escaping its backslash, and a port of no bits as an error.
+
+| Check | Where |
+| --- | --- |
+| Every design of `tests/designs` but picorv32, 22, made by CReda and kept as Yosys's JSON and read back: against Icarus's references of Yosys's netlist, powered up to X and to zero, every signal at every instant the same | `cargo test -p creda_synth --test designs`, in `ci` |
+| picorv32 made by CReda running the programs of its three testbenches (the smoke one, rv32i, the bench): 170 signals at every instant, both power-ups, the same | same |
+| Yosys proves CReda's netlist the same as its own (`scripts/elab.ys`, memories mapped) for 19 designs; left out: a loop of gates and tristates (loop_sr, tribus, parts), simulated; and in `everything`, `u_can_a.next` and `u_can_b.next` (a state machine's next state, which `opt_dff` rewrites in paths the flop's enable makes don't-care, differently from CReda; its flop is proved, and the net is the reference's at every instant of the replay) | same |
+| Memories one cell with their ports, enables and priorities; addresses as wide as the last index; contents from an `initial` and from files; parameters given to the top; parallel and full cases; flops that are constants and those they feed | `tests/making.rs` |
+| `creda import --creda`: the block CReda made runs vblock's testbench to what it printed with Yosys's, and the project checks | `cargo xtask import`, in `ci` |
+| The page's import: what it made said, the block in the palette, undone at once to nothing to save, the design simulated to the same values as with Yosys's; Verilog that does not read, and a name of the library, refused with why and nothing changed | `web/tests/import_verilog.mjs`, in `ci`; `creda_web`'s `verilog_is_imported_as_a_block_without_yosys` |
+
+Deliberate breaks: 27. Twenty-one caught at once; six missed, five a part nothing had (an
+address one wider at 17 words, a `@` address in hex, `parallel_case`, `full_case`, the
+attributes read at all), each added and caught now; and one the same as what it broke (a
+constant flop's bit put into what reads it, which the constant that drives it does anyway).
 
 ## S3 (V2): the testbench, in Verilog
 

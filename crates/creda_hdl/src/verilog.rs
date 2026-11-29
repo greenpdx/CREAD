@@ -136,6 +136,8 @@ pub fn write_module(module: &Module) -> Result<String, WriteError> {
             })
             .collect();
         match &parts[..] {
+            // A port of no bits, as a memory with no write port has.
+            [] if bits.is_empty() => Ok(String::new()),
             [] => Err(WriteError(format!("{} is connected to nothing", what()))),
             [only] => Ok(only.clone()),
             _ => Ok(format!("{{{}}}", parts.join(", "))),
@@ -185,7 +187,11 @@ pub fn write_module(module: &Module) -> Result<String, WriteError> {
             .filter_map(|(name, value)| match value {
                 Param::Bits(value) if value.width() == 0 => None,
                 Param::Bits(value) => Some(format!(".{name}({}'b{value})", value.width())),
-                Param::Str(text) => Some(format!(".{name}(\"{text}\")")),
+                // A string as Verilog writes one: `\` and `"` escaped.
+                Param::Str(text) => Some(format!(
+                    ".{name}(\"{}\")",
+                    text.replace('\\', "\\\\").replace('"', "\\\"")
+                )),
             })
             .collect();
         let mut conns = Vec::new();
