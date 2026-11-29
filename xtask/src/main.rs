@@ -709,6 +709,10 @@ fn web() -> Result<()> {
     run(Command::new("node")
         .arg("tests/sheet_field.mjs")
         .current_dir(&app))?;
+    println!("web: an input set in the waveform, from a time");
+    run(Command::new("node")
+        .arg("tests/wave_set.mjs")
+        .current_dir(&app))?;
     println!("web: Verilog imported in the page, made into a block without Yosys");
     run(Command::new("node")
         .arg("tests/import_verilog.mjs")

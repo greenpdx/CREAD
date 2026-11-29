@@ -15,6 +15,11 @@ export type Request =
   | { id: number; kind: "open"; paths: string[]; texts: string[]; zero: boolean; keepNames: string[]; keepTexts: string[] }
   | { id: number; kind: "set"; input: string; value: string }
   | { id: number; kind: "clock"; input: string; period: number }
+  /// An input given a value, or made a clock, from a time already run:
+  /// the run played again to where it was. And the last taken back.
+  | { id: number; kind: "from"; input: string; time: number; value: string }
+  | { id: number; kind: "clock-from"; input: string; time: number; period: number }
+  | { id: number; kind: "unfrom" }
   | { id: number; kind: "edges"; count: number }
   | { id: number; kind: "cycles"; count: number }
   | { id: number; kind: "reset"; zero: boolean }
@@ -163,6 +168,12 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       live.set_input(request.input, request.value);
     } else if (request.kind === "clock") {
       live.set_clock(request.input, request.period);
+    } else if (request.kind === "from") {
+      live.set_input_from(request.input, request.time, request.value);
+    } else if (request.kind === "clock-from") {
+      live.set_clock_from(request.input, request.time, request.period);
+    } else if (request.kind === "unfrom") {
+      live.undo_set_from();
     } else if (request.kind === "edges") {
       live.step_edges(request.count);
     } else if (request.kind === "cycles") {

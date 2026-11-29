@@ -50,6 +50,8 @@ export interface SimState {
   look: string;
   inputs: SimInput[];
   outputs: SimOutput[];
+  /// How many inputs set from a time past there are to undo.
+  undo: number;
 }
 
 /// A testbench's run: what it printed, each with its time and line;
@@ -143,7 +145,7 @@ export class Simulator {
   }
 
   /// Any other request: each answers with the state after it.
-  async ask_for(body: { kind: "clock"; input: string; period: number } | { kind: "edges" | "cycles"; count: number } | { kind: "reset"; zero: boolean } | { kind: "run"; rate: number } | { kind: "pause" }): Promise<SimState> {
+  async ask_for(body: { kind: "clock"; input: string; period: number } | { kind: "from"; input: string; time: number; value: string } | { kind: "clock-from"; input: string; time: number; period: number } | { kind: "unfrom" } | { kind: "edges" | "cycles"; count: number } | { kind: "reset"; zero: boolean } | { kind: "run"; rate: number } | { kind: "pause" }): Promise<SimState> {
     return (await this.ask(body)) as SimState;
   }
 

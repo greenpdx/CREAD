@@ -277,6 +277,22 @@ impl Wave {
         &self.rows
     }
 
+    /// What is under a point of the plot: the row (not a bit under an
+    /// open bus), the time there (a whole unit, within the run), and the
+    /// top of the row.
+    pub fn place_at(&self, x: f64, y: f64) -> Option<(usize, u64, f64)> {
+        if x < GUTTER {
+            return None;
+        }
+        let line = ((y - AXIS) / ROW).floor();
+        let (row, bit) = self.line_at(y)?;
+        if bit.is_some() {
+            return None;
+        }
+        let time = self.time_at(x).round().clamp(0.0, self.end as f64) as u64;
+        Some((row, time, AXIS + line * ROW))
+    }
+
     pub fn cursor(&self) -> Option<u64> {
         self.cursor
     }

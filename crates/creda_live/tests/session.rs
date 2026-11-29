@@ -899,3 +899,167 @@ fn a_run_of_bits_of_a_wider_signal_has_its_own_history() {
     assert_eq!((changes("a"), changes("mid"), changes("low")), (4, 2, 2));
     assert_eq!(session.value_of("mid").unwrap().to_string(), "010");
 }
+
+/// Every signal at every time from 0 to the end of a session's run.
+fn every_value(session: &Session) -> Vec<Vec<Option<Value>>> {
+    (0..=session.time())
+        .map(|time| session.values_at(time))
+        .collect()
+}
+
+/// An input set from a time in the past: the run played again with it
+/// is the run made by hand with it set then, value for value at every
+/// time, and its steps say so; the steps after it kept; undone, as it
+/// was; refused, nothing changes.
+#[test]
+fn an_input_set_from_a_time_past_is_as_if_set_then() {
+    let project = project("counter");
+    let by_hand = |stop: Option<u64>| {
+        let mut session = Session::new(&project, PowerUp::X).unwrap();
+        session.set_clock("clk", 10).unwrap();
+        session.set_text("rst", "1").unwrap();
+        session.set_text("en", "1").unwrap();
+        session.wait(20).unwrap();
+        session.set_text("rst", "0").unwrap();
+        match stop {
+            Some(at) => {
+                session.wait(at - 20).unwrap();
+                session.set_text("en", "0").unwrap();
+                session.wait(200 - at).unwrap();
+            }
+            None => session.wait(180).unwrap(),
+        }
+        session
+    };
+    let mut session = by_hand(None);
+    let before = session.steps().to_vec();
+    let all_along = every_value(&session);
+    session
+        .set_from(95, "en", creda_live::bench::What::Value(Value::zeros(1)))
+        .unwrap();
+    assert_eq!(session.time(), 200, "played again to where it was");
+    let set_then = by_hand(Some(95));
+    assert_eq!(every_value(&session), every_value(&set_then));
+    assert_eq!(session.steps(), set_then.steps());
+    assert_ne!(every_value(&session), all_along, "and it changed the run");
+    // `q` stops counting at 95.
+    let q = session
+        .signals()
+        .iter()
+        .position(|signal| signal.name == "q")
+        .unwrap();
+    assert_eq!(session.value_at(q, 120), session.value_at(q, 199));
+    assert_ne!(session.value_at(q, 60), session.value_at(q, 90));
+
+    // Set again at the same time: in place of the step there.
+    session
+        .set_from(
+            95,
+            "en",
+            creda_live::bench::What::Value(Value::from_u64(1, 1)),
+        )
+        .unwrap();
+    assert_eq!(
+        session.steps().iter().filter(|step| step.at == 95).count(),
+        1
+    );
+    assert_eq!(
+        every_value(&session),
+        all_along,
+        "set back, the run as it was"
+    );
+
+    // Before a step, which stays: `rst` held from 10, let go at 20 still.
+    session
+        .set_from(
+            10,
+            "rst",
+            creda_live::bench::What::Value(Value::from_u64(1, 1)),
+        )
+        .unwrap();
+    let rst: Vec<u64> = session
+        .steps()
+        .iter()
+        .filter(|step| step.input == "rst")
+        .map(|step| step.at)
+        .collect();
+    assert_eq!(rst, [0, 10, 20]);
+
+    // A step at a time with others: after them, as made then.
+    session
+        .set_from(0, "en", creda_live::bench::What::Value(Value::zeros(1)))
+        .unwrap();
+    let at_zero: Vec<&str> = session
+        .steps()
+        .iter()
+        .filter(|step| step.at == 0)
+        .map(|step| step.input.as_str())
+        .collect();
+    assert_eq!(at_zero, ["clk", "rst", "en"]);
+
+    // The steps as they were, played again: the run as it was.
+    session.play_steps(&before).unwrap();
+    assert_eq!(every_value(&session), all_along);
+
+    // Refused: after the run, too wide, a clock of an odd period; nothing changes.
+    let steps = session.steps().to_vec();
+    for (at, input, what, said) in [
+        (
+            300,
+            "en",
+            creda_live::bench::What::Value(Value::zeros(1)),
+            "300 is after the run, which has reached 200",
+        ),
+        (
+            50,
+            "en",
+            creda_live::bench::What::Value(Value::zeros(4)),
+            "`en` is 1 bits wide and the value is 4",
+        ),
+        (
+            50,
+            "clk",
+            creda_live::bench::What::Clock(7),
+            "a clock's period is an even number",
+        ),
+        (
+            50,
+            "nope",
+            creda_live::bench::What::Value(Value::zeros(1)),
+            "nope",
+        ),
+    ] {
+        let error = session.set_from(at, input, what).unwrap_err();
+        assert!(error.contains(said), "{error}");
+        assert_eq!(session.steps(), steps.as_slice());
+        assert_eq!(every_value(&session), all_along);
+    }
+}
+
+/// An input first given a value after time zero is zero before it when
+/// the run is played again, as it was.
+#[test]
+fn an_input_given_a_value_late_is_zero_before_it_played_again() {
+    let project = project("counter");
+    let mut session = Session::new(&project, PowerUp::X).unwrap();
+    // The clock too only from 30: no edges before it, played again.
+    session.wait(30).unwrap();
+    session.set_clock("clk", 10).unwrap();
+    session.set_text("rst", "1").unwrap();
+    session.wait(20).unwrap();
+    session.set_text("rst", "0").unwrap();
+    session.set_text("en", "1").unwrap();
+    session.wait(100).unwrap();
+    let before = every_value(&session);
+    session
+        .set_from(100, "en", creda_live::bench::What::Value(Value::zeros(1)))
+        .unwrap();
+    session
+        .set_from(
+            100,
+            "en",
+            creda_live::bench::What::Value(Value::from_u64(1, 1)),
+        )
+        .unwrap();
+    assert_eq!(every_value(&session), before);
+}

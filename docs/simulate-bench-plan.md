@@ -1,6 +1,6 @@
 # Plan: inputs set where they are seen, and a testbench written in the page
 
-Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet), V4 done (drawings written as Verilog), V5 done (Verilog made into a netlist without Yosys: elaboration and continuous logic), V6 done (blocks of statements: flops, latches, power-up values), V7 done (memories, `$readmemh`, picorv32, and Verilog imported without Yosys, in the page too). Order: S2.
+Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet), V4 done (drawings written as Verilog), V5 done (Verilog made into a netlist without Yosys: elaboration and continuous logic), V6 done (blocks of statements: flops, latches, power-up values), V7 done (memories, `$readmemh`, picorv32, and Verilog imported without Yosys, in the page too), S2 done (an input set in the waveform, from a time). All done.
 
 Asked for: inputs set on the display, on the sheet and in the waveform; and a testbench
 script written, run and checked in the page. (This is item 1 of `user-list.md`, the
@@ -66,6 +66,33 @@ back as they were and plays again.
 Checked by: Rust: the steps changed and replayed give the same as a run made by hand with
 the value set at t. Browser: a counter's `en` set to 0 from a time in the past: the count
 stops there in the waveform, and the steps (Save bench) have it.
+
+### S2: done
+
+While simulating, a double click on the row of an input of the top in the waveform, on
+the plot, opens a field there: `en from 45`, holding what the input was at that time (a
+clock's period, for a clock), all of it selected. **Enter** gives it that from that time:
+a step at that time (in place of one there for the input), the steps after it kept, and
+the run played again from zero to where it was (`Session::set_from`, `play_steps`); the
+waveform, the sheet and the panel show the new run, and **Save bench** has the step. A
+value refused is said under the field and nothing changes; it waits through a press
+elsewhere, and **Escape** lets it go. **Undo set** in the waveform's bar, or Ctrl+Z with
+the waveform last pressed on, puts the steps back as they were and plays the run again;
+a change made by hand (a value, a clock, a reset, a testbench) leaves nothing to undo.
+The row of an output, or of a net, is not set: the page says only inputs are.
+
+| Check | Where |
+| --- | --- |
+| Set from a time past, the run played again is the run made by hand with the value set then, value for value at every time, and its steps; set back, the run as it was; before a later step, which stays; a step at a time with others after them; an input (a clock too) first given a value late is still zero (no edges) before it; refused (after the run, too wide, an odd period, no such input), nothing changes | `cargo test -p creda_live --test session` |
+| `place_at`: a row and its time; nothing on the gutter, below the rows, on a bit of an open bus | `cargo test -p creda_live --test wave` |
+| `Live`: set and made a clock from a time, the bench with the step, refused with why, undone to the run as it was, nothing to undo after a change by hand | `cargo test -p creda_web` |
+| In a browser, the counter counting ten cycles: `en` set to 0 from 45 by a double click on its row, the count stopped there (3) in the panel and in the waveform, counting before; the bench saved has the step; `2` refused with why, waiting through a press elsewhere, Escape; Undo set, and Ctrl+Z, counting all along again; `q`'s row not set, and why | `web/tests/wave_set.mjs`, in `ci` |
+
+Deliberate breaks: 15. Ten caught at once; one that cannot be reached (the steps played
+again after a refusal, which the checks before make impossible); four missed, each a part
+nothing had: a clock made late playing from zero, a step put before others at its time,
+a bit of an open bus taken for its row, and a refusal let go by a press elsewhere. Each
+added; caught now.
 
 ## A Verilog reader and writer of CReda's own
 

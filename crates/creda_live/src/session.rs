@@ -639,6 +639,94 @@ impl Session {
         self.reset(self.power_up)
     }
 
+    /// The steps made so far, in the order made.
+    pub fn steps(&self) -> &[Step] {
+        &self.log
+    }
+
+    /// The run played again from time zero to where it is now, with
+    /// these steps (in time order) for its inputs in place of its own:
+    /// every input zero until a step gives it something.
+    pub fn play_steps(&mut self, steps: &[Step]) -> Result<(), String> {
+        let until = self.time;
+        for input in &mut self.inputs {
+            input.drive = Drive::Value(Value::zeros(input.width));
+        }
+        self.reset(self.power_up)?;
+        self.log.clear();
+        for step in steps {
+            if step.at < self.time {
+                return Err(format!(
+                    "a step at {} comes after one at {}",
+                    step.at, self.time
+                ));
+            }
+            self.wait(step.at - self.time)?;
+            match &step.what {
+                What::Value(value) => self.set(&step.input, value.clone()),
+                What::Clock(period) => self.set_clock(&step.input, *period),
+            }
+            .map_err(|error| format!("at {}: {error}", step.at))?;
+        }
+        if until > self.time {
+            self.wait(until - self.time)?;
+        }
+        Ok(())
+    }
+
+    /// An input given `what` from time `at` on, as a step there (in place
+    /// of one there for it), the steps after it kept; the run played
+    /// again to where it was. Refused, nothing changes.
+    pub fn set_from(&mut self, at: u64, name: &str, what: What) -> Result<(), String> {
+        if at > self.time {
+            return Err(format!(
+                "{at} is after the run, which has reached {}",
+                self.time
+            ));
+        }
+        let width = self.inputs[self.input(name)?].width;
+        match &what {
+            What::Value(value) if value.width() != width => {
+                return Err(format!(
+                    "`{name}` is {width} bits wide and the value is {}",
+                    value.width()
+                ));
+            }
+            What::Clock(_) if width != 1 => {
+                return Err(format!("`{name}` is {width} bits wide; a clock is one bit"));
+            }
+            What::Clock(period) if *period < 2 || !period.is_multiple_of(2) => {
+                return Err(format!(
+                    "a clock's period is an even number of time units, 2 or more, not {period}"
+                ));
+            }
+            _ => {}
+        }
+        let before = self.log.clone();
+        let mut steps: Vec<Step> = before
+            .iter()
+            .filter(|step| !(step.at == at && step.input == name))
+            .cloned()
+            .collect();
+        let place = steps
+            .iter()
+            .position(|step| step.at > at)
+            .unwrap_or(steps.len());
+        steps.insert(
+            place,
+            Step {
+                at,
+                input: name.to_owned(),
+                what,
+            },
+        );
+        if let Err(error) = self.play_steps(&steps) {
+            self.play_steps(&before)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Everything done so far: played again on the same project, it
     /// gives the same values at every instant.
     pub fn bench(&self) -> Bench {

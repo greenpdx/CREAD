@@ -611,6 +611,12 @@ function key(event: KeyboardEvent) {
     removeProbe();
     return;
   }
+  // With the wave last pressed on, Ctrl+Z takes back an input set there.
+  if (waveFocus && control && !event.shiftKey && event.key === "z" && (sim.value?.undo ?? 0) > 0) {
+    event.preventDefault();
+    undoFrom();
+    return;
+  }
   if (project?.key(event.key, control, event.shiftKey)) {
     event.preventDefault();
     repaint();
@@ -1018,6 +1024,89 @@ function fieldBlurred() {
   if (sheetField.value && !sheetField.value.error) {
     sheetField.value = null;
   }
+}
+
+// ---- an input set in the waveform, from a time ----
+
+/// The field over an input's row in the waveform: which input, from
+/// what time, where, what is typed, why it was refused, and whether it
+/// is a clock's period.
+interface WaveField {
+  name: string;
+  time: number;
+  x: number;
+  y: number;
+  text: string;
+  error: string;
+  clock: boolean;
+}
+const waveField = ref<WaveField | null>(null);
+const waveFieldInput = ref<HTMLInputElement | null>(null);
+
+/// Bits, the most significant first, as they can be typed back.
+function typedBack(bits: string): string {
+  if (bits.length === 1) return bits;
+  if (/[xz]/.test(bits)) return `0b${bits}`;
+  return `0x${BigInt(`0b${bits}`).toString(16)}`;
+}
+
+/// A double click on the plot: on an input's row, the field to set it
+/// from the time there, holding what it was then.
+async function waveTwice(event: MouseEvent) {
+  if (!wave || !simulator || !sim.value) return;
+  const found = wave.place_at(event.offsetX, event.offsetY);
+  if (!found) return;
+  const place = JSON.parse(found) as { probe: string; of: string; name: string; time: number; top: number };
+  const input = sim.value.inputs.find((each) => each.id === place.of);
+  if (!input) {
+    say(`\`${place.name}\` is not an input of the top module: only those are set from a time`, true);
+    return;
+  }
+  const canvas = event.target as HTMLCanvasElement;
+  const then = await simulator.at(place.time);
+  waveField.value = {
+    name: input.name,
+    time: place.time,
+    x: canvas.offsetLeft + event.offsetX,
+    y: canvas.offsetTop + place.top,
+    text: input.clock !== null ? String(input.clock) : typedBack(then[input.id] ?? input.bits ?? "0"),
+    error: "",
+    clock: input.clock !== null,
+  };
+  await nextTick();
+  waveFieldInput.value?.focus();
+  waveFieldInput.value?.select();
+}
+
+/// Enter: the input set from that time, and the run played again; if it
+/// is refused, the field stays, saying why.
+async function commitWaveField() {
+  const field = waveField.value;
+  if (!field) return;
+  try {
+    running.value = false;
+    if (field.clock) {
+      await control({ kind: "clock-from", input: field.name, time: field.time, period: Number(field.text) });
+    } else {
+      await control({ kind: "from", input: field.name, time: field.time, value: field.text });
+    }
+    waveField.value = null;
+  } catch (error) {
+    if (waveField.value === field) {
+      field.error = error instanceof Error ? error.message : String(error);
+      await nextTick();
+      waveFieldInput.value?.focus();
+    }
+  }
+}
+
+function waveFieldBlurred() {
+  if (waveField.value && !waveField.value.error) waveField.value = null;
+}
+
+/// The last input set from a time taken back, the run played again.
+function undoFrom() {
+  void attempt(() => control({ kind: "unfrom" }));
 }
 
 function setPeriod(input: SimInput, event: Event) {
@@ -1668,12 +1757,18 @@ onBeforeUnmount(() => {
             </select>
             <button id="wave-remove" type="button" title="Take the probe away (Delete)" @click="removeProbe">Remove</button>
           </template>
-          <span v-else id="wave-hint">press on a name to select its row, on the plot for the cursor, with Shift for a marker</span>
+          <span v-else id="wave-hint">press on a name to select its row, on the plot for the cursor, with Shift for a marker; double click an input's row to set it from that time</span>
           <span class="spacer" />
+          <button v-if="(sim?.undo ?? 0) > 0" id="wave-undo" type="button" title="Take back the last input set from a time, and play the run again (Ctrl+Z)" @click="undoFrom">Undo set</button>
           <span v-if="waveStatus?.cursor != null" id="wave-cursor">cursor {{ waveStatus.cursor }}<template v-if="waveStatus.marker != null"> · marker {{ waveStatus.marker }} · {{ Math.abs(waveStatus.cursor - waveStatus.marker) }} apart</template></span>
           <button id="wave-fit" type="button" title="Show the whole run, and keep up with it" @click="fitWave">Fit</button>
         </div>
-        <canvas id="waveform" ref="waveCanvas" :data-status="JSON.stringify(waveStatus)" :data-items="waveItems" :data-paint="wavePaint" :data-answer="waveAnswer" :data-answers="waveAnswers" @wheel.prevent="waveWheel" @pointerdown="waveDown" @pointermove="waveMove" @pointerup="waveUp" @pointercancel="waveUp" @contextmenu.prevent />
+        <canvas id="waveform" ref="waveCanvas" :data-status="JSON.stringify(waveStatus)" :data-items="waveItems" :data-paint="wavePaint" :data-answer="waveAnswer" :data-answers="waveAnswers" @wheel.prevent="waveWheel" @pointerdown="waveDown" @pointermove="waveMove" @pointerup="waveUp" @pointercancel="waveUp" @dblclick="waveTwice" @contextmenu.prevent />
+        <form v-if="waveField" id="wave-field" :style="{ left: `${waveField.x}px`, top: `${waveField.y}px` }" :data-input="waveField.name" :data-time="waveField.time" @submit.prevent="commitWaveField">
+          <label for="wave-field-value">{{ waveField.name }} from {{ waveField.time }}<span v-if="waveField.clock" class="note"> · a clock: its period</span></label>
+          <input id="wave-field-value" ref="waveFieldInput" v-model="waveField.text" spellcheck="false" autocomplete="off" :title="waveField.clock ? 'The period from this time, an even number of time units; Enter sets it, Escape leaves it' : 'The value from this time: a number, 0x hex, 0b binary, or x; Enter sets it and plays the run again, Escape leaves it'" @input="waveField.error = ''" @keydown.escape.prevent="waveField = null" @blur="waveFieldBlurred" />
+          <p v-if="waveField.error" id="wave-field-error">{{ waveField.error }}</p>
+        </form>
       </div>
     </div>
     <Testbench v-if="benchOpen" :get="() => project" :version="benchVersion" :result="benchResult" :busy="benchBusy" @run="(name, text) => attempt(() => runBench(name, text))" @goto="benchAt" @changed="benchChanged" @close="benchOpen = false" />
@@ -1872,6 +1967,29 @@ aside {
   width: 9rem;
   font-family: ui-monospace, monospace;
 }
+#wave-field {
+  position: absolute;
+  z-index: 6;
+  transform: translate(-50%, 0);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid #388bfd;
+  border-radius: 5px;
+  background: #0d1117;
+  font-size: 0.8rem;
+  box-shadow: 0 4px 12px #0008;
+}
+#wave-field input {
+  width: 9rem;
+  font-family: ui-monospace, monospace;
+}
+#wave-field-error {
+  margin: 0;
+  max-width: 14rem;
+  color: #f85149;
+}
 #sheet-field-error {
   margin: 0;
   max-width: 14rem;
@@ -2031,6 +2149,7 @@ aside {
 }
 /* Whole pixels tall, so that both canvases are. */
 #wave {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;

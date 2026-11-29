@@ -173,6 +173,17 @@ impl Wave {
     /// A short account of the wave, as JSON: the time at the left edge
     /// and pixels to a time unit, the cursor and the marker, the probe
     /// selected, and each row with its value at the cursor.
+    /// What is under a point of the plot, as JSON: the probe, what it is
+    /// on, the time there and the top of its row; none off a row.
+    pub fn place_at(&self, x: f64, y: f64) -> Option<String> {
+        let (row, time, top) = self.view.place_at(x, y)?;
+        let row = &self.view.rows()[row];
+        Some(
+            json!({"probe": row.probe, "of": row.of, "name": row.name, "time": time, "top": top})
+                .to_string(),
+        )
+    }
+
     pub fn status(&self) -> String {
         self.status_json().to_string()
     }

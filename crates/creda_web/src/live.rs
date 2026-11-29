@@ -40,6 +40,9 @@ pub struct Live {
     /// What a run of that machine has been through, kept from one look
     /// at the history to the next.
     cover: std::cell::RefCell<Option<creda_live::cover::Cover>>,
+    /// The steps as they were before each input set from a time past,
+    /// the last last: to undo them by.
+    undo: Vec<Vec<creda_live::bench::Step>>,
 }
 
 impl Live {
@@ -69,6 +72,7 @@ impl Live {
             look: Vec::new(),
             project,
             cover: std::cell::RefCell::new(None),
+            undo: Vec::new(),
         })
     }
 
@@ -100,6 +104,7 @@ impl Live {
         });
         self.session = run.session;
         *self.cover.borrow_mut() = None;
+        self.undo.clear();
         Ok(answer.to_string())
     }
 
@@ -141,6 +146,7 @@ impl Live {
     /// an instant of its own in the history.
     pub fn set(&mut self, input: &str, text: &str) -> Result<(), String> {
         self.session.set_text(input, text)?;
+        self.undo.clear();
         if self.session.next_edge().is_none() {
             self.session.wait(1)?;
         }
@@ -149,7 +155,46 @@ impl Live {
 
     /// Makes a one bit input a clock of this period, low now.
     pub fn clock(&mut self, input: &str, period: u64) -> Result<(), String> {
+        self.undo.clear();
         self.session.set_clock(input, period)
+    }
+
+    /// An input given a value, from text, from a time already run: the
+    /// run played again with it, to where it was.
+    pub fn set_from(&mut self, input: &str, at: u64, text: &str) -> Result<(), String> {
+        let width = self
+            .session
+            .inputs()
+            .iter()
+            .find(|each| each.name == input)
+            .map(|each| each.width)
+            .ok_or_else(|| format!("there is no input `{input}`"))?;
+        let value = creda_live::bench::parse_value(text, width)?;
+        self.from(at, input, creda_live::bench::What::Value(value))
+    }
+
+    /// An input made a clock from a time already run.
+    pub fn clock_from(&mut self, input: &str, at: u64, period: u64) -> Result<(), String> {
+        self.from(at, input, creda_live::bench::What::Clock(period))
+    }
+
+    fn from(&mut self, at: u64, input: &str, what: creda_live::bench::What) -> Result<(), String> {
+        let before = self.session.steps().to_vec();
+        self.session.set_from(at, input, what)?;
+        self.undo.push(before);
+        *self.cover.borrow_mut() = None;
+        Ok(())
+    }
+
+    /// The last input set from a time past taken back: the steps as they
+    /// were, played again. False if there is none.
+    pub fn undo_from(&mut self) -> Result<bool, String> {
+        let Some(steps) = self.undo.pop() else {
+            return Ok(false);
+        };
+        self.session.play_steps(&steps)?;
+        *self.cover.borrow_mut() = None;
+        Ok(true)
     }
 
     /// Moves to the next edge of any clock, `edges` times.
@@ -174,6 +219,7 @@ impl Live {
     /// and clocks as they are.
     pub fn restart(&mut self, zero: bool) -> Result<(), String> {
         let power_up = if zero { PowerUp::Zero } else { PowerUp::X };
+        self.undo.clear();
         self.session.reset(power_up)
     }
 
@@ -306,6 +352,8 @@ impl Live {
             "look": self.look.join("/"),
             "inputs": inputs,
             "outputs": outputs,
+            // How many inputs set from a time past there are to undo.
+            "undo": self.undo.len(),
         })
     }
 }
@@ -336,6 +384,23 @@ impl Live {
     }
 
     /// Makes a one bit input a clock of this period.
+    /// An input given a value from a time already run; see
+    /// [`Live::set_from`].
+    pub fn set_input_from(&mut self, input: &str, time: f64, text: &str) -> Result<(), JsError> {
+        self.set_from(input, time as u64, text)
+            .map_err(|error| JsError::new(&error))
+    }
+
+    pub fn set_clock_from(&mut self, input: &str, time: f64, period: u32) -> Result<(), JsError> {
+        self.clock_from(input, time as u64, u64::from(period))
+            .map_err(|error| JsError::new(&error))
+    }
+
+    /// Takes back the last input set from a time past.
+    pub fn undo_set_from(&mut self) -> Result<bool, JsError> {
+        self.undo_from().map_err(|error| JsError::new(&error))
+    }
+
     pub fn set_clock(&mut self, input: &str, period: u32) -> Result<(), JsError> {
         self.clock(input, u64::from(period))
             .map_err(|error| JsError::new(&error))
@@ -504,6 +569,54 @@ mod tests {
             "the top module has no input `y`"
         );
         assert_eq!(live.state_json(), before);
+    }
+
+    #[test]
+    fn an_input_set_from_a_time_past_is_played_again_and_undone() {
+        let mut live = Live::open(&files("counter"), false, &[]).unwrap();
+        live.clock("clk", 10).unwrap();
+        live.set("en", "1").unwrap();
+        live.cycles(20).unwrap();
+        let before = live.vcd_text().unwrap();
+        let bench = live.bench_text();
+        assert_eq!(live.state_json()["undo"], 0);
+        live.set_from("en", 105, "0").unwrap();
+        let state = live.state_json();
+        assert_eq!(
+            (state["time"].clone(), state["undo"].clone()),
+            (json!(200), json!(1))
+        );
+        assert_ne!(live.vcd_text().unwrap(), before);
+        assert!(
+            live.bench_text()
+                .contains("Step(at: 105, input: \"en\", value: \"0\")"),
+            "{}",
+            live.bench_text()
+        );
+        // A clock from a time, too.
+        live.clock_from("clk", 150, 20).unwrap();
+        assert_eq!(live.state_json()["undo"], 2);
+        // Refused: why, and nothing changes.
+        let now = live.vcd_text().unwrap();
+        assert_eq!(
+            live.set_from("en", 105, "2").unwrap_err(),
+            "`2` does not fit in 1 bits"
+        );
+        assert_eq!(
+            live.set_from("nope", 105, "0").unwrap_err(),
+            "there is no input `nope`"
+        );
+        assert_eq!(live.vcd_text().unwrap(), now);
+        // Undone, one and then the other: as it was.
+        assert!(live.undo_from().unwrap());
+        assert!(live.undo_from().unwrap());
+        assert!(!live.undo_from().unwrap());
+        assert_eq!(live.vcd_text().unwrap(), before);
+        assert_eq!(live.bench_text(), bench);
+        // Another change made by hand: nothing left to undo.
+        live.set_from("en", 105, "0").unwrap();
+        live.set("en", "1").unwrap();
+        assert_eq!(live.state_json()["undo"], 0);
     }
 
     #[test]

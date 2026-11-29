@@ -401,3 +401,39 @@ fn a_request_and_its_answer_cross_as_json() {
     // A screen of five rows is a few kilobytes, however long the run.
     assert!(back.len() < 20_000, "{}", back.len());
 }
+
+/// What is under a point of the plot, for an input set there from a
+/// time: a row and the time; nothing on the gutter, a bit of an open bus,
+/// or below the rows.
+#[test]
+fn a_place_on_the_plot_is_a_row_and_a_time() {
+    let session = counter();
+    let mut wave = wave();
+    refresh(&mut wave, &session);
+    // The whole run in view.
+    wave.fit();
+    refresh(&mut wave, &session);
+    let row = |number: f64| AXIS + ROW * (number + 0.5);
+    let (from, scale) = wave.view();
+    let x = |time: f64| GUTTER + (time - from) * scale;
+    let (number, time, top) = wave.place_at(x(40.2), row(1.0)).unwrap();
+    assert_eq!(
+        (wave.rows()[number].name.as_str(), time, top),
+        ("en", 40, AXIS + ROW)
+    );
+    assert_eq!(wave.place_at(GUTTER - 5.0, row(1.0)), None, "the gutter");
+    assert_eq!(wave.place_at(x(40.0), row(30.0)), None, "below the rows");
+    // `q` opened: the line under it is a bit of it, not a row.
+    wave.pointer_down(6.0, row(2.0), false);
+    wave.pointer_up(6.0, row(2.0));
+    assert!(wave.rows()[2].open);
+    assert_eq!(
+        wave.place_at(x(40.0), row(3.0)),
+        None,
+        "a bit of an open bus"
+    );
+    assert_eq!(
+        wave.place_at(x(40.0), row(2.0)).map(|(number, ..)| number),
+        Some(2)
+    );
+}
