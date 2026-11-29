@@ -3,30 +3,69 @@
 
 use std::path::{Path, PathBuf};
 
-use creda_flow::{Job, Server};
+use creda_flow::{Filter, Job, Server};
 use serde_json::Value;
 
 /// Whether the server answers, and what it has run.
 pub fn doctor(server: &Server) -> Result<(), String> {
     println!("server: {}", server.url);
-    if !server.health()? {
-        return Err(format!("{} answers, but says it is not well", server.url));
-    }
-    println!("health: ok");
-    let jobs = server.jobs()?;
-    let count = |status: &str| jobs.iter().filter(|job| job.status == status).count();
+    let runs = server.runs(&Filter::default())?;
+    println!("answers: ok");
+    let count = |status: &str| runs.iter().filter(|run| run.status == status).count();
     println!(
-        "jobs: {} ({} succeeded, {} failed, {} running, {} queued)",
-        jobs.len(),
+        "runs: {} ({} succeeded, {} failed, {} running, {} queued)",
+        runs.len(),
         count("succeeded"),
         count("failed"),
         count("running"),
         count("queued")
     );
-    if let Some(last) = jobs.first() {
-        println!("newest: {} {}", last.id, last.status);
+    if let Some(last) = runs.first() {
+        println!("newest: {} {} {}", last.id, last.status, last.name);
     }
     Ok(())
+}
+
+/// The runs the server has, newest first, one a line.
+pub fn runs(server: &Server, filter: &Filter) -> Result<(), String> {
+    for run in server.runs(filter)? {
+        let cells = run
+            .metrics
+            .get("design__instance__count__stdcell")
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        println!(
+            "{}  {:<9}  {:<12} {:<20} {:<8} {:>6}  {:>5} cells",
+            run.id,
+            run.status,
+            run.design_name,
+            run.name,
+            run.pdk,
+            run.runtime_s.map_or(String::new(), |s| format!("{s:.0}s")),
+            cells
+        );
+    }
+    Ok(())
+}
+
+/// The files of a run, with their sizes.
+pub fn files(server: &Server, id: &str, prefix: &str) -> Result<(), String> {
+    for file in server.files(id, prefix)? {
+        println!("{:>10}  {}", file.size, file.path);
+    }
+    Ok(())
+}
+
+/// One file of a run, to standard output or to a file.
+pub fn get(server: &Server, id: &str, path: &str, out: Option<&Path>) -> Result<(), String> {
+    let data = server.file(id, path)?;
+    match out {
+        Some(out) => {
+            std::fs::write(out, &data).map_err(|error| format!("{}: {error}", out.display()))
+        }
+        None => std::io::Write::write_all(&mut std::io::stdout(), &data)
+            .map_err(|error| error.to_string()),
+    }
 }
 
 /// A job from a job file, as the server takes it (`design_name`,
@@ -38,6 +77,7 @@ pub struct Request {
     pub top: Option<String>,
     pub set: Vec<String>,
     pub pdk: Option<String>,
+    pub name: Option<String>,
 }
 
 fn job_of(request: &Request) -> Result<Job, String> {
@@ -64,6 +104,7 @@ fn job_of(request: &Request) -> Result<Job, String> {
             job.config = config.clone();
         }
         job.pdk = value.get("pdk").and_then(Value::as_str).map(str::to_owned);
+        job.name = value.get("name").and_then(Value::as_str).map(str::to_owned);
     }
     for path in &request.files {
         let name = path
@@ -88,6 +129,7 @@ fn job_of(request: &Request) -> Result<Job, String> {
     if request.pdk.is_some() {
         job.pdk = request.pdk.clone();
     }
+    job.name = request.name.clone().or_else(|| job.name.take());
     if job.design_name.is_empty() {
         return Err("which module is the top? name it with --top".to_owned());
     }
@@ -109,7 +151,7 @@ pub fn run(server: &Server, request: &Request, out: &Path, quiet: bool) -> Resul
     let job = job_of(request)?;
     let id = server.submit(&job)?;
     println!(
-        "job {id}: {} on {}, {} file(s)",
+        "run {id}: {} on {}, {} file(s)",
         job.design_name,
         job.pdk.as_deref().unwrap_or("the server's PDK"),
         job.files.len()
@@ -125,23 +167,19 @@ pub fn run(server: &Server, request: &Request, out: &Path, quiet: bool) -> Resul
         }
     })?;
     let status = server.status(&id)?;
-    println!("job {id}: {}", status.status);
+    println!("run {id}: {}", status.status);
     let folder = out.join(&id);
-    match server.archive(&id) {
+    // The results and the reports, file by file: `final/` as LibreLane
+    // leaves it, under the run's project.
+    match server.take(&id, &["project/runs/run/final/", "reports/"]) {
         Ok(entries) => {
             let written = creda_flow::unpack(&entries, &folder)?;
             println!("results: {} files in {}", written.len(), folder.display());
-            for wanted in [
-                "final/gds",
-                "final/nl",
-                "final/render",
-                "final/metrics.json",
-            ] {
-                if let Some(path) = written.iter().find(|path| {
-                    path.strip_prefix(&folder)
-                        .is_ok_and(|path| path.starts_with(wanted))
-                }) {
-                    println!("  {}", path.display());
+            // The key results, where the server says they are.
+            let outputs = server.outputs(&id).unwrap_or_default();
+            for key in ["gds", "netlist", "render", "metrics"] {
+                if let Some(path) = outputs.get(key).and_then(Value::as_str) {
+                    println!("  {key:<8} {}", folder.join(path).display());
                 }
             }
         }
@@ -149,7 +187,7 @@ pub fn run(server: &Server, request: &Request, out: &Path, quiet: bool) -> Resul
     }
     if status.status != "succeeded" {
         return Err(format!(
-            "job {id} {}: {}",
+            "run {id} {}: {}",
             status.status,
             status.error.unwrap_or_default()
         ));
@@ -160,6 +198,6 @@ pub fn run(server: &Server, request: &Request, out: &Path, quiet: bool) -> Resul
         println!("clean: no DRC, LVS or antenna errors, and timing met");
         Ok(())
     } else {
-        Err(format!("job {id} is not clean: {}", wrong.join("; ")))
+        Err(format!("run {id} is not clean: {}", wrong.join("; ")))
     }
 }

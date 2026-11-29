@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { Project, Wave, version } from "../pkg/creda_web.js";
+import Flow from "./Flow.vue";
 import { type SimInput, type SimState, Simulator } from "./sim";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
 
@@ -93,6 +94,10 @@ const SHORTCUTS: [string, string][] = [
 
 const canvas = ref<HTMLCanvasElement | null>(null);
 const zipInput = ref<HTMLInputElement | null>(null);
+// The Flow view, over the sheet: the LibreLane server's runs. `?flow=URL`
+// opens it on that server.
+const flowServer = new URLSearchParams(location.search).get("flow") ?? "";
+const flowOpen = ref(flowServer !== "");
 const drawn = ref(false);
 const zoom = ref(0);
 const origin = ref<[number, number]>([0, 0]);
@@ -1308,9 +1313,11 @@ onBeforeUnmount(() => {
     <button id="undo" type="button" title="Undo (Ctrl+Z)" :disabled="!status?.canUndo" @click="act('undo')">Undo</button>
     <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
     <button id="fit" type="button" title="Show everything (F)" @click="act('fit')">Fit</button>
+    <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="The LibreLane server: runs, their logs, results and files" @click="flowOpen = !flowOpen">Flow</button>
     <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
   </header>
   <main>
+    <Flow v-if="flowOpen" :server="flowServer" @close="flowOpen = false" />
     <aside id="left">
       <section id="modules">
         <h2>Modules</h2>
@@ -1632,6 +1639,7 @@ button:hover {
   border-color: #6e7f91;
 }
 main {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;

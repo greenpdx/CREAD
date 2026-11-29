@@ -1,8 +1,15 @@
 //! A client of the LibreLane server (see `docs/librelane-server-api.md`):
-//! a job sent, its status and log followed, its results taken back and
-//! unpacked. The server runs the flow; nothing of LibreLane is here.
+//! a run sent, its status and log followed, its files listed and taken
+//! back. The server runs the flow; nothing of LibreLane is here.
+//!
+//! The server's seven own calls (runs listed, a run sent, its status, its
+//! log, its files listed, one file read, a run deleted), and three of its
+//! shortcuts, for what they know that the client should not have to:
+//! `outputs`, where the key results are (not searched for among a
+//! thousand paths); `netlist`, whatever the design is called; and `sdf`,
+//! a corner by its parts, not by a folder name made up here. Everything
+//! else a run made is a file of the run, read the one way.
 
-pub mod archive;
 pub mod http;
 
 use std::collections::BTreeMap;
@@ -21,22 +28,28 @@ pub struct Server {
     pub token: Option<String>,
 }
 
-/// A job to send: the top module, its files by flat name, LibreLane's
-/// config keys, and the PDK.
+/// A run to send: the top module, its files by flat name, LibreLane's
+/// config keys, the PDK, and a name for it.
 #[derive(Clone, Debug, Default)]
 pub struct Job {
     pub design_name: String,
+    pub name: Option<String>,
     pub files: BTreeMap<String, String>,
     pub config: serde_json::Map<String, Value>,
     pub pdk: Option<String>,
 }
 
-/// What the server says of a job.
-#[derive(Clone, Debug)]
+/// What the server says of a run.
+#[derive(Clone, Debug, Default)]
 pub struct Status {
     pub id: String,
     /// `queued`, `running`, `succeeded` or `failed`.
     pub status: String,
+    pub design_name: String,
+    pub name: String,
+    pub pdk: String,
+    pub runtime_s: Option<f64>,
+    pub size_bytes: Option<u64>,
     pub metrics: BTreeMap<String, Value>,
     pub error: Option<String>,
 }
@@ -45,6 +58,32 @@ impl Status {
     pub fn finished(&self) -> bool {
         self.status == "succeeded" || self.status == "failed"
     }
+}
+
+/// Which runs to list: each filter is left out when empty.
+#[derive(Clone, Debug, Default)]
+pub struct Filter {
+    pub design: String,
+    pub user: String,
+    pub status: String,
+    pub name: String,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+/// A file of a run: its path in the run, its size and when it was written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    pub path: String,
+    pub size: u64,
+    pub mtime: f64,
+}
+
+/// A file taken back: its path and contents.
+#[derive(Debug, PartialEq)]
+pub struct Entry {
+    pub path: String,
+    pub data: Vec<u8>,
 }
 
 /// The metrics a run is judged by, in order, with how each is said.
@@ -62,20 +101,29 @@ pub const SUMMARY: [(&str, &str); 11] = [
     ("antenna__violating__nets", "antenna violations"),
 ];
 
-/// The metrics said plainly, one a line.
-pub fn summary(metrics: &BTreeMap<String, Value>) -> String {
-    let mut out = String::new();
-    for (key, said) in SUMMARY {
-        if let Some(value) = metrics.get(key) {
+/// The metrics a run is judged by that it has, each said and its value
+/// written out.
+pub fn summary_rows(metrics: &BTreeMap<String, Value>) -> Vec<(&'static str, String)> {
+    SUMMARY
+        .iter()
+        .filter_map(|&(key, said)| {
+            let value = metrics.get(key)?;
             let value = match value.as_f64() {
                 Some(number) if number != 0.0 && number.abs() < 0.01 => format!("{number:.3e}"),
                 Some(number) if number.fract() != 0.0 => format!("{number:.4}"),
                 _ => value.to_string(),
             };
-            out.push_str(&format!("  {said:<24} {value}\n"));
-        }
-    }
-    out
+            Some((said, value))
+        })
+        .collect()
+}
+
+/// The metrics said plainly, one a line.
+pub fn summary(metrics: &BTreeMap<String, Value>) -> String {
+    summary_rows(metrics)
+        .iter()
+        .map(|(said, value)| format!("  {said:<24} {value}\n"))
+        .collect()
 }
 
 /// Whether a run is clean: no DRC, LVS or antenna errors, and timing met.
@@ -102,6 +150,20 @@ pub fn clean(metrics: &BTreeMap<String, Value>) -> Vec<String> {
         }
     }
     wrong
+}
+
+/// Text as it may stand in a URL: letters, digits and `-._~` as they are,
+/// `/` too where `slashes` says so, every other byte as `%XX`.
+pub fn escape(text: &str, slashes: bool) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) || (slashes && byte == b'/') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 impl Server {
@@ -141,40 +203,50 @@ impl Server {
             )
         })?;
         if response.status >= 400 {
-            let error = value
-                .get("error")
-                .and_then(Value::as_str)
-                .map_or_else(|| response.text(), str::to_owned);
-            return Err(format!("{path}: {} {error}", response.status));
+            return Err(format!("{path}: {}", said(response.status, &value)));
         }
         Ok(value)
     }
 
-    /// Whether the server answers.
-    pub fn health(&self) -> Result<bool, String> {
-        Ok(self
-            .json("GET", "/healthz", &[])?
-            .get("ok")
-            .and_then(Value::as_bool)
-            .unwrap_or(false))
-    }
-
-    /// The jobs it has, newest first.
-    pub fn jobs(&self) -> Result<Vec<Status>, String> {
-        match self.json("GET", "/api/jobs", &[])? {
-            Value::Array(jobs) => Ok(jobs.iter().map(status_of).collect()),
-            other => Err(format!("/api/jobs: not a list: {other}")),
+    /// The runs it has, newest first, those the filter lets through.
+    pub fn runs(&self, filter: &Filter) -> Result<Vec<Status>, String> {
+        let mut query = Vec::new();
+        for (key, value) in [
+            ("design", &filter.design),
+            ("user", &filter.user),
+            ("status", &filter.status),
+            ("name", &filter.name),
+        ] {
+            if !value.is_empty() {
+                query.push(format!("{key}={}", escape(value, false)));
+            }
+        }
+        for (key, value) in [("limit", filter.limit), ("offset", filter.offset)] {
+            if let Some(value) = value {
+                query.push(format!("{key}={value}"));
+            }
+        }
+        let mut path = "/api/runs".to_owned();
+        if !query.is_empty() {
+            path = format!("{path}?{}", query.join("&"));
+        }
+        match self.json("GET", &path, &[])? {
+            Value::Array(runs) => Ok(runs.iter().map(status_of).collect()),
+            other => Err(format!("/api/runs: not a list: {other}")),
         }
     }
 
-    /// Sends a job; its id.
+    /// Sends a run; its id.
     pub fn submit(&self, job: &Job) -> Result<String, String> {
         let mut body =
             json!({"design_name": job.design_name, "files": job.files, "config": job.config});
         if let Some(pdk) = &job.pdk {
             body["pdk"] = json!(pdk);
         }
-        let reply = self.json("POST", "/api/jobs", body.to_string().as_bytes())?;
+        if let Some(name) = &job.name {
+            body["name"] = json!(name);
+        }
+        let reply = self.json("POST", "/api/runs", body.to_string().as_bytes())?;
         reply
             .get("id")
             .and_then(Value::as_str)
@@ -185,16 +257,22 @@ impl Server {
     pub fn status(&self, id: &str) -> Result<Status, String> {
         Ok(status_of(&self.json(
             "GET",
-            &format!("/api/jobs/{id}"),
+            &format!("/api/runs/{}", escape(id, false)),
             &[],
         )?))
     }
 
-    /// Follows a job's log, each line given to `each`, until the job ends.
+    /// Deletes a finished run.
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        self.json("DELETE", &format!("/api/runs/{}", escape(id, false)), &[])
+            .map(|_| ())
+    }
+
+    /// Follows a run's log, each line given to `each`, until the run ends.
     pub fn follow(&self, id: &str, mut each: impl FnMut(&str)) -> Result<(), String> {
-        let mut path = format!("/api/jobs/{id}/log");
+        let mut path = format!("/api/runs/{}/log", escape(id, false));
         if let Some(token) = &self.token {
-            path.push_str(&format!("?token={token}"));
+            path.push_str(&format!("?token={}", escape(token, false)));
         }
         let mut ending = false;
         let status = http::lines(&self.url(&path), &self.headers(), |line| {
@@ -217,23 +295,112 @@ impl Server {
         Ok(())
     }
 
-    /// The results of a finished job, its archive's files.
-    pub fn archive(&self, id: &str) -> Result<Vec<archive::Entry>, String> {
-        let response = http::request(
-            &self.url(&format!("/api/jobs/{id}/archive")),
-            "GET",
-            &self.headers(),
-            &[],
-        )?;
-        if response.status != 200 {
-            return Err(format!(
-                "the archive of {id}: the server answered {}: {}",
-                response.status,
-                response.text().trim()
-            ));
+    /// The files of a run, those under `prefix` if it is not empty.
+    pub fn files(&self, id: &str, prefix: &str) -> Result<Vec<File>, String> {
+        let mut path = format!("/api/runs/{}/files", escape(id, false));
+        if !prefix.is_empty() {
+            path.push_str(&format!("?prefix={}", escape(prefix, false)));
         }
-        archive::untar(&archive::gunzip(&response.body)?)
+        let listed = self.json("GET", &path, &[])?;
+        let listed = listed
+            .as_array()
+            .or_else(|| listed.get("files").and_then(Value::as_array))
+            .ok_or_else(|| format!("{path}: not a list of files"))?;
+        Ok(listed
+            .iter()
+            .filter_map(|file| {
+                Some(File {
+                    path: file.get("path")?.as_str()?.to_owned(),
+                    size: file.get("size").and_then(Value::as_u64).unwrap_or(0),
+                    mtime: file.get("mtime").and_then(Value::as_f64).unwrap_or(0.0),
+                })
+            })
+            .collect())
     }
+
+    /// One file of a run.
+    pub fn file(&self, id: &str, path: &str) -> Result<Vec<u8>, String> {
+        self.bytes(
+            &format!(
+                "/api/runs/{}/files/{}",
+                escape(id, false),
+                escape(path, true)
+            ),
+            id,
+        )
+        .map_err(|error| format!("`{path}`: {error}"))
+    }
+
+    /// Where a run's key results are: `netlist`, `powered_netlist`, `gds`,
+    /// `def`, `lef`, `odb`, `sdc`, `metrics`, `render` as paths in the
+    /// run, and `sdf`, `lib`, `spef` as lists of corners, each with its
+    /// `path`.
+    pub fn outputs(&self, id: &str) -> Result<Value, String> {
+        self.json(
+            "GET",
+            &format!("/api/runs/{}/outputs", escape(id, false)),
+            &[],
+        )
+    }
+
+    /// The final gate-level netlist, with power pins if `powered`.
+    pub fn netlist(&self, id: &str, powered: bool) -> Result<Vec<u8>, String> {
+        let query = if powered { "?powered=true" } else { "" };
+        self.bytes(
+            &format!("/api/runs/{}/netlist{query}", escape(id, false)),
+            id,
+        )
+    }
+
+    /// The SDF of one corner: `rc` of `nom`, `min` or `max`, `process` of
+    /// `tt`, `ss` or `ff`.
+    pub fn sdf(&self, id: &str, rc: &str, process: &str) -> Result<Vec<u8>, String> {
+        self.bytes(
+            &format!(
+                "/api/runs/{}/sdf?rc={}&process={}",
+                escape(id, false),
+                escape(rc, false),
+                escape(process, false)
+            ),
+            id,
+        )
+    }
+
+    fn bytes(&self, path: &str, id: &str) -> Result<Vec<u8>, String> {
+        let response = http::request(&self.url(path), "GET", &self.headers(), &[])?;
+        if response.status != 200 {
+            let error = serde_json::from_slice(&response.body)
+                .map(|value: Value| said(response.status, &value))
+                .unwrap_or_else(|_| format!("{} {}", response.status, response.text().trim()));
+            return Err(format!("{path} of {id}: {error}"));
+        }
+        Ok(response.body)
+    }
+
+    /// The files of a run under each of `prefixes`, taken back one by one.
+    pub fn take(&self, id: &str, prefixes: &[&str]) -> Result<Vec<Entry>, String> {
+        let mut entries = Vec::new();
+        for prefix in prefixes {
+            for file in self.files(id, prefix)? {
+                let data = self.file(id, &file.path)?;
+                entries.push(Entry {
+                    path: file.path,
+                    data,
+                });
+            }
+        }
+        Ok(entries)
+    }
+}
+
+/// An error as the server says it: its status and its `error`, or the
+/// whole answer.
+fn said(status: u16, value: &Value) -> String {
+    let error = value
+        .get("error")
+        .and_then(Value::as_str)
+        .map_or_else(|| value.to_string(), str::to_owned);
+    format!("{status} {error}")
 }
 
 fn status_of(value: &Value) -> Status {
@@ -241,6 +408,11 @@ fn status_of(value: &Value) -> Status {
     Status {
         id: text("id").unwrap_or_default(),
         status: text("status").unwrap_or_default(),
+        design_name: text("design_name").unwrap_or_default(),
+        name: text("name").unwrap_or_default(),
+        pdk: text("pdk").unwrap_or_default(),
+        runtime_s: value.get("runtime_s").and_then(Value::as_f64),
+        size_bytes: value.get("size_bytes").and_then(Value::as_u64),
         metrics: value
             .get("metrics")
             .and_then(Value::as_object)
@@ -255,9 +427,9 @@ fn status_of(value: &Value) -> Status {
     }
 }
 
-/// Writes the files of an archive under `folder`; the paths written. A
-/// path that would leave the folder is refused.
-pub fn unpack(entries: &[archive::Entry], folder: &Path) -> Result<Vec<PathBuf>, String> {
+/// Writes files taken back under `folder`; the paths written. A path that
+/// would leave the folder is refused.
+pub fn unpack(entries: &[Entry], folder: &Path) -> Result<Vec<PathBuf>, String> {
     let mut written = Vec::new();
     for entry in entries {
         let relative = Path::new(&entry.path);
@@ -267,7 +439,7 @@ pub fn unpack(entries: &[archive::Entry], folder: &Path) -> Result<Vec<PathBuf>,
                 .any(|part| matches!(part, std::path::Component::ParentDir))
         {
             return Err(format!(
-                "the archive's `{}` would be written outside {}",
+                "`{}` would be written outside {}",
                 entry.path,
                 folder.display()
             ));
@@ -329,5 +501,15 @@ mod tests {
                 "timing__setup__ws is -0.25, timing not met"
             ]
         );
+    }
+
+    #[test]
+    fn text_escaped_for_a_url() {
+        assert_eq!(escape("a b/c&d=é", false), "a%20b%2Fc%26d%3D%C3%A9");
+        assert_eq!(
+            escape("project/runs/run/final/gds/top.gds", true),
+            "project/runs/run/final/gds/top.gds"
+        );
+        assert_eq!(escape("x?y#z", true), "x%3Fy%23z");
     }
 }

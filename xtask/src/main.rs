@@ -189,15 +189,17 @@ fn flow() -> Result<()> {
     let id = text
         .lines()
         .next()
-        .and_then(|line| line.strip_prefix("job "))
+        .and_then(|line| line.strip_prefix("run "))
         .and_then(|rest| rest.split(':').next())
-        .ok_or("flow: no job id")?;
+        .ok_or("flow: no run id")?;
     let folder = out.join(id);
     for wanted in [
-        "final/gds/top.gds",
-        "final/nl/top.nl.v",
-        "final/render/top.png",
-        "final/metrics.json",
+        "project/runs/run/final/gds/top.gds",
+        "project/runs/run/final/nl/top.nl.v",
+        "project/runs/run/final/render/top.png",
+        "project/runs/run/final/metrics.json",
+        "reports/synthesis/stat.rpt",
+        "reports/timing/summary.rpt",
     ] {
         if !folder.join(wanted).is_file() {
             return Err(format!("flow: the adder's results have no {wanted}"));
@@ -208,6 +210,33 @@ fn flow() -> Result<()> {
         .any(|line| line.split_whitespace().collect::<Vec<_>>() == ["cells", "124"])
     {
         return Err("flow: the adder is not 124 cells, as it was".to_owned());
+    }
+    // The run in the server's list, and one file read the one way, the
+    // same as the one taken back with the rest.
+    let runs = creda(&[
+        OsStr::new("flow"),
+        OsStr::new("runs"),
+        OsStr::new("--limit"),
+        OsStr::new("20"),
+    ])?;
+    if !String::from_utf8_lossy(&runs.stdout)
+        .lines()
+        .any(|line| line.starts_with(id))
+    {
+        return Err(format!("flow: run {id} is not in the server's list"));
+    }
+    let report = "reports/synthesis/stat.rpt";
+    let got = creda(&[
+        OsStr::new("flow"),
+        OsStr::new("get"),
+        OsStr::new(id),
+        OsStr::new(report),
+    ])?;
+    if !got.status.success() || got.stdout != std::fs::read(folder.join(report)).unwrap_or_default()
+    {
+        return Err(format!(
+            "flow: `{report}` read alone is not the one taken back"
+        ));
     }
     println!(
         "flow: the adder hardened, clean, 124 cells, its results in {}",
@@ -581,6 +610,8 @@ fn web() -> Result<()> {
     run(Command::new("node").arg("tests/menu.mjs").current_dir(&app))?;
     println!("web: the ALU in a browser");
     run(Command::new("node").arg("tests/alu.mjs").current_dir(&app))?;
+    println!("web: the Flow view against a stand-in LibreLane server, in a browser");
+    run(Command::new("node").arg("tests/flow.mjs").current_dir(&app))?;
     println!("web: a memory and its file in a browser");
     run(Command::new("node")
         .arg("tests/memory.mjs")

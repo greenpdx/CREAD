@@ -238,7 +238,6 @@ dependencies = [
 name = "creda_flow"
 version = "0.1.0"
 dependencies = [
- "miniz_oxide",
  "serde_json",
 ]
 
@@ -301,6 +300,7 @@ name = "creda_web"
 version = "0.1.0"
 dependencies = [
  "creda_core",
+ "creda_flow",
  "creda_hdl",
  "creda_live",
  "creda_schem",

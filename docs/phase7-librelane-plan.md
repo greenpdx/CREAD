@@ -13,7 +13,7 @@ PDKs come through Ciel (sky130A by default; gf180mcuD; IHP SG13G2 has shuttle
 templates). This plan pins one LibreLane release and one PDK build, and records both
 in the repository.
 
-Status: L7.2 done (first, to try the server with the four-bit adder); the rest to come.
+Status: L7.2 done (first, to try the server with the four-bit adder); F1 done (the runs in the page); the rest to come.
 
 ## Decided
 
@@ -108,3 +108,141 @@ fails unless the run is clean: no DRC, LVS or antenna errors, and setup and hold
 Deliberate breaks: 15. Twelve caught at once; a chunked response read whole was not tested
 (two missed), and is now; one, a log read that went round for ever, was caught by its
 time, which the runner had counted as passing.
+
+## Plan: the flow in the page (L7.6, brought forward)
+
+From the user's list (item 2), as the user laid it out. A plan only; nothing built yet.
+
+### The view
+
+A "Flow" view in the page, with these parts:
+
+- **Runs.** The server's runs, newest first: name, design, PDK, status, run time, size,
+  and the headline numbers. Filter by design, name, status. A run is picked here, and
+  everything below is of the picked run. Several runs can be on the server at once.
+- **Start.** The flow's type (**LibreLane** or **FPGA**), the top, the files, the
+  config (clock port and period, die size or utilisation), the PDK, and a name. Start
+  sends it; the log then scrolls past as it runs, and the run joins the list.
+- **Log.** The run's log, live while it runs (following to the end), whole after. Steps
+  (`Running '...'`) to jump between; warnings and errors marked.
+- **Summary.** Clean or not, and why: cells, area, die, setup and hold slack (worst, and
+  the nine corners), power, DRC, LVS, antenna. The reports (synthesis, floorplan,
+  signoff, timing, run time) to open.
+- **Files.** The run's file index as a tree of folders and files, with sizes. Any file
+  can be opened as text in the page (logs, reports, Verilog, DEF, SDC, JSON) or saved.
+- **2D.** The layout drawn by layer, from the GDS, with the list of its layers by name
+  and purpose (`nwell.drawing`, `tap.pin`, `met1.drawing`, `met1.label`, ...), each one
+  hidden or shown, with its colour. Panned and zoomed like the sheet. The 2D image (the
+  run's `top.svg`, in `results/` or at the top; for a LibreLane run without one,
+  `final/render/top.png`) shown beside it.
+- **3D.** The same layers stacked at their heights and thicknesses, the camera turned,
+  moved and zoomed to see from any angle; layers hidden and shown as in 2D.
+- **Download.** The picked run's archive, or one file.
+
+### The API, mapped to what asks for it
+
+Seven calls are the server's own (`docs/librelane-server-api.md`); the rest (`/healthz`,
+`/storage`, `/outputs`, `/reports`, `/netlist`, `/sdf`, `/archive`) are shortcuts.
+**Decided: the seven, and three shortcuts** for what the server knows that CReda should
+not have to work out: `/outputs` says where the key results are (the GDS, DEF, netlist,
+render, metrics, and the SDF, lib and SPEF of each corner), not searched for among 1200
+paths; `/netlist` gives the final netlist whatever the design is called; `/sdf?rc=&process=`
+gives a corner's SDF without CReda making up its folder's name. The rest
+(`/healthz`, `/storage`, `/reports`, `/archive`) are not used: everything else a run made
+is a file in its index, read the one generic way. In the adder's index: `flow.log`, `job.json`, `status.json`,
+`project/src/...`, `reports/...` (synthesis, floorplan, signoff, timing per corner, run
+time, warnings, errors), every step's folder under `project/runs/run/`, and the results
+under `project/runs/run/final/`.
+
+| Part of the view | Request |
+| --- | --- |
+| Runs list; server alive (the list answers) | `GET /api/runs?design=&user=&status=&name=&limit=&offset=` |
+| Start (LibreLane or FPGA) | `POST /api/runs` `{design_name, name, files:{name:source}, config:{...}, pdk}`. Files flat, `.v .sv .vh .svh .sdc .cfg`. The FPGA type is **not in the API yet**: it needs a field (`flow: "librelane" \| "fpga"`). |
+| Status, summary, corners | `GET /api/runs/{id}`: status, metrics, timing per corner, run time, size. Polled while running, until the log ends. |
+| Log, live and after | `GET /api/runs/{id}/log` (SSE, to `event: end`); the same call gives a finished run's whole log. |
+| File index | `GET /api/runs/{id}/files?prefix=`, drawn as a tree; `?prefix=reports/` for the reports. |
+| Any file opened or saved | `GET /api/runs/{id}/files/{path}`: shown as text if it is text, else offered to save. |
+| Reports | `files/reports/{path}`, e.g. `reports/synthesis/stat.rpt`, `reports/timing/summary.rpt`. |
+| Where the key results are | `GET /api/runs/{id}/outputs` |
+| 2D and 3D | `files/{outputs.gds}`, and `files/{outputs.def}` for names. |
+| 2D image | `files/results/top.svg` or `files/top.svg` if the index has one (none in the adder's LibreLane run; presumably the FPGA flow's), else `files/{outputs.render}`. |
+| Netlist, SDF (later, L7.5) | `GET /api/runs/{id}/netlist?powered=`, `GET /api/runs/{id}/sdf?rc=&process=` |
+| Download | A run picked, then files or folders picked in its index (all of it, `final/`, `reports/`), fetched one by one and zipped in the page (`creda_web` has a zip writer). |
+| Delete a run | `DELETE /api/runs/{id}`: finished runs only; asks first. |
+
+The command line moves to the same calls: `creda flow doctor` asks for the runs list,
+`creda flow run` fetches `final/` and `reports/` file by file in place of the archive
+and names the key results from `/outputs`,
+and `/api/jobs` becomes `/api/runs`. The archive code (gzip, tar) is dropped, and
+`miniz_oxide` with it from `creda_flow`.
+
+Auth, when on: `Authorization: Bearer <token>` on `fetch`; `?token=` on the log's
+`EventSource`, which cannot send headers. The server's address and token are settings of
+the page (default `http://192.0.2.10:8080`; `http://198.51.100.7:8080` from the LAN).
+The server already sends CORS and `Cross-Origin-Resource-Policy: cross-origin`, so the
+page, under COOP and COEP, can call it directly.
+
+### What the page needs that the server does not give
+
+- **Layer names.** A GDS has numbers (layer 68, datatype 20); `met1.drawing` comes from
+  the PDK's layer map. sky130A's map (and colours from its KLayout `.lyp`) kept in CReda.
+- **Layer heights.** 3D needs each layer's height and thickness: sky130A's stack
+  (wells and diffusion, poly, li1, met1 to met5, and the vias between) kept in CReda as
+  a table. Layers with no height (labels, pins, boundaries) drawn flat on their metal.
+- **The FPGA flow** on the server (see Start above).
+
+### Milestones, as proposed
+
+| | What | Checked by |
+| --- | --- | --- |
+| F1 | The calls in Rust (`creda_flow`, the command line moved to them) and in the page: the runs list, a run picked, its summary, reports, log, file index and any file opened; download. | `cargo test -p creda_flow` against the stand-in server, grown to the new API; a browser test against it; the adder's run by hand. |
+| F2 | Start from the page: LibreLane now, FPGA when the server has it; the log scrolling past live; the run joining the list. | A browser test with the stand-in server's log in pieces; the adder started by hand on the real one. |
+| F3 | 2D: the GDS read in Rust, drawn by layer, the layer list with names and hiding; the 2D image beside it; names from the DEF under the mouse. | The adder's GDS: polygons by layer as KLayout counts them; every DEF component found; a layer hidden is gone from the canvas. |
+| F4 | 3D: the layers stacked, the camera turned, moved and zoomed; layers hidden. | A browser test: the camera moved, a layer hidden; the adder's stack checked against the table. |
+
+The worst path lit on the layout and the schematic (the old R4) follows, now the reports
+come from the server.
+
+## F1: done, the runs in the page
+
+`creda_flow` moved to the server's `/api/runs` calls and the three shortcuts; the archive
+and its gzip and tar reading dropped, with `miniz_oxide` from the crate. The command line:
+
+    creda flow doctor                      the server answers, and its runs counted
+    creda flow runs [--design] [--status] [--name] [--limit]
+    creda flow files ID [--prefix P]
+    creda flow get ID PATH [--out FILE]
+    creda flow delete ID
+    creda flow run ... [--name NAME]       results as files: final/ and reports/
+
+The page: a **Flow** button over the sheet (or `?flow=URL`), the server and token kept in
+the browser. Runs listed and filtered (by the server), one picked:
+
+- **Summary:** clean or not and why (`creda_flow`'s own verdict, through WASM), the
+  numbers as the command line says them, timing at every corner, the picture, the
+  reports to open, and all the metrics, filtered by name.
+- **Log:** followed with `EventSource` to its `end` and closed then (left open, it would
+  connect again and send the whole log twice); by steps (`Running '...'`), the last step
+  and any with an error open, a closed step's lines not drawn; errors and warnings
+  counted and marked; kept to its end as it comes.
+- **Files:** the index as a tree with sizes; a file opened as text, a picture shown, other
+  bytes offered to save; folders and files ticked and downloaded as one zip, fetched four
+  at a time and zipped by `creda_web`'s writer.
+- **Delete,** for a finished run, after asking.
+
+The real server's `metrics.json` is written by Python, with bare `Infinity` for a slack
+with no path: not JSON. Read leniently, as the strings they are. ABC's "Error: The
+network is combinational" is not an error of the run: errors are counted as LibreLane and
+OpenROAD write them, in capitals.
+
+| Check | Where |
+| --- | --- |
+| The client against a stand-in server: a run sent with its name, its log in chunks to its end, its status with its name, design, PDK, run time and size, the runs filtered, the files listed, a binary file and a chunked one read, the outputs, the netlist with and without power, an SDF by corner, a run deleted and one refused, errors as the server says them | `cargo test -p creda_flow`, in `ci` |
+| The verdict and the zip through WASM | `cargo test -p creda_web`, in `ci` |
+| The view in a browser against a stand-in in Node, cross-origin with CORS and CORP: runs listed, filtered by asking, a run's verdict, numbers, corners, reports, picture, all metrics with `Infinity`; the log by steps to its end, asked for once, errors and warnings marked, a step opened; the tree, a text, a picture, bytes; three files zipped and read back by Python byte for byte; a failed run said, deleted after asking; a server not answering said | `web/tests/flow.mjs`, in `ci` |
+| The adder sent to the real server and taken back file by file, in the run list, one file read alone the same | `cargo xtask flow` (needs the server) |
+| By hand against the real server: 6 runs, the adder clean, 300 metrics, 9 corners, 191 reports, a log of 8798 lines in 79 steps read in a tenth of a second, 1226 files | |
+
+Deliberate breaks: 22. Twenty-one caught at once. The log left open when it ended was
+missed: a browser connects again only after some seconds, and the test waited less. The
+stand-in now asks for a retry within 50 ms (`retry: 50`, as SSE allows), and it is caught.

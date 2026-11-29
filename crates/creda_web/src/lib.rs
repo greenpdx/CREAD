@@ -5,6 +5,7 @@
 //! `creda` command uses, so both give the same bytes.
 
 pub mod canvas;
+pub mod flow;
 pub mod live;
 pub mod project;
 pub mod wave;

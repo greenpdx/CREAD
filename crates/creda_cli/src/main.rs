@@ -196,6 +196,9 @@ enum FlowCommand {
         /// The PDK, if not the server's own (sky130A).
         #[arg(long)]
         pdk: Option<String>,
+        /// A name for the run, to find it by.
+        #[arg(long)]
+        name: Option<String>,
         /// Where the results go, a folder for each job.
         #[arg(long, default_value = "runs")]
         out: PathBuf,
@@ -203,6 +206,36 @@ enum FlowCommand {
         #[arg(long)]
         quiet: bool,
     },
+    /// List the server's runs, newest first.
+    Runs {
+        #[arg(long)]
+        design: Option<String>,
+        /// `queued`, `running`, `succeeded` or `failed`.
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// List the files of a run.
+    Files {
+        id: String,
+        /// Only those under this, as `reports/`.
+        #[arg(long)]
+        prefix: Option<String>,
+    },
+    /// Read one file of a run.
+    Get {
+        id: String,
+        /// Its path in the run, as `files` lists it.
+        path: String,
+        /// Write it here, not to standard output.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Delete a finished run from the server.
+    Delete { id: String },
 }
 
 #[derive(Args)]
@@ -313,6 +346,7 @@ fn main() -> ExitCode {
                     top,
                     set,
                     pdk,
+                    name,
                     out,
                     quiet,
                 } => {
@@ -322,8 +356,33 @@ fn main() -> ExitCode {
                         top,
                         set,
                         pdk,
+                        name,
                     };
                     flow::run(&server, &request, &out, quiet)
+                }
+                FlowCommand::Runs {
+                    design,
+                    status,
+                    name,
+                    limit,
+                } => flow::runs(
+                    &server,
+                    &creda_flow::Filter {
+                        design: design.unwrap_or_default(),
+                        status: status.unwrap_or_default(),
+                        name: name.unwrap_or_default(),
+                        limit,
+                        ..creda_flow::Filter::default()
+                    },
+                ),
+                FlowCommand::Files { id, prefix } => {
+                    flow::files(&server, &id, prefix.as_deref().unwrap_or(""))
+                }
+                FlowCommand::Get { id, path, out } => {
+                    flow::get(&server, &id, &path, out.as_deref())
+                }
+                FlowCommand::Delete { id } => {
+                    server.delete(&id).map(|()| println!("run {id}: deleted"))
                 }
             }
         }

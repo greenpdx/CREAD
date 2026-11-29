@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 creda_core.workspace = true
+creda_flow.workspace = true
 creda_hdl.workspace = true
 creda_live.workspace = true
 creda_schem.workspace = true

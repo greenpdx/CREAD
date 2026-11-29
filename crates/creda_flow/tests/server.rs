@@ -1,35 +1,27 @@
-//! The client against a server of its own: a job sent, its log followed
-//! to its end, its status and archive taken, the way the LibreLane server
-//! answers them.
+//! The client against a server of its own, answering the seven calls the
+//! way the LibreLane server does (a run sent, its log followed to its end,
+//! its status, its runs listed, its files listed and read, a run deleted)
+//! and the three shortcuts used: the outputs, the netlist, an SDF.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 
-use creda_flow::{Job, Server};
+use creda_flow::{Filter, Job, Server};
 
-/// A tar.gz of one file.
-fn archive(path: &str, data: &[u8]) -> Vec<u8> {
-    let mut block = [0u8; 512];
-    block[..path.len()].copy_from_slice(path.as_bytes());
-    block[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
-    block[156] = b'0';
-    let mut tar = block.to_vec();
-    tar.extend_from_slice(data);
-    tar.resize(tar.len().div_ceil(512) * 512 + 1024, 0);
-    let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
-    gz.extend(miniz_oxide::deflate::compress_to_vec(&tar, 6));
-    gz.extend([0; 8]);
-    gz
-}
+/// What the stand-in has been asked: the request line and the body.
+type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
-#[test]
-fn a_job_sent_followed_and_taken_back() {
+/// A stand-in server: each request answered by `answer` from its method
+/// and path, the connection closed after it, as the real one does.
+fn stand_in(answer: fn(&str, &str) -> Vec<u8>) -> (Server, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = std::thread::spawn(move || {
-        let mut seen = Vec::new();
-        for _ in 0..4 {
-            let (mut stream, _) = listener.accept().unwrap();
+    let seen: Seen = Arc::default();
+    let kept = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
@@ -46,49 +38,106 @@ fn a_job_sent_followed_and_taken_back() {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            seen.push((line.trim().to_owned(), String::from_utf8(body).unwrap()));
-            let path = line.split_whitespace().nth(1).unwrap();
-            let reply: Vec<u8> = match path {
-                "/api/jobs" => b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n{\"id\": \"0123456789ab\", \"status\": \"queued\"}".to_vec(),
-                // The log in chunks, broken mid-line, as a stream comes.
-                "/api/jobs/0123456789ab/log" => {
-                    let events = ": ping\n\ndata: [1/3] Yosys\n\ndata: [2/3] Open";
-                    let rest = "ROAD\n\ndata: [3/3] done\n\nevent: end\ndata: [job succeeded]\n\n";
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{events}\r\n{:x}\r\n{rest}\r\n0\r\n\r\n",
-                        events.len(),
-                        rest.len()
-                    )
-                    .into_bytes()
-                }
-                "/api/jobs/0123456789ab" => {
-                    // The status in two chunks, as a server may send it.
-                    let body = "{\"id\": \"0123456789ab\", \"status\": \"succeeded\", \"metrics\": {\"design__instance__count__stdcell\": 124, \"timing__setup__ws\": 1.88, \"route__drc_errors\": 0}}";
-                    let (first, second) = body.split_at(30);
-                    format!(
-                        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{second}\r\n0\r\n\r\n",
-                        first.len(),
-                        second.len()
-                    )
-                    .into_bytes()
-                }
-                _ => {
-                    let gz = archive("final/metrics.json", b"{\"design__instance__count__stdcell\": 124}");
-                    let mut reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", gz.len()).into_bytes();
-                    reply.extend(gz);
-                    reply
-                }
-            };
-            stream.write_all(&reply).unwrap();
+            let mut words = line.split_whitespace();
+            let method = words.next().unwrap().to_owned();
+            let path = words.next().unwrap().to_owned();
+            kept.lock()
+                .unwrap()
+                .push((format!("{method} {path}"), String::from_utf8(body).unwrap()));
+            stream.write_all(&answer(&method, &path)).unwrap();
         }
-        seen
     });
-    let client = Server {
+    let server = Server {
         url: format!("http://127.0.0.1:{port}"),
         token: None,
     };
+    (server, seen)
+}
+
+fn json(status: &str, body: &str) -> Vec<u8> {
+    format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\r\n{body}").into_bytes()
+}
+
+/// A body in chunks, broken where `at` says.
+fn chunked(head: &str, body: &str, at: usize) -> Vec<u8> {
+    let (first, second) = body.split_at(at);
+    format!(
+        "HTTP/1.1 200 OK\r\n{head}Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{second}\r\n0\r\n\r\n",
+        first.len(),
+        second.len()
+    )
+    .into_bytes()
+}
+
+const STATUS: &str = "{\"id\": \"0123456789ab\", \"name\": \"adder\", \"design_name\": \"top\", \"pdk\": \"sky130A\", \"status\": \"succeeded\", \"runtime_s\": 26.5, \"size_bytes\": 4300000, \"metrics\": {\"design__instance__count__stdcell\": 124, \"timing__setup__ws\": 1.88, \"route__drc_errors\": 0}}";
+
+const FILES: &str = "[{\"path\": \"flow.log\", \"size\": 9, \"mtime\": 1.5}, {\"path\": \"reports/synthesis/stat.rpt\", \"size\": 5, \"mtime\": 2.0}, {\"path\": \"project/runs/run/final/gds/top.gds\", \"size\": 4, \"mtime\": 3.0}, {\"path\": \"project/runs/run/final/metrics.json\", \"size\": 2, \"mtime\": 3.0}]";
+
+fn adder(method: &str, path: &str) -> Vec<u8> {
+    match (method, path) {
+        ("POST", "/api/runs") => json(
+            "201 Created",
+            "{\"id\": \"0123456789ab\", \"status\": \"queued\"}",
+        ),
+        // The log in chunks, broken mid-line, as a stream comes.
+        ("GET", "/api/runs/0123456789ab/log") => chunked(
+            "Content-Type: text/event-stream\r\n",
+            ": ping\n\ndata: [1/3] Yosys\n\ndata: [2/3] OpenROAD\n\ndata: [3/3] done\n\nevent: end\ndata: [job succeeded]\n\n",
+            39,
+        ),
+        // The status in two chunks, as a server may send it.
+        ("GET", "/api/runs/0123456789ab") => chunked("", STATUS, 30),
+        ("DELETE", "/api/runs/0123456789ab") => json("200 OK", "{\"deleted\": \"0123456789ab\"}"),
+        ("DELETE", "/api/runs/running00000") => {
+            json("409 Conflict", "{\"error\": \"run is still running\"}")
+        }
+        ("GET", "/api/runs?status=succeeded&name=adder%204&limit=2") => {
+            json("200 OK", &format!("[{STATUS}]"))
+        }
+        ("GET", "/api/runs/0123456789ab/files") => json("200 OK", FILES),
+        ("GET", "/api/runs/0123456789ab/files?prefix=project%2Fruns%2Frun%2Ffinal%2F") => json(
+            "200 OK",
+            "[{\"path\": \"project/runs/run/final/gds/top.gds\", \"size\": 4, \"mtime\": 3.0}, {\"path\": \"project/runs/run/final/metrics.json\", \"size\": 2, \"mtime\": 3.0}]",
+        ),
+        ("GET", "/api/runs/0123456789ab/files?prefix=reports%2F") => json(
+            "200 OK",
+            "[{\"path\": \"reports/synthesis/stat.rpt\", \"size\": 5, \"mtime\": 2.0}]",
+        ),
+        ("GET", "/api/runs/0123456789ab/files/project/runs/run/final/gds/top.gds") => {
+            // Bytes that are not text, as a GDS is, kept as they are.
+            let mut reply =
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n".to_vec();
+            reply.extend([0, 6, 0, 2, 0xff, 0x80]);
+            reply
+        }
+        ("GET", "/api/runs/0123456789ab/files/project/runs/run/final/metrics.json") => {
+            json("200 OK", "{}")
+        }
+        ("GET", "/api/runs/0123456789ab/files/reports/synthesis/stat.rpt") => {
+            chunked("Content-Type: text/plain\r\n", "cells 124\n", 4)
+        }
+        ("GET", "/api/runs/0123456789ab/files/no%20such") => {
+            json("404 Not Found", "{\"error\": \"no such file\"}")
+        }
+        ("GET", "/api/runs/0123456789ab/outputs") => json(
+            "200 OK",
+            "{\"gds\": \"project/runs/run/final/gds/top.gds\", \"sdf\": [{\"corner\": \"nom_tt_025C_1v80\", \"rc\": \"nom\", \"process\": \"tt\", \"path\": \"project/runs/run/final/sdf/nom_tt_025C_1v80/top__nom_tt_025C_1v80.sdf\"}]}",
+        ),
+        ("GET", "/api/runs/0123456789ab/netlist") => chunked("", "module top();\nendmodule\n", 7),
+        ("GET", "/api/runs/0123456789ab/netlist?powered=true") => {
+            json("200 OK", "module top(VPWR);")
+        }
+        ("GET", "/api/runs/0123456789ab/sdf?rc=max&process=ss") => json("200 OK", "(DELAYFILE)"),
+        _ => json("404 Not Found", "{\"error\": \"not found\"}"),
+    }
+}
+
+#[test]
+fn a_run_sent_followed_and_taken_back() {
+    let (client, seen) = stand_in(adder);
     let mut job = Job {
         design_name: "top".to_owned(),
+        name: Some("adder".to_owned()),
         ..Job::default()
     };
     job.files.insert(
@@ -109,39 +158,127 @@ fn a_job_sent_followed_and_taken_back() {
     );
     let status = client.status(&id).unwrap();
     assert!(status.finished() && status.status == "succeeded");
+    assert_eq!(
+        (
+            status.name.as_str(),
+            status.design_name.as_str(),
+            status.pdk.as_str()
+        ),
+        ("adder", "top", "sky130A")
+    );
+    assert_eq!(
+        (status.runtime_s, status.size_bytes),
+        (Some(26.5), Some(4_300_000))
+    );
     assert_eq!(status.metrics["design__instance__count__stdcell"], 124);
     assert!(creda_flow::clean(&status.metrics).is_empty());
-    let entries = client.archive(&id).unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].path, "final/metrics.json");
-    let seen = server.join().unwrap();
-    assert_eq!(seen[0].0, "POST /api/jobs HTTP/1.1");
+    let entries = client
+        .take(&id, &["project/runs/run/final/", "reports/"])
+        .unwrap();
+    let taken: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.data.as_slice()))
+        .collect();
+    assert_eq!(
+        taken,
+        [
+            (
+                "project/runs/run/final/gds/top.gds",
+                &[0, 6, 0, 2, 0xff, 0x80][..]
+            ),
+            ("project/runs/run/final/metrics.json", b"{}"),
+            ("reports/synthesis/stat.rpt", b"cells 124\n"),
+        ]
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].0, "POST /api/runs");
     let sent: serde_json::Value = serde_json::from_str(&seen[0].1).unwrap();
     assert_eq!(sent["design_name"], "top");
+    assert_eq!(sent["name"], "adder");
     assert_eq!(sent["files"]["adder4.v"], "module top(); endmodule\n");
     assert_eq!(sent["config"]["CLOCK_PERIOD"], 10);
     assert!(
         sent.get("pdk").is_none(),
         "no pdk unless asked: the server's own"
     );
+    assert!(
+        seen.iter()
+            .all(|(line, _)| line.contains("/api/runs") && !line.contains("/api/jobs")),
+        "the runs calls only, not the old jobs: {seen:?}"
+    );
+}
+
+#[test]
+fn runs_listed_files_listed_a_run_deleted() {
+    let (client, seen) = stand_in(adder);
+    let runs = client
+        .runs(&Filter {
+            status: "succeeded".to_owned(),
+            name: "adder 4".to_owned(),
+            limit: Some(2),
+            ..Filter::default()
+        })
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, "0123456789ab");
+    let files = client.files("0123456789ab", "").unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .map(|file| (file.path.as_str(), file.size))
+            .collect::<Vec<_>>(),
+        [
+            ("flow.log", 9),
+            ("reports/synthesis/stat.rpt", 5),
+            ("project/runs/run/final/gds/top.gds", 4),
+            ("project/runs/run/final/metrics.json", 2)
+        ]
+    );
+    assert_eq!(files[0].mtime, 1.5);
+    let error = client.file("0123456789ab", "no such").unwrap_err();
+    assert!(
+        error.contains("404") && error.contains("no such file"),
+        "{error}"
+    );
+    let outputs = client.outputs("0123456789ab").unwrap();
+    assert_eq!(outputs["gds"], "project/runs/run/final/gds/top.gds");
+    assert_eq!(outputs["sdf"][0]["process"], "tt");
+    assert_eq!(
+        client.netlist("0123456789ab", false).unwrap(),
+        b"module top();\nendmodule\n"
+    );
+    assert_eq!(
+        client.netlist("0123456789ab", true).unwrap(),
+        b"module top(VPWR);"
+    );
+    assert_eq!(
+        client.sdf("0123456789ab", "max", "ss").unwrap(),
+        b"(DELAYFILE)"
+    );
+    let error = client.sdf("0123456789ab", "nom", "xx").unwrap_err();
+    assert!(error.contains("404"), "{error}");
+    client.delete("0123456789ab").unwrap();
+    let error = client.delete("running00000").unwrap_err();
+    assert!(
+        error.contains("409") && error.contains("still running"),
+        "{error}"
+    );
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|(line, _)| line == "DELETE /api/runs/0123456789ab")
+    );
 }
 
 #[test]
 fn an_error_is_said_as_the_server_says_it() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buffer = [0; 4096];
-        let _ = stream.read(&mut buffer);
-        stream
-            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\": \"file names may not have paths\"}")
-            .unwrap();
+    let (client, _) = stand_in(|_, _| {
+        json(
+            "400 Bad Request",
+            "{\"error\": \"file names may not have paths\"}",
+        )
     });
-    let client = Server {
-        url: format!("http://127.0.0.1:{port}"),
-        token: None,
-    };
     let error = client
         .submit(&Job {
             design_name: "top".to_owned(),
@@ -155,9 +292,9 @@ fn an_error_is_said_as_the_server_says_it() {
 }
 
 #[test]
-fn unpacking_stays_in_its_folder() {
+fn files_taken_back_stay_in_their_folder() {
     let dir = std::env::temp_dir().join(format!("creda_flow_unpack_{}", std::process::id()));
-    let bad = [creda_flow::archive::Entry {
+    let bad = [creda_flow::Entry {
         path: "../outside".to_owned(),
         data: vec![],
     }];

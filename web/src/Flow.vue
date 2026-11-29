@@ -1,0 +1,845 @@
+<script setup lang="ts">
+// The Flow view: the LibreLane server's runs, one picked, and what it
+// made: its summary and reports, its log by steps, its file index with
+// any file opened, and files picked from it downloaded as a zip.
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { flow_verdict, zip_files } from "../pkg/creda_web.js";
+import { DEFAULT_SERVER, FlowServer, type Outputs, type RunFile, type RunStatus, finished, levelOf, parseLenient, sizeOf, stepOf, treeRows } from "./flow";
+import { download } from "./storage";
+
+const props = defineProps<{ server?: string }>();
+defineEmits<{ close: [] }>();
+
+const SERVER_KEY = "creda.flow.server";
+const TOKEN_KEY = "creda.flow.token";
+const kept = (key: string): string => {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+};
+const keep = (key: string, value: string) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Not kept: asked again next time.
+  }
+};
+
+const serverUrl = ref(props.server || kept(SERVER_KEY) || DEFAULT_SERVER);
+const token = ref(kept(TOKEN_KEY));
+const server = computed(() => new FlowServer(serverUrl.value.trim(), token.value.trim()));
+const answers = ref<boolean | null>(null);
+const problem = ref("");
+
+const runs = ref<RunStatus[]>([]);
+const filter = ref({ design: "", status: "", name: "" });
+const picked = ref<RunStatus | null>(null);
+const tab = ref<"summary" | "log" | "files">("summary");
+
+const attempt = async (what: () => Promise<void>) => {
+  try {
+    problem.value = "";
+    await what();
+  } catch (error) {
+    problem.value = error instanceof Error ? error.message : String(error);
+  }
+};
+
+async function refresh() {
+  keep(SERVER_KEY, serverUrl.value.trim());
+  keep(TOKEN_KEY, token.value.trim());
+  try {
+    runs.value = await server.value.runs({ ...filter.value, limit: 200 });
+    answers.value = true;
+    problem.value = "";
+  } catch (error) {
+    answers.value = false;
+    runs.value = [];
+    problem.value = error instanceof Error ? error.message : String(error);
+  }
+  if (picked.value) {
+    const again = runs.value.find((run) => run.id === picked.value!.id);
+    if (again) picked.value = again;
+  }
+}
+
+// ---- a run picked ----
+
+const outputs = ref<Outputs>({});
+const files = shallowRef<RunFile[]>([]);
+const metrics = ref<Record<string, unknown>>({});
+const metricFilter = ref("");
+const picture = ref("");
+const forgetPicture = () => {
+  if (picture.value) URL.revokeObjectURL(picture.value);
+  picture.value = "";
+};
+
+async function pick(run: RunStatus) {
+  stopLog();
+  picked.value = run;
+  outputs.value = {};
+  files.value = [];
+  metrics.value = {};
+  forgetPicture();
+  viewing.value = null;
+  chosen.value = new Set();
+  open.value = new Set();
+  log.value = [];
+  logState.value = "idle";
+  await attempt(async () => {
+    picked.value = await server.value.status(run.id);
+    files.value = await server.value.files(run.id);
+    if (picked.value.status === "succeeded") {
+      outputs.value = await server.value.outputs(run.id);
+      if (outputs.value.render) {
+        const bytes = await server.value.file(run.id, outputs.value.render);
+        if (picked.value?.id === run.id) picture.value = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" }));
+      }
+      if (outputs.value.metrics) {
+        metrics.value = parseLenient(new TextDecoder().decode(await server.value.file(run.id, outputs.value.metrics))) as Record<string, unknown>;
+      }
+    }
+  });
+  if (tab.value === "log") followLog();
+}
+
+const verdict = computed(() => {
+  if (!picked.value) return null;
+  const said = JSON.parse(flow_verdict(JSON.stringify(picked.value.metrics ?? {}))) as { rows: [string, string][]; wrong: string[] };
+  return said;
+});
+const corners = computed(() => Object.entries(picked.value?.timing?.corners ?? {}));
+const reports = computed(() => files.value.filter((file) => file.path.startsWith("reports/")));
+const metricRows = computed(() => {
+  const wanted = metricFilter.value.trim().toLowerCase();
+  return Object.entries(metrics.value).filter(([key]) => !wanted || key.toLowerCase().includes(wanted));
+});
+const number = (value: unknown): string => {
+  if (typeof value === "string") return value;
+  if (typeof value !== "number") return JSON.stringify(value);
+  if (value !== 0 && Math.abs(value) < 0.01) return value.toExponential(3);
+  return Number.isInteger(value) ? String(value) : value.toFixed(4);
+};
+const when = (seconds?: number): string => (seconds ? new Date(seconds * 1000).toLocaleString() : "");
+
+async function removeRun() {
+  const run = picked.value;
+  if (!run || !confirm(`Delete run ${run.id}${run.name ? ` (${run.name})` : ""} from the server? This cannot be undone.`)) return;
+  await attempt(async () => {
+    await server.value.remove(run.id);
+    stopLog();
+    picked.value = null;
+    await refresh();
+  });
+}
+
+// A run not finished is asked after until it is.
+let polling = 0;
+watch(
+  () => picked.value && !finished(picked.value.status) && picked.value.id,
+  (id) => {
+    window.clearInterval(polling);
+    if (id) {
+      polling = window.setInterval(() => {
+        void server.value
+          .status(id)
+          .then((status) => {
+            if (picked.value?.id === id) picked.value = status;
+            if (finished(status.status)) void refresh();
+          })
+          .catch(() => {});
+      }, 3000);
+    }
+  },
+);
+
+// ---- the log, by steps ----
+
+interface Section {
+  step: string;
+  lines: string[];
+  errors: number;
+  warnings: number;
+}
+const log = shallowRef<Section[]>([]);
+const logState = ref<"idle" | "following" | "ended" | "broken">("idle");
+const logLines = ref(0);
+const logBox = ref<HTMLElement | null>(null);
+const stickToEnd = ref(true);
+let stop: (() => void) | null = null;
+let pending: string[] = [];
+let flushing = 0;
+
+function stopLog() {
+  stop?.();
+  stop = null;
+  pending = [];
+  cancelAnimationFrame(flushing);
+  flushing = 0;
+}
+
+function flush() {
+  flushing = 0;
+  const sections = log.value.length ? [...log.value] : [{ step: "(before the first step)", lines: [], errors: 0, warnings: 0 }];
+  for (const line of pending) {
+    const step = stepOf(line);
+    if (step) sections.push({ step, lines: [], errors: 0, warnings: 0 });
+    const last = sections[sections.length - 1];
+    last.lines.push(line);
+    const level = levelOf(line);
+    if (level === "error") last.errors += 1;
+    if (level === "warning") last.warnings += 1;
+  }
+  logLines.value += pending.length;
+  pending = [];
+  log.value = sections;
+  if (stickToEnd.value) {
+    requestAnimationFrame(() => {
+      if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight;
+    });
+  }
+}
+
+function followLog() {
+  const run = picked.value;
+  if (!run || stop) return;
+  log.value = [];
+  logLines.value = 0;
+  opened.value = new Map();
+  logState.value = "following";
+  stop = server.value.follow(
+    run.id,
+    (line) => {
+      pending.push(line);
+      if (!flushing) flushing = requestAnimationFrame(flush);
+    },
+    (whole) => {
+      flush();
+      stop = null;
+      logState.value = whole ? "ended" : "broken";
+    },
+  );
+}
+
+const lastSection = computed(() => log.value.length - 1);
+// A step is open if it is the last or has errors, unless opened or closed
+// by hand; a closed step's lines are not drawn, so a long log stays quick.
+const opened = ref(new Map<number, boolean>());
+const isOpen = (at: number) => opened.value.get(at) ?? (at === lastSection.value || log.value[at].errors > 0);
+const toggled = (at: number, event: Event) => {
+  const now = (event.target as HTMLDetailsElement).open;
+  if (now !== isOpen(at)) opened.value = new Map(opened.value).set(at, now);
+};
+const errorsInLog = computed(() => log.value.reduce((sum, section) => sum + section.errors, 0));
+const warningsInLog = computed(() => log.value.reduce((sum, section) => sum + section.warnings, 0));
+const scrolled = () => {
+  const box = logBox.value;
+  if (box) stickToEnd.value = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+};
+
+watch(tab, (now) => {
+  if (now === "log" && logState.value === "idle") followLog();
+});
+
+// ---- the file index ----
+
+const open = ref(new Set<string>());
+const chosen = ref(new Set<string>());
+const rows = computed(() => treeRows(files.value, open.value));
+const toggle = (path: string) => {
+  const next = new Set(open.value);
+  if (next.has(path)) next.delete(path);
+  else next.add(path);
+  open.value = next;
+};
+const under = (path: string) => (path.endsWith("/") ? files.value.filter((file) => file.path.startsWith(path)) : files.value.filter((file) => file.path === path));
+const isChosen = (path: string) => {
+  const these = under(path);
+  return these.length > 0 && these.every((file) => chosen.value.has(file.path));
+};
+const choose = (path: string, on: boolean) => {
+  const next = new Set(chosen.value);
+  for (const file of under(path)) {
+    if (on) next.add(file.path);
+    else next.delete(file.path);
+  }
+  chosen.value = next;
+};
+const chosenSize = computed(() => files.value.filter((file) => chosen.value.has(file.path)).reduce((sum, file) => sum + file.size, 0));
+
+interface Viewing {
+  path: string;
+  size: number;
+  kind: "text" | "image" | "binary" | "large";
+  text?: string;
+  url?: string;
+}
+const viewing = ref<Viewing | null>(null);
+const SHOWN_AT_MOST = 8 * 1024 * 1024;
+const IMAGES: Record<string, string> = { png: "image/png", svg: "image/svg+xml", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif" };
+
+async function view(path: string, anyway = false) {
+  const run = picked.value;
+  if (!run) return;
+  if (viewing.value?.url) URL.revokeObjectURL(viewing.value.url);
+  const size = files.value.find((file) => file.path === path)?.size ?? 0;
+  if (size > SHOWN_AT_MOST && !anyway) {
+    viewing.value = { path, size, kind: "large" };
+    return;
+  }
+  tab.value = "files";
+  await attempt(async () => {
+    const bytes = await server.value.file(run.id, path);
+    const type = IMAGES[path.split(".").pop()?.toLowerCase() ?? ""];
+    if (type) {
+      viewing.value = { path, size: bytes.length, kind: "image", url: URL.createObjectURL(new Blob([bytes as BlobPart], { type })) };
+      return;
+    }
+    try {
+      viewing.value = { path, size: bytes.length, kind: "text", text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+    } catch {
+      viewing.value = { path, size: bytes.length, kind: "binary" };
+    }
+  });
+}
+
+// The folders on the way to a file opened, so it is seen in the tree.
+function reveal(path: string) {
+  const next = new Set(open.value);
+  const parts = path.split("/");
+  for (let at = 1; at < parts.length; at += 1) next.add(`${parts.slice(0, at).join("/")}/`);
+  open.value = next;
+  void view(path);
+}
+
+async function save(path: string) {
+  const run = picked.value;
+  if (!run) return;
+  await attempt(async () => download(path.split("/").pop() ?? path, await server.value.file(run.id, path), "application/octet-stream"));
+}
+
+const fetching = ref<{ done: number; of: number } | null>(null);
+async function downloadChosen() {
+  const run = picked.value;
+  if (!run) return;
+  const paths = files.value.map((file) => file.path).filter((path) => chosen.value.has(path));
+  if (paths.length === 0) return;
+  await attempt(async () => {
+    fetching.value = { done: 0, of: paths.length };
+    try {
+      const parts: Uint8Array[] = [];
+      // Four at a time: the server answers each on its own connection.
+      let next = 0;
+      const worker = async () => {
+        while (next < paths.length) {
+          const at = next;
+          next += 1;
+          parts[at] = await server.value.file(run.id, paths[at]);
+          fetching.value = { done: (fetching.value?.done ?? 0) + 1, of: paths.length };
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      const whole = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+      let at = 0;
+      for (const part of parts) {
+        whole.set(part, at);
+        at += part.length;
+      }
+      const zipped = zip_files(
+        paths.map((path) => `${run.id}/${path}`),
+        Uint32Array.from(parts.map((part) => part.length)),
+        whole,
+      );
+      download(`${run.name ? `${run.name.replace(/[^\w.-]+/g, "_")}-` : ""}${run.id}.zip`, zipped);
+    } finally {
+      fetching.value = null;
+    }
+  });
+}
+
+const statusOptions = ["", "queued", "running", "succeeded", "failed"];
+
+onMounted(() => void refresh());
+onBeforeUnmount(() => {
+  stopLog();
+  window.clearInterval(polling);
+  if (viewing.value?.url) URL.revokeObjectURL(viewing.value.url);
+  forgetPicture();
+});
+</script>
+
+<template>
+  <div id="flow" :data-runs="runs.length" :data-answers="answers" :data-picked="picked?.id ?? ''" :data-tab="tab">
+    <aside id="flow-runs">
+      <div class="row">
+        <h2>Runs</h2>
+        <span id="flow-light" :class="{ ok: answers === true, bad: answers === false }" :title="answers ? 'The server answers' : answers === false ? 'The server does not answer' : ''">●</span>
+        <span class="spacer" />
+        <button id="flow-refresh" type="button" title="Ask the server again" @click="refresh">Refresh</button>
+        <button id="flow-close" type="button" title="Back to the sheet" @click="$emit('close')">Close</button>
+      </div>
+      <label class="field">Server <input id="flow-server" v-model="serverUrl" spellcheck="false" @change="refresh" /></label>
+      <label class="field">Token <input id="flow-token" v-model="token" type="password" placeholder="none" @change="refresh" /></label>
+      <div class="filters">
+        <input id="flow-filter-name" v-model="filter.name" placeholder="name" @change="refresh" />
+        <input id="flow-filter-design" v-model="filter.design" placeholder="design" @change="refresh" />
+        <select id="flow-filter-status" v-model="filter.status" @change="refresh">
+          <option v-for="option in statusOptions" :key="option" :value="option">{{ option || "any status" }}</option>
+        </select>
+      </div>
+      <p v-if="problem" id="flow-problem" class="bad">{{ problem }}</p>
+      <ul id="flow-list">
+        <li v-for="run in runs" :key="run.id" :data-id="run.id" :class="{ on: picked?.id === run.id }" @click="pick(run)">
+          <div class="row">
+            <span class="status" :data-status="run.status">{{ run.status }}</span>
+            <strong>{{ run.name || run.design_name }}</strong>
+            <span class="spacer" />
+            <span class="dim">{{ run.runtime_s ? `${Math.round(run.runtime_s)} s` : "" }}</span>
+          </div>
+          <div class="row dim">
+            <span>{{ run.id }}</span>
+            <span>{{ run.design_name }}</span>
+            <span>{{ run.pdk }}</span>
+            <span class="spacer" />
+            <span>{{ run.metrics?.design__instance__count__stdcell !== undefined ? `${run.metrics.design__instance__count__stdcell} cells` : "" }}</span>
+          </div>
+        </li>
+        <li v-if="answers && runs.length === 0" class="none">no runs</li>
+      </ul>
+    </aside>
+
+    <section v-if="picked" id="flow-run">
+      <div class="row">
+        <h2>{{ picked.name || picked.design_name }} <span class="dim">{{ picked.id }}</span></h2>
+        <span class="status" :data-status="picked.status">{{ picked.status }}</span>
+        <span class="spacer" />
+        <nav id="flow-tabs">
+          <button v-for="name in ['summary', 'log', 'files'] as const" :key="name" type="button" :data-tab="name" :class="{ on: tab === name }" @click="tab = name">{{ name[0].toUpperCase() + name.slice(1) }}</button>
+        </nav>
+        <button id="flow-delete" type="button" :disabled="!finished(picked.status)" title="Delete this run from the server" @click="removeRun">Delete</button>
+      </div>
+
+      <div v-if="tab === 'summary'" id="flow-summary" class="pane">
+        <p v-if="picked.status === 'succeeded' && verdict" id="flow-verdict" :class="verdict.wrong.length ? 'bad' : 'ok'">
+          {{ verdict.wrong.length ? `Not clean: ${verdict.wrong.join("; ")}` : "Clean: no DRC, LVS or antenna errors, and timing met" }}
+        </p>
+        <p v-else-if="picked.status === 'failed'" id="flow-verdict" class="bad">Failed: {{ picked.error }}</p>
+        <p v-else id="flow-verdict" class="dim">{{ picked.status }}…</p>
+        <dl class="facts">
+          <dt>design</dt>
+          <dd>{{ picked.design_name }}</dd>
+          <dt>PDK</dt>
+          <dd>{{ picked.pdk }}</dd>
+          <dt>by</dt>
+          <dd>{{ picked.submitted_by }}</dd>
+          <dt>sent</dt>
+          <dd>{{ when(picked.created) }}</dd>
+          <dt>run time</dt>
+          <dd>{{ picked.runtime_s ? `${picked.runtime_s.toFixed(1)} s` : "" }}</dd>
+          <dt>size</dt>
+          <dd>{{ picked.size_bytes ? sizeOf(picked.size_bytes) : "" }}, {{ files.length }} files</dd>
+        </dl>
+        <table v-if="verdict?.rows.length" id="flow-numbers">
+          <tbody>
+            <tr v-for="[said, value] in verdict.rows" :key="said">
+              <th>{{ said }}</th>
+              <td>{{ value }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <template v-if="corners.length">
+          <h3>Timing by corner, ns</h3>
+          <table id="flow-corners">
+            <thead>
+              <tr>
+                <th>corner</th>
+                <th>setup slack</th>
+                <th>setup TNS</th>
+                <th>setup violations</th>
+                <th>hold slack</th>
+                <th>hold TNS</th>
+                <th>hold violations</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="[corner, timing] in corners" :key="corner">
+                <th>{{ corner }}</th>
+                <td :class="{ bad: timing.setup_ws < 0 }">{{ number(timing.setup_ws) }}</td>
+                <td>{{ number(timing.setup_tns) }}</td>
+                <td>{{ timing.setup_vio }}</td>
+                <td :class="{ bad: timing.hold_ws < 0 }">{{ number(timing.hold_ws) }}</td>
+                <td>{{ number(timing.hold_tns) }}</td>
+                <td>{{ timing.hold_vio }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+        <template v-if="outputs.render">
+          <h3>Picture</h3>
+          <img v-if="picture" id="flow-picture" :src="picture" :alt="outputs.render" :title="outputs.render" @click="reveal(outputs.render)" />
+        </template>
+        <template v-if="reports.length">
+          <h3>Reports</h3>
+          <ul id="flow-reports">
+            <li v-for="report in reports" :key="report.path">
+              <button type="button" class="link" @click="reveal(report.path)">{{ report.path.slice("reports/".length) }}</button>
+              <span class="dim">{{ sizeOf(report.size) }}</span>
+            </li>
+          </ul>
+        </template>
+        <template v-if="Object.keys(metrics).length">
+          <h3>All metrics <span class="dim">{{ metricRows.length }} of {{ Object.keys(metrics).length }}</span></h3>
+          <input id="flow-metric-filter" v-model="metricFilter" placeholder="filter by name, as timing__setup or corner:nom_tt" spellcheck="false" />
+          <table id="flow-metrics">
+            <tbody>
+              <tr v-for="[key, value] in metricRows" :key="key">
+                <th>{{ key }}</th>
+                <td>{{ number(value) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+      </div>
+
+      <div v-else-if="tab === 'log'" id="flow-log" class="pane log" :data-state="logState" :data-lines="logLines" :data-steps="log.length" :data-errors="errorsInLog">
+        <div class="row">
+          <span>{{ logLines }} lines, {{ Math.max(log.length - 1, 0) }} steps, <span :class="{ bad: errorsInLog }">{{ errorsInLog }} errors</span>, {{ warningsInLog }} warnings</span>
+          <span class="dim">{{ logState === "following" ? "following…" : logState === "ended" ? "to its end" : logState === "broken" ? "broken off" : "" }}</span>
+          <span class="spacer" />
+          <label><input v-model="stickToEnd" type="checkbox" /> keep to the end</label>
+          <button v-if="logState !== 'following'" type="button" @click="followLog">Read again</button>
+        </div>
+        <div ref="logBox" class="lines" @scroll="scrolled">
+          <details v-for="(section, at) in log" :key="at" class="step" :open="isOpen(at)" :data-step="section.step" @toggle="toggled(at, $event)">
+            <summary>
+              <span>{{ section.step }}</span>
+              <span class="dim">{{ section.lines.length }}</span>
+              <span v-if="section.errors" class="bad">{{ section.errors }} errors</span>
+              <span v-if="section.warnings" class="warn">{{ section.warnings }} warnings</span>
+            </summary>
+            <pre v-if="isOpen(at)"><template v-for="(line, number) in section.lines" :key="number"><span :class="levelOf(line)">{{ line }}</span>{{ "\n" }}</template></pre>
+          </details>
+        </div>
+      </div>
+
+      <div v-else id="flow-files" class="pane split">
+        <div class="tree">
+          <div class="row">
+            <span>{{ files.length }} files</span>
+            <span class="spacer" />
+            <span v-if="fetching" class="dim">fetching {{ fetching.done }} of {{ fetching.of }}</span>
+            <button id="flow-download" type="button" :disabled="chosen.size === 0 || fetching !== null" title="Download the files ticked, as a zip" @click="downloadChosen">Download {{ chosen.size }} ({{ sizeOf(chosenSize) }})</button>
+          </div>
+          <ul id="flow-tree">
+            <li v-for="row in rows" :key="row.path" :data-path="row.path" :class="{ folder: row.folder, on: viewing?.path === row.path }" :style="{ paddingLeft: `${row.depth * 1.1 + 0.3}rem` }">
+              <input type="checkbox" :checked="isChosen(row.path)" :title="row.folder ? 'Tick everything in it' : 'Tick to download'" @change="choose(row.path, ($event.target as HTMLInputElement).checked)" />
+              <button v-if="row.folder" type="button" class="link" @click="toggle(row.path)">{{ open.has(row.path) ? "▾" : "▸" }} {{ row.name }}/</button>
+              <button v-else type="button" class="link" @click="view(row.path)">{{ row.name }}</button>
+              <span class="spacer" />
+              <span class="dim">{{ row.folder ? `${row.files} · ` : "" }}{{ sizeOf(row.size) }}</span>
+            </li>
+          </ul>
+        </div>
+        <div id="flow-viewer" class="viewer" :data-path="viewing?.path ?? ''" :data-kind="viewing?.kind ?? ''">
+          <template v-if="viewing">
+            <div class="row">
+              <strong>{{ viewing.path }}</strong>
+              <span class="dim">{{ sizeOf(viewing.size) }}</span>
+              <span class="spacer" />
+              <button type="button" @click="save(viewing.path)">Save</button>
+            </div>
+            <pre v-if="viewing.kind === 'text'">{{ viewing.text }}</pre>
+            <img v-else-if="viewing.kind === 'image'" :src="viewing.url" :alt="viewing.path" />
+            <p v-else-if="viewing.kind === 'large'" class="dim">Large ({{ sizeOf(viewing.size) }}). <button type="button" class="link" @click="view(viewing.path, true)">Show it anyway</button></p>
+            <p v-else class="dim">Not text: save it to open it elsewhere.</p>
+          </template>
+          <p v-else class="dim">Pick a file to read it.</p>
+        </div>
+      </div>
+    </section>
+    <section v-else id="flow-run" class="empty">
+      <p class="dim">Pick a run.</p>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+#flow {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  background: #0b0e11;
+  font-size: 0.85rem;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.spacer {
+  flex: 1;
+}
+.dim {
+  color: #8b949e;
+}
+.bad {
+  color: #f85149;
+}
+.ok {
+  color: #3fb950;
+}
+.warn,
+.warning {
+  color: #d29922;
+}
+.error {
+  color: #f85149;
+}
+h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+h3 {
+  margin: 1rem 0 0.4rem;
+  font-size: 0.9rem;
+}
+button.link {
+  background: none;
+  border: none;
+  color: #58a6ff;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+#flow-runs {
+  box-sizing: border-box;
+  width: 22rem;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem;
+  border-right: 1px solid #30363d;
+  overflow-y: auto;
+}
+#flow-light {
+  color: #8b949e;
+}
+#flow-light.ok {
+  color: #3fb950;
+}
+#flow-light.bad {
+  color: #f85149;
+}
+.field {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+.field input {
+  flex: 1;
+  min-width: 0;
+}
+.filters {
+  display: flex;
+  gap: 0.3rem;
+}
+.filters input,
+.filters select {
+  flex: 1;
+  min-width: 0;
+}
+#flow-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+#flow-list li {
+  padding: 0.35rem 0.4rem;
+  border-radius: 4px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+#flow-list li:hover {
+  background: #161b22;
+}
+#flow-list li.on {
+  border-color: #58a6ff;
+  background: #161b22;
+}
+#flow-list li.none {
+  cursor: default;
+  color: #8b949e;
+}
+.status {
+  font-size: 0.75rem;
+  padding: 0 0.35rem;
+  border-radius: 3px;
+  background: #30363d;
+}
+.status[data-status="succeeded"] {
+  background: #1f6f3b;
+}
+.status[data-status="failed"] {
+  background: #8e1519;
+}
+.status[data-status="running"] {
+  background: #6e5205;
+}
+#flow-run {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0.6rem;
+  gap: 0.5rem;
+}
+#flow-run.empty {
+  align-items: center;
+  justify-content: center;
+}
+#flow-tabs button.on {
+  border-color: #58a6ff;
+}
+.pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+#flow-verdict {
+  font-weight: 600;
+  margin: 0.2rem 0 0.6rem;
+}
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.15rem 0.8rem;
+  margin: 0;
+}
+.facts dt {
+  color: #8b949e;
+}
+.facts dd {
+  margin: 0;
+}
+table {
+  border-collapse: collapse;
+  margin-top: 0.5rem;
+}
+th,
+td {
+  text-align: left;
+  padding: 0.1rem 0.8rem 0.1rem 0;
+  font-weight: normal;
+}
+td {
+  font-variant-numeric: tabular-nums;
+}
+#flow-corners td,
+#flow-numbers td {
+  text-align: right;
+}
+thead th {
+  color: #8b949e;
+}
+tbody th {
+  color: #c9d1d9;
+}
+#flow-reports {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  columns: 2;
+}
+#flow-reports li {
+  display: flex;
+  gap: 0.5rem;
+}
+#flow-picture {
+  display: block;
+  max-width: min(100%, 32rem);
+  background: #fff;
+  cursor: zoom-in;
+}
+#flow-metric-filter {
+  width: 100%;
+  max-width: 30rem;
+}
+.log {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.lines {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin-top: 0.4rem;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+}
+.step summary {
+  display: flex;
+  gap: 0.6rem;
+  cursor: pointer;
+  padding: 0.1rem 0.4rem;
+  position: sticky;
+  top: 0;
+  background: #0d1117;
+}
+pre {
+  margin: 0;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.split {
+  display: flex;
+  gap: 0.6rem;
+  overflow: hidden;
+}
+.tree {
+  box-sizing: border-box;
+  width: 40%;
+  min-width: 18rem;
+  display: flex;
+  flex-direction: column;
+}
+#flow-tree {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  overflow: auto;
+  flex: 1;
+}
+#flow-tree li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+#flow-tree li.on {
+  background: #161b22;
+}
+.viewer {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  border-left: 1px solid #30363d;
+  padding-left: 0.6rem;
+}
+.viewer img {
+  max-width: 100%;
+  background: #fff;
+  margin-top: 0.4rem;
+}
+</style>
