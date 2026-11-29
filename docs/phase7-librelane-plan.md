@@ -13,7 +13,7 @@ PDKs come through Ciel (sky130A by default; gf180mcuD; IHP SG13G2 has shuttle
 templates). This plan pins one LibreLane release and one PDK build, and records both
 in the repository.
 
-Status: L7.2 done (first, to try the server with the four-bit adder); F1 done (the runs in the page); F2 done (a run started from the page); the rest to come.
+Status: L7.2 done (first, to try the server with the four-bit adder); F1 done (the runs in the page); F2 done (a run started from the page); F3 done (the layout in 2D); the rest to come.
 
 ## Decided
 
@@ -284,3 +284,66 @@ Deliberate breaks: 16. Fourteen caught at once. Two were missed:
 
 Both are caught now. The test was also made to wait a frame for the log's scroll to its
 end, which it had read a frame early, now and then.
+
+## F3: done, the layout in 2D
+
+A new crate, `creda_layout`, with no dependencies:
+
+- **GDS** read record by record and flattened from the top cell (the cell no other
+  places). Cells are placed as GDS places them: mirrored, scaled, turned, then moved; arrays
+  by column and row. Paths become one outline each: flush, out by half their width, or out
+  as they say, with mitred corners. Boxes and boundaries are kept as polygons, each turned
+  anticlockwise so overlapping ones fill as one; texts are kept where they land.
+- **DEF:** units, die, components (place and orientation), pins (each port's shapes,
+  placed).
+- **sky130's layers:** each layer and datatype with its name as KLayout shows it
+  (`met1.drawing`, `tap.pin`, `pwell.pin`...), its fill and frame colours and its dither
+  pattern. Generated from open_pdks' `sky130/klayout/sky130.lyp` (Apache-2.0) by
+  `crates/creda_layout/sky130_from_lyp.py`: 427 layers, 55 patterns.
+- **The DEF found in the GDS:** a component's cell box is its `areaid.standardc` shape
+  (81/4), the cell's own area. A component is found if the top cell places its cell turned
+  and mirrored as the DEF's orientation says, with the box's lower left where the DEF says.
+
+The page has a **Layout** tab:
+
+- **Canvas:** the GDS is read in WASM, and each layer becomes one `Path2D`, built once.
+  Each layer is drawn in its colour through its dither pattern, held to the screen's
+  pixels as KLayout holds it, with its outline over it. Drag to move, the wheel zooms
+  about the mouse, and a double click fits. It stays fitted as the window changes until
+  moved by hand.
+- **Layer list:** by layer and datatype, with name, swatch, numbers, and polygons or
+  texts counted. Each layer can be shown or hidden; All, None, and a double click shows
+  one alone.
+- **Under the mouse:** the component or pin the DEF names there (name, cell or net,
+  kind), its box outlined, and where the pointer is, in microns. Texts are drawn once a
+  micron is six pixels wide.
+- **Picture:** the run's own picture beside the layout: `results/top.svg` or `top.svg`
+  where the flow made one, else LibreLane's render.
+
+The adder: 38 layers, 30 with polygons, 61,175 polygons; read and drawn in 1.7 s from the
+server; a whole redraw takes about 56 ms, which is what to make quicker if bigger designs
+need it.
+
+| Check | Where |
+| --- | --- |
+| The adder's GDS as magic wrote it and as KLayout wrote it: on every layer, as many polygons as KLayout counted in each file (its XOR log, kept beside them); no layer KLayout did not list | `cargo test -p creda_layout`, in `ci` |
+| The two files cover the same on every layer (KLayout's XOR found them the same), though their shapes are split differently: an area by sweep, each place counted once | same |
+| Every layer in the adder named; met1, pwell, tap.pin, OUTLINE as the .lyp names them | same |
+| Every one of the DEF's 1864 components where each GDS places its cell, turned as it says; every standard cell placed is one of them (KLayout's file also places its vias as cells); the die; the 16 pins, on its edge; a component's box its cell's size, 2.72 µm high | same |
+| Written here, record by record: a cell placed as it is, mirrored and turned, scaled and turned, and in an array of three by two; reals; paths flush, extended and custom, an L and a slant; a box; a text; a cell placing itself; not GDS; DEF orientations N, S, FS, FN, W, E; a pin placed | same |
+| Through WASM: the layers, met1's colour and hatch, the cells' area hollow, polygons as the page takes them, the DEF found, a component named at its middle | `cargo test -p creda_web`, in `ci` |
+| In a browser, the adder's own GDS and DEF from the stand-in: 38 layers, 30 drawn, 61,175 polygons; names; the DEF said found; the SVG preferred to the render; the die's middle at 50, 50 µm; a component named there, and off the diagonal the one whose box holds the pointer; all hidden, the canvas empty; met2 alone, its 70 polygons, in its colour only; hidden, gone; nwell's lit pixels on its pattern's dots; one layer shown by a double click | `web/tests/flow.mjs`, in `ci` |
+| By hand against the real server: the adder from F2 drawn, named under the mouse | |
+
+Deliberate breaks: 22. Twenty caught at once. Two were missed:
+
+- **The fill pattern not held to the screen** was missed, as nothing looked at the pattern.
+  Now nwell, shown alone and zoomed in, must have its lit pixels on its pattern's dots: 0.68
+  of them are, with its outlines making the rest, against 0.37 at the next best shift of the
+  pattern.
+- **x and y swapped when asking what is under the mouse** was missed: the test pointed at
+  the die's middle, where they are the same. It now also points off the diagonal, and the
+  cell named must hold the pointer.
+
+Both are caught now. KLayout's own counts come from the run's XOR step, so KLayout is
+not needed to check CReda against it.

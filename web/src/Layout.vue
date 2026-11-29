@@ -1,0 +1,435 @@
+<script setup lang="ts">
+// A run's layout in 2D: its GDS, read and flattened in Rust, drawn layer
+// by layer as KLayout colours sky130's; the layers listed by name, each
+// shown or hidden; what the DEF names under the mouse; and the run's own
+// picture beside it.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { LayoutView } from "../pkg/creda_web.js";
+import type { FlowServer, Outputs, RunFile } from "./flow";
+
+const props = defineProps<{ server: FlowServer; id: string; outputs: Outputs; files: RunFile[] }>();
+
+interface Layer {
+  spec: string;
+  name: string;
+  fill: string;
+  frame: string;
+  pattern: string[];
+  polygons: number;
+  texts: number;
+}
+interface Named {
+  name: string;
+  what: string;
+  kind: string;
+  area: [number, number, number, number];
+}
+
+const state = ref<"loading" | "ready" | "none" | "broken">("loading");
+const problem = ref("");
+const layers = ref<Layer[]>([]);
+const shown = ref<boolean[]>([]);
+const defSaid = ref<{ components: number; pins: number; missing: string[] } | null>(null);
+const here = ref<Named[]>([]);
+const pointer = ref<[number, number] | null>(null);
+const drawn = ref({ layers: 0, polygons: 0 });
+const canvas = ref<HTMLCanvasElement | null>(null);
+const box = ref<HTMLElement | null>(null);
+const showPicture = ref(true);
+const picture = ref("");
+const picturePath = ref("");
+
+let view: LayoutView | null = null;
+let paths: Path2D[] = [];
+// Each layer's fill: its colour in its pattern's pixels, as KLayout
+// dithers it; none where the pattern is blank.
+let fills: (CanvasPattern | null)[] = [];
+// Fitted to the window until moved or zoomed by hand: fitted again as it
+// changes size.
+let fitted = true;
+let texts: [number, string, number, number][] = [];
+let perMicron = 1000;
+let bounds = [0, 0, 1, 1];
+// Screen = (x - left) * scale, (top - y) * scale: in CSS pixels.
+const camera = shallowRef({ left: 0, top: 1, scale: 1 });
+
+// The run's own picture: an SVG of the layout where the flow made one,
+// else LibreLane's render.
+function pictureOf(): string {
+  for (const path of ["results/top.svg", "top.svg"]) {
+    if (props.files.some((file) => file.path === path)) return path;
+  }
+  return props.outputs.render ?? "";
+}
+
+async function load() {
+  state.value = "loading";
+  const gds = props.outputs.gds;
+  if (!gds) {
+    state.value = "none";
+    return;
+  }
+  try {
+    const [bytes, defText] = await Promise.all([
+      props.server.file(props.id, gds),
+      props.outputs.def ? props.server.file(props.id, props.outputs.def).then((data) => new TextDecoder().decode(data)) : Promise.resolve(""),
+    ]);
+    view?.free();
+    view = new LayoutView(bytes);
+    perMicron = view.per_micron();
+    const found = view.bounds();
+    bounds = found.length === 4 ? Array.from(found) : [0, 0, perMicron, perMicron];
+    layers.value = JSON.parse(view.layers()) as Layer[];
+    shown.value = layers.value.map(() => true);
+    paths = layers.value.map((_, index) => {
+      const flat = view!.polygons(index);
+      const path = new Path2D();
+      let at = 0;
+      while (at < flat.length) {
+        const count = flat[at];
+        path.moveTo(flat[at + 1], flat[at + 2]);
+        for (let point = 1; point < count; point += 1) path.lineTo(flat[at + 1 + 2 * point], flat[at + 2 + 2 * point]);
+        path.closePath();
+        at += 1 + 2 * count;
+      }
+      return path;
+    });
+    fills = layers.value.map((layer) => fillOf(layer));
+    texts = JSON.parse(view.texts()) as [number, string, number, number][];
+    if (defText) defSaid.value = JSON.parse(view.read_def(defText)) as { components: number; pins: number; missing: string[] };
+    state.value = "ready";
+    await nextTick();
+    fit();
+  } catch (error) {
+    problem.value = error instanceof Error ? error.message : String(error);
+    state.value = "broken";
+  }
+  picturePath.value = pictureOf();
+  if (picturePath.value) {
+    try {
+      const bytes = await props.server.file(props.id, picturePath.value);
+      const type = picturePath.value.endsWith(".svg") ? "image/svg+xml" : "image/png";
+      picture.value = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
+    } catch {
+      picturePath.value = "";
+    }
+  }
+}
+
+function fillOf(layer: Layer): CanvasPattern | null {
+  const rows = layer.pattern;
+  if (!rows.some((row) => row.includes("*"))) return null;
+  const width = Math.max(...rows.map((row) => row.length));
+  const tile = document.createElement("canvas");
+  tile.width = width;
+  tile.height = rows.length;
+  const context = tile.getContext("2d")!;
+  context.fillStyle = layer.fill;
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x += 1) if (row[x] === "*") context.fillRect(x, y, 1, 1);
+  });
+  return context.createPattern(tile, "repeat");
+}
+
+function fit() {
+  fitted = true;
+  const element = box.value;
+  if (!element) return;
+  const [x0, y0, x1, y1] = bounds;
+  const scale = Math.min(element.clientWidth / (x1 - x0), element.clientHeight / (y1 - y0)) * 0.95;
+  const left = (x0 + x1) / 2 - element.clientWidth / 2 / scale;
+  const top = (y0 + y1) / 2 + element.clientHeight / 2 / scale;
+  camera.value = { left, top, scale };
+}
+
+let frame = 0;
+const redraw = () => {
+  if (!frame) frame = requestAnimationFrame(draw);
+};
+
+function draw() {
+  frame = 0;
+  const element = canvas.value;
+  const holder = box.value;
+  if (!element || !holder) return;
+  const ratio = window.devicePixelRatio || 1;
+  const width = holder.clientWidth;
+  const height = holder.clientHeight;
+  if (element.width !== Math.round(width * ratio) || element.height !== Math.round(height * ratio)) {
+    element.width = Math.round(width * ratio);
+    element.height = Math.round(height * ratio);
+    element.style.width = `${width}px`;
+    element.style.height = `${height}px`;
+  }
+  const context = element.getContext("2d")!;
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.fillStyle = "#000000";
+  context.fillRect(0, 0, element.width, element.height);
+  const { left, top, scale } = camera.value;
+  const into = () => context.setTransform(ratio * scale, 0, 0, -ratio * scale, -ratio * scale * left, ratio * scale * top);
+  let count = { layers: 0, polygons: 0 };
+  layers.value.forEach((layer, index) => {
+    if (!shown.value[index] || layer.polygons === 0) return;
+    into();
+    const fill = fills[index];
+    if (fill) {
+      // The pattern held to the screen's pixels, whatever the zoom.
+      fill.setTransform(context.getTransform().inverse());
+      context.fillStyle = fill;
+      context.fill(paths[index]);
+    }
+    context.strokeStyle = layer.frame;
+    context.lineWidth = 1 / (ratio * scale);
+    context.stroke(paths[index]);
+    count = { layers: count.layers + 1, polygons: count.polygons + layer.polygons };
+  });
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  // Texts once a micron is wide enough to read them by.
+  if (scale * perMicron > 6) {
+    context.font = "11px ui-monospace, monospace";
+    context.textBaseline = "middle";
+    for (const [index, text, x, y] of texts) {
+      if (!shown.value[index]) continue;
+      const sx = (x - left) * scale;
+      const sy = (top - y) * scale;
+      if (sx < -50 || sy < -20 || sx > width + 50 || sy > height + 20) continue;
+      context.fillStyle = layers.value[index].frame;
+      context.fillText(text, sx + 2, sy);
+    }
+  }
+  // What is under the mouse, outlined.
+  const first = here.value[0];
+  if (first) {
+    const [x0, y0, x1, y1] = first.area;
+    context.strokeStyle = "#ffffff";
+    context.lineWidth = 1.5;
+    context.strokeRect((x0 - left) * scale, (top - y1) * scale, (x1 - x0) * scale, (y1 - y0) * scale);
+  }
+  drawn.value = count;
+}
+
+watch([shown, camera, here], redraw, { deep: true });
+
+// ---- the mouse: dragged to move, the wheel to zoom about it ----
+
+let dragging: { x: number; y: number; left: number; top: number } | null = null;
+const at = (event: MouseEvent): [number, number] => {
+  const rect = canvas.value!.getBoundingClientRect();
+  const { left, top, scale } = camera.value;
+  return [left + (event.clientX - rect.left) / scale, top - (event.clientY - rect.top) / scale];
+};
+function down(event: MouseEvent) {
+  dragging = { x: event.clientX, y: event.clientY, ...camera.value };
+}
+function move(event: MouseEvent) {
+  if (dragging) {
+    const { scale } = camera.value;
+    if (event.clientX !== dragging.x || event.clientY !== dragging.y) fitted = false;
+    camera.value = { scale, left: dragging.left - (event.clientX - dragging.x) / scale, top: dragging.top + (event.clientY - dragging.y) / scale };
+    return;
+  }
+  if (!view) return;
+  const [x, y] = at(event);
+  pointer.value = [x / perMicron, y / perMicron];
+  const found = JSON.parse(view.at(x, y)) as Named[];
+  if (found[0]?.name !== here.value[0]?.name || found.length !== here.value.length) here.value = found;
+}
+function up() {
+  dragging = null;
+}
+function leave() {
+  dragging = null;
+  pointer.value = null;
+  if (here.value.length) here.value = [];
+}
+function wheel(event: WheelEvent) {
+  const [x, y] = at(event);
+  const factor = Math.exp(-event.deltaY * 0.0015);
+  const { left, top, scale } = camera.value;
+  const next = Math.min(Math.max(scale * factor, 1e-5), 50);
+  fitted = false;
+  camera.value = { scale: next, left: x - (x - left) * (scale / next), top: y + (top - y) * (scale / next) };
+}
+
+const allShown = computed(() => shown.value.every(Boolean));
+const setAll = (on: boolean) => (shown.value = shown.value.map(() => on));
+const only = (index: number) => (shown.value = shown.value.map((_, at) => at === index));
+const micron = (value: number) => (value / perMicron).toFixed(3);
+
+let resize: ResizeObserver | null = null;
+onMounted(() => {
+  void load();
+  resize = new ResizeObserver(() => (fitted ? fit() : redraw()));
+  if (box.value) resize.observe(box.value);
+});
+watch(
+  () => [props.id, props.outputs.gds],
+  () => void load(),
+);
+onBeforeUnmount(() => {
+  resize?.disconnect();
+  cancelAnimationFrame(frame);
+  view?.free();
+  view = null;
+  if (picture.value) URL.revokeObjectURL(picture.value);
+});
+</script>
+
+<template>
+  <div id="flow-layout" class="layout" :data-state="state" :data-layers="layers.length" :data-drawn-layers="drawn.layers" :data-drawn-polygons="drawn.polygons" :data-here="here[0]?.name ?? ''">
+    <aside class="layers">
+      <div class="row">
+        <strong>Layers</strong>
+        <span class="spacer" />
+        <button type="button" :disabled="allShown" @click="setAll(true)">All</button>
+        <button type="button" @click="setAll(false)">None</button>
+      </div>
+      <ul id="flow-layers">
+        <li v-for="(layer, index) in layers" :key="layer.spec" :data-spec="layer.spec" :data-name="layer.name" :data-pattern="layer.pattern.join('/')" :title="`${layer.polygons} polygons, ${layer.texts} texts; double-click to show only this`" @dblclick="only(index)">
+          <input v-model="shown[index]" type="checkbox" />
+          <span class="swatch" :style="{ background: layer.fill, borderColor: layer.frame }" />
+          <span class="name">{{ layer.name || layer.spec }}</span>
+          <span class="spacer" />
+          <span class="dim">{{ layer.spec }}</span>
+          <span class="dim count">{{ layer.polygons || (layer.texts ? `${layer.texts} T` : "") }}</span>
+        </li>
+      </ul>
+    </aside>
+    <div class="middle">
+      <div class="row bar">
+        <button type="button" title="The whole layout (or double-click it)" @click="fit">Fit</button>
+        <label v-if="picturePath"><input v-model="showPicture" type="checkbox" /> picture</label>
+        <span v-if="state === 'loading'" class="dim">reading the GDS…</span>
+        <span v-else-if="state === 'none'" class="dim">This run has no GDS.</span>
+        <span v-else-if="state === 'broken'" id="flow-layout-problem" class="bad">{{ problem }}</span>
+        <span v-else class="dim">{{ drawn.polygons }} polygons on {{ drawn.layers }} layers</span>
+        <span v-if="defSaid" class="dim">· DEF: {{ defSaid.components }} components, {{ defSaid.pins }} pins<template v-if="defSaid.missing.length">, <span class="bad">{{ defSaid.missing.length }} not in the GDS</span></template></span>
+        <span class="spacer" />
+        <span id="flow-here">
+          <template v-if="here[0]">
+            <strong>{{ here[0].name }}</strong> <span class="dim">{{ here[0].what }} · {{ here[0].kind }}</span>
+          </template>
+        </span>
+        <span v-if="pointer" class="dim">{{ pointer[0].toFixed(3) }}, {{ pointer[1].toFixed(3) }} µm</span>
+      </div>
+      <div class="views">
+        <div ref="box" class="canvas">
+          <canvas ref="canvas" @mousedown="down" @mousemove="move" @mouseup="up" @mouseleave="leave" @wheel.prevent="wheel" @dblclick="fit" />
+        </div>
+        <figure v-if="picturePath && showPicture" id="flow-layout-picture">
+          <img v-if="picture" :src="picture" :alt="picturePath" />
+          <figcaption class="dim">{{ picturePath }}</figcaption>
+        </figure>
+      </div>
+      <p v-if="here.length > 1" class="dim under">also here: {{ here.slice(1).map((each) => `${each.name} (${each.what})`).join(", ") }}</p>
+      <p v-if="here[0]" id="flow-here-area" class="dim under">{{ micron(here[0].area[0]) }}, {{ micron(here[0].area[1]) }} to {{ micron(here[0].area[2]) }}, {{ micron(here[0].area[3]) }} µm</p>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.layout {
+  display: flex;
+  gap: 0.6rem;
+  flex: 1;
+  min-height: 0;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.spacer {
+  flex: 1;
+}
+.dim {
+  color: #8b949e;
+}
+.bad {
+  color: #f85149;
+}
+.layers {
+  width: 17rem;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+#flow-layers {
+  list-style: none;
+  margin: 0.3rem 0 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+}
+#flow-layers li input,
+#flow-layers li .dim {
+  flex: none;
+}
+#flow-layers li .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+#flow-layers li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+  cursor: default;
+}
+.swatch {
+  width: 0.9rem;
+  height: 0.7rem;
+  border: 1px solid;
+  opacity: 0.8;
+  flex: none;
+}
+.count {
+  min-width: 3rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.middle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.bar {
+  flex-wrap: wrap;
+}
+.views {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 0.6rem;
+  margin-top: 0.3rem;
+}
+.canvas {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid #30363d;
+}
+canvas {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+}
+figure {
+  margin: 0;
+  width: 30%;
+  display: flex;
+  flex-direction: column;
+}
+figure img {
+  max-width: 100%;
+  background: #fff;
+}
+.under {
+  margin: 0.2rem 0 0;
+}
+</style>

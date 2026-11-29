@@ -1,0 +1,12 @@
+[package]
+name = "creda_layout"
+description = "A chip's layout: GDS read and flattened by layer, sky130's layers named, DEF components found in it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

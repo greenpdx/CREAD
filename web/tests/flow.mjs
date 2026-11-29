@@ -4,14 +4,16 @@
 // the runs listed and filtered, one picked, its summary and reports, its
 // log by steps followed to its end and no further, its file index with a
 // text file and a picture opened, files ticked and downloaded as a zip,
-// a run deleted, a new run started from Verilog picked or a job file
+// its layout drawn from the adder's own GDS and DEF, layers named,
+// shown and hidden, what is under the mouse named, a run deleted, a new
+// run started from Verilog picked or a job file
 // and its log followed live as it comes, and a server that does not
 // answer said so.
 //
 //   node tests/flow.mjs [screenshot.png]      after `npm run build`
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,6 +64,11 @@ const ADDER = {
 const BROKEN = { id: "0badc0ffee00", name: "", design_name: "alu", pdk: "sky130A", status: "failed", error: "Yosys: syntax error", runtime_s: 3 };
 let runs = [ADDER, BROKEN];
 
+// The four-bit adder as the server hardened it: its GDS and DEF.
+const ADDER_FOLDER = new URL("../../tests/flow/adder4/", import.meta.url);
+const GDS = readFileSync(new URL("top.gds", ADDER_FOLDER));
+const DEF = readFileSync(new URL("top.def", ADDER_FOLDER), "utf8");
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>';
 // A PNG of one pixel.
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64");
 const FILES = {
@@ -71,11 +78,14 @@ const FILES = {
   // As LibreLane writes it, with Python's bare Infinity for a slack with no path.
   "project/runs/run/final/metrics.json": JSON.stringify({ ...ADDER.metrics, "timing__setup__ws__corner:nom_tt_025C_1v80": 3.747, design__die__bbox: "0.0 0.0 100.0 100.0" }).replace(/}$/, ', "timing__setup_r2r__ws": Infinity, "clock__skew__worst_hold": -Infinity, "note": "Infinity, NaN"}'),
   "project/runs/run/final/render/top.png": PNG,
-  "project/runs/run/final/gds/top.gds": Buffer.from([0, 6, 0, 2, 0, 0x80, 0xff, 0xfe]),
+  "project/runs/run/final/gds/top.gds": GDS,
+  "project/runs/run/final/def/top.def": DEF,
+  "project/runs/run/final/odb/top.odb": Buffer.from([0, 6, 0, 2, 0, 0x80, 0xff, 0xfe]),
+  "results/top.svg": SVG,
   "reports/synthesis/stat.rpt": "Number of cells: 124\n",
   "reports/timing/summary.rpt": "worst setup slack 1.888\n",
 };
-const OUTPUTS = { gds: "project/runs/run/final/gds/top.gds", metrics: "project/runs/run/final/metrics.json", render: "project/runs/run/final/render/top.png" };
+const OUTPUTS = { gds: "project/runs/run/final/gds/top.gds", def: "project/runs/run/final/def/top.def", odb: "project/runs/run/final/odb/top.odb", metrics: "project/runs/run/final/metrics.json", render: "project/runs/run/final/render/top.png" };
 const LOG = [
   "LibreLane 3.0.17",
   "[12:00:00] Running 'Verilator.Lint' at 'runs/run/01-verilator-lint'…",
@@ -309,13 +319,13 @@ try {
   await page.click('#flow-tree li[data-path="project/runs/run/final/render/"] button');
   await page.click('#flow-tree li[data-path="project/runs/run/final/render/top.png"] button');
   await until(() => document.querySelector("#flow-viewer img")?.complete && document.querySelector("#flow-viewer img").naturalWidth === 1, "the picture drawn");
-  await page.click('#flow-tree li[data-path="project/runs/run/final/gds/"] button');
-  await page.click('#flow-tree li[data-path="project/runs/run/final/gds/top.gds"] button');
-  await until(() => document.querySelector("#flow-viewer")?.dataset.kind === "binary", "the GDS said not text");
+  await page.click('#flow-tree li[data-path="project/runs/run/final/odb/"] button');
+  await page.click('#flow-tree li[data-path="project/runs/run/final/odb/top.odb"] button');
+  await until(() => document.querySelector("#flow-viewer")?.dataset.kind === "binary", "the database said not text");
 
   // Files ticked, a folder and a file, and downloaded as one zip.
   await page.check('#flow-tree li[data-path="reports/"] input');
-  await page.check('#flow-tree li[data-path="project/runs/run/final/gds/top.gds"] input');
+  await page.check('#flow-tree li[data-path="project/runs/run/final/odb/top.odb"] input');
   expect("what the button says", (await page.textContent("#flow-download")).trim(), "Download 3 (53 B)");
   const [saved] = await Promise.all([page.waitForEvent("download"), page.click("#flow-download")]);
   const folder = mkdtempSync(join(tmpdir(), "creda-flow-"));
@@ -327,14 +337,119 @@ try {
   );
   const hex = (path) => Buffer.from(FILES[path]).toString("hex");
   expect("the zip's files, as the server has them", inside, {
-    [`${ADDER.id}/project/runs/run/final/gds/top.gds`]: hex("project/runs/run/final/gds/top.gds"),
+    [`${ADDER.id}/project/runs/run/final/odb/top.odb`]: hex("project/runs/run/final/odb/top.odb"),
     [`${ADDER.id}/reports/synthesis/stat.rpt`]: hex("reports/synthesis/stat.rpt"),
     [`${ADDER.id}/reports/timing/summary.rpt`]: hex("reports/timing/summary.rpt"),
   });
   writeFileSync(join(folder, "ok"), "");
 
+  // The layout: the adder's GDS, drawn by layer.
+  await page.click('#flow-tabs [data-tab="layout"]');
+  await until(() => document.querySelector("#flow-layout")?.dataset.state === "ready", "the GDS read");
+  const layout = await data("#flow-layout");
+  expect("the layers, those with texts only too", layout.layers, "38");
+  expect("all drawn, as KLayout counts their polygons", [layout.drawnLayers, layout.drawnPolygons], ["30", "61175"]);
+  const named = (spec) => page.getAttribute(`#flow-layers li[data-spec="${spec}"]`, "data-name");
+  expect("named as sky130 names them", [await named("68/20"), await named("122/16"), await named("81/4"), await named("236/0")], ["met1.drawing", "pwell.pin", "areaid.standardc", "OUTLINE"]);
+  expect("the DEF read, every component in the GDS", (await page.textContent("#flow-layout .bar")).includes("DEF: 1864 components, 18 pins"), true);
+  expect("none missing", (await page.textContent("#flow-layout .bar")).includes("not in the GDS"), false);
+  expect("the flow's own SVG beside it, before the render", (await page.textContent("#flow-layout-picture figcaption")).trim(), "results/top.svg");
+  await until(() => document.querySelector("#flow-layout-picture img")?.naturalWidth === 20, "the SVG drawn");
+  // The middle of the die, under the mouse: 50 µm each way, and a cell there.
+  const canvas = await page.locator("#flow-layout canvas").boundingBox();
+  await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+  await until(() => document.querySelector("#flow-layout")?.dataset.here !== "", "a cell under the mouse");
+  const middle = (await page.textContent("#flow-layout .bar")).match(/(-?[\d.]+), (-?[\d.]+) µm/);
+  expect("the middle, in microns", Math.abs(Number(middle[1]) - 50) < 3 && Math.abs(Number(middle[2]) - 50) < 3, true);
+  const here = (await data("#flow-layout")).here;
+  expect("a component the DEF names", DEF.includes(`- ${here} sky130_fd_sc_hd__`), true);
+  expect("its cell said", (await page.textContent("#flow-here")).includes("sky130_fd_sc_hd__"), true);
+  // Off the diagonal: the cell named is the one whose box the pointer is in.
+  await page.mouse.move(canvas.x + canvas.width * 0.25, canvas.y + canvas.height * 0.4);
+  await until(() => /µm/.test(document.querySelector("#flow-here-area")?.textContent ?? "") && document.querySelector("#flow-layout")?.dataset.here !== "", "a cell off the diagonal");
+  const pointerAt = (await page.textContent("#flow-layout .bar")).match(/(-?[\d.]+), (-?[\d.]+) µm/).slice(1).map(Number);
+  const area = (await page.textContent("#flow-here-area")).match(/-?[\d.]+/g).map(Number);
+  expect("off the diagonal", Math.abs(pointerAt[0] - pointerAt[1]) > 5, true);
+  expect("the pointer in the box of the cell named", area[0] <= pointerAt[0] && pointerAt[0] <= area[2] && area[1] <= pointerAt[1] && pointerAt[1] <= area[3], true);
+  await page.mouse.move(canvas.x + canvas.width + 50, canvas.y);
+  // How many of the canvas's pixels are not the background.
+  const pixels = () =>
+    page.evaluate(() => {
+      const canvas = document.querySelector("#flow-layout canvas");
+      const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+      let lit = 0;
+      for (let at = 0; at < data.length; at += 4) if (data[at] + data[at + 1] + data[at + 2] > 0) lit += 1;
+      return lit;
+    });
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  // All hidden: nothing drawn.
+  await page.click('#flow-layout button:text("None")');
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnLayers === "0", "nothing drawn");
+  await frames();
+  expect("all hidden: the canvas empty", await pixels(), 0);
+  // met2 alone: only magenta.
+  await page.check('#flow-layers li[data-spec="69/20"] input');
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnLayers === "1", "met2 drawn");
+  await frames();
+  expect("met2 alone: its 70 polygons", (await data("#flow-layout")).drawnPolygons, "70");
+  const met2 = await page.evaluate(() => {
+    const canvas = document.querySelector("#flow-layout canvas");
+    const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+    let lit = 0;
+    let magenta = 0;
+    for (let at = 0; at < data.length; at += 4) {
+      const [r, g, b] = [data[at], data[at + 1], data[at + 2]];
+      if (r + g + b === 0) continue;
+      lit += 1;
+      if (g < 40 && Math.abs(r - b) < 40) magenta += 1;
+    }
+    return { lit, magenta };
+  });
+  expect("met2 alone: drawn, and in met2's colour only", met2.lit > 1000 && met2.magenta === met2.lit, true);
+  // Hidden again: gone from the canvas.
+  await page.uncheck('#flow-layers li[data-spec="69/20"] input');
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnLayers === "0", "met2 hidden");
+  await frames();
+  expect("met2 hidden: gone from the canvas", await pixels(), 0);
+  // nwell alone: its pattern held to the screen's pixels, as KLayout
+  // dithers, whatever the zoom: its lit pixels, but for its outlines,
+  // where its pattern has a dot.
+  await page.check('#flow-layers li[data-spec="64/20"] input');
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnLayers === "1", "nwell drawn");
+  // Zoomed in, so its fill is most of it, not its outlines.
+  await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+  for (let step = 0; step < 6; step += 1) await page.mouse.wheel(0, -300);
+  await frames();
+  const rows = (await page.getAttribute('#flow-layers li[data-spec="64/20"]', "data-pattern")).split("/");
+  expect("nwell's pattern: neither blank nor solid", rows.join("").includes("*") && rows.join("").includes("."), true);
+  const onPattern = await page.evaluate((rows) => {
+    const canvas = document.querySelector("#flow-layout canvas");
+    const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+    let lit = 0;
+    let dotted = 0;
+    for (let y = 0; y < canvas.height; y += 1) {
+      for (let x = 0; x < canvas.width; x += 1) {
+        const at = 4 * (y * canvas.width + x);
+        if (data[at] + data[at + 1] + data[at + 2] === 0) continue;
+        lit += 1;
+        const row = rows[y % rows.length];
+        if (row[x % row.length] === "*") dotted += 1;
+      }
+    }
+    return dotted / lit;
+  }, rows);
+  expect(`nwell's lit pixels on its pattern's dots (${onPattern.toFixed(2)})`, onPattern > 0.55, true);
+  await page.uncheck('#flow-layers li[data-spec="64/20"] input');
+  await page.click('#flow-layout button:text("Fit")');
+
+  // Shown only, by a double click on its name.
+  await page.click('#flow-layout button:text("All")');
+  await page.dblclick('#flow-layers li[data-spec="68/20"] .name');
+  await until(() => document.querySelector("#flow-layout")?.dataset.drawnPolygons === "3839", "met1 only, by a double click");
+
   // The failed run: said so, then deleted, after asking.
   await page.click(`#flow-list li[data-id="${BROKEN.id}"]`);
+  await until(() => document.querySelector("#flow-layout")?.dataset.state === "none", "a failed run: no GDS");
   await page.click('#flow-tabs [data-tab="summary"]');
   await until(() => document.querySelector("#flow")?.dataset.picked === "0badc0ffee00", "the failed run picked");
   expect("the failure", (await page.textContent("#flow-verdict")).trim(), "Failed: Yosys: syntax error");
@@ -445,4 +560,4 @@ if (failures.length > 0) {
   console.error(failures.join("\n"));
   process.exit(1);
 }
-console.log("flow: runs listed and filtered, a run's summary, log by steps, files read and zipped, a run deleted, a run started and followed live, as the server has them");
+console.log("flow: runs listed and filtered, a run's summary, log by steps, files read and zipped, its layout drawn by layer, a run deleted, a run started and followed live, as the server has them");

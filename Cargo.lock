@@ -252,6 +252,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "creda_layout"
+version = "0.1.0"
+
+[[package]]
 name = "creda_live"
 version = "0.1.0"
 dependencies = [
@@ -302,6 +306,7 @@ dependencies = [
  "creda_core",
  "creda_flow",
  "creda_hdl",
+ "creda_layout",
  "creda_live",
  "creda_schem",
  "creda_sim",

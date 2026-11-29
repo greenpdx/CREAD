@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { flow_verdict, zip_files } from "../pkg/creda_web.js";
 import { DEFAULT_SERVER, FlowServer, type Job, type Outputs, RUN_FILES, type RunFile, type RunStatus, finished, jobOf, jobProblems, levelOf, modulesIn, parseLenient, sizeOf, stepOf, topOf, treeRows } from "./flow";
+import Layout from "./Layout.vue";
 import { download } from "./storage";
 
 const props = defineProps<{ server?: string; projectVerilog?: () => Record<string, string> }>();
@@ -38,7 +39,7 @@ const problem = ref("");
 const runs = ref<RunStatus[]>([]);
 const filter = ref({ design: "", status: "", name: "" });
 const picked = ref<RunStatus | null>(null);
-const tab = ref<"summary" | "log" | "files">("summary");
+const tab = ref<"summary" | "log" | "files" | "layout">("summary");
 
 const attempt = async (what: () => Promise<void>) => {
   try {
@@ -587,7 +588,7 @@ onBeforeUnmount(() => {
         <span class="status" :data-status="picked.status">{{ picked.status }}</span>
         <span class="spacer" />
         <nav id="flow-tabs">
-          <button v-for="name in ['summary', 'log', 'files'] as const" :key="name" type="button" :data-tab="name" :class="{ on: tab === name }" @click="tab = name">{{ name[0].toUpperCase() + name.slice(1) }}</button>
+          <button v-for="name in ['summary', 'log', 'files', 'layout'] as const" :key="name" type="button" :data-tab="name" :class="{ on: tab === name }" @click="tab = name">{{ name[0].toUpperCase() + name.slice(1) }}</button>
         </nav>
         <button id="flow-delete" type="button" :disabled="!finished(picked.status)" title="Delete this run from the server" @click="removeRun">Delete</button>
       </div>
@@ -694,6 +695,8 @@ onBeforeUnmount(() => {
           </details>
         </div>
       </div>
+
+      <Layout v-else-if="tab === 'layout'" :server="server" :id="picked.id" :outputs="outputs" :files="files" />
 
       <div v-else id="flow-files" class="pane split">
         <div class="tree">
