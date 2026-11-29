@@ -1,6 +1,6 @@
 # Plan: inputs set where they are seen, and a testbench written in the page
 
-Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet). Order: V4, V5 to V7, and S2.
+Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page), S1 done (a value typed on the sheet), V4 done (drawings written as Verilog). Order: V5 to V7, and S2.
 
 Asked for: inputs set on the display, on the sheet and in the waveform; and a testbench
 script written, run and checked in the page. (This is item 1 of `user-list.md`, the
@@ -275,6 +275,51 @@ operator, `always @(posedge ...)` for each register, instances for blocks), not 
 netlist of Yosys cells written now. Checked by: every drawn project in the tests written,
 read by Yosys and by Icarus, run under its testbench to the same log as the drawing's
 simulation; read back by V1 with no error.
+
+### V4: done
+
+`creda_schem::hdl::write(project)`: the top and every module it uses, those it places
+first, each as a person would write it, laid out by `creda_verilog::format`. `creda verilog
+PROJECT [--out FILE]`, and **Save Verilog** in the page.
+
+- **A drawn module:** its parameters as `parameter`s; its ports, and its nets as `wire`s
+  (or `reg`, where an `always` gives them their value), by their names, escaped where
+  they are not plain or are keywords; its note as a comment above it, and each block's
+  note above the block.
+- **Each block** as its cells in `lower` mean it: a gate `assign y = a & b & c;` (`~(...)`
+  if it inverts); `add`/`sub` with the carry or borrow out as the top of a sum one bit
+  wider (`assign {cout, y} = a + b + cin;`); `mul`, `lt`, `le`, `shr`, `extend` with
+  `$signed` where SIGNED; `slice` a part select; `join` a concatenation, A on top; `mux2`
+  and `mux` (`s == 0 ? a : ... : 0`, 0 past the last input); `decoder`, `encoder` (the last
+  that is 1), `tristate` (`{W{1'bz}}`); `reg` an `always @(posedge|negedge clk ...)` with
+  its reset over its enable, at once or on the clock; `latch`, `sr_latch` (R wins);
+  `ram`/`rom` an array, its contents written in as the file gives them (a word of `x`
+  all unknown), reads at once or on the clock; `alu` an `assign` choosing by OP, its
+  flags as the cells have them.
+- **A state machine:** its codes as `localparam`s named for its states, a register with
+  its reset (on the clock or at once, high or low), and an `always @*` of the next state
+  and the outputs, a `case` of the states, each state's transitions in order as `if` /
+  `else if`; conditions and values worked out at their own widths as the machine has
+  them (braced where Verilog would widen them), numbers sized.
+- **An instance** of another module with its parameters; of a **Verilog block**, by the
+  name its source has and with the parameters it was imported with (from the netlist),
+  its source written once after.
+
+| Check | Where |
+| --- | --- |
+| Every block of the library, at every count of inputs and widths `blocks.rs` tries (gates, arithmetic and compares, select, storage over 200 steps, the ALU), written by CReda and run under Icarus on the same random inputs as the drawing: the same outputs, bit for bit, as the drawn block (and as the Verilog written by hand) | `cargo test -p creda_live --test blocks`, in `ci` |
+| The seven drawn projects with testbenches (alu_demo, counter, fsm, levels, mini_alu, regfile, vblock), written and run under Icarus with their designs' testbenches: each prints its `expect.log` | `cargo test -p creda_live --test testbench`, in `ci` |
+| Every project of `tests/projects` written: Yosys reads and elaborates it (`hierarchy -check`, `proc`), and CReda's reader finds nothing wrong | same |
+| Names escaped; widths and expressions; a condition kept at its own width; the counter written, every line; what cannot be written says why | `cargo test -p creda_schem` |
+| `creda verilog`, to standard output and to a file; **Save Verilog** in a browser | `cargo test -p creda_cli`; `web/tests/bench.mjs` |
+
+Deliberate breaks: 30, one of each block's and the machine's meanings and of the
+instances. All caught at once.
+
+Found while making it: a memory's file read by `$readmemh` makes a word written `x` only
+its low digit unknown, where CReda has the whole word unknown, so the contents are
+written into the Verilog; and `$signed(a) >>> n` inside an unsigned `?:` is a logical
+shift, so the ALU's SRA is braced.
 
 ### V5 to V7: designs read without Yosys
 

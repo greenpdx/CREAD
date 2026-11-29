@@ -17,6 +17,7 @@ pub mod fsm_edit;
 pub mod fsm_tables;
 pub mod generate;
 pub mod geometry;
+pub mod hdl;
 pub mod index;
 pub mod layout;
 pub mod library;

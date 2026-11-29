@@ -126,6 +126,19 @@ pub fn play(dir: &Path, bench: &Path, vcd: Option<&Path>) -> Result<(), String> 
     Ok(())
 }
 
+/// Writes a project's drawing as Verilog, to `out` or standard output.
+pub fn verilog(dir: &Path, out: Option<&Path>) -> Result<(), String> {
+    let (_, project) = read(dir)?;
+    let text = creda_schem::hdl::write(&project)?;
+    match out {
+        Some(path) => fs::write(path, text).map_err(|error| format!("{}: {error}", path.display())),
+        None => {
+            print!("{text}");
+            Ok(())
+        }
+    }
+}
+
 /// Plays a testbench in Verilog on a project: prints what it prints, and
 /// what failed; writes the VCD its `$dumpfile` names (or `vcd`).
 pub fn play_testbench(

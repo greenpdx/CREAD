@@ -160,9 +160,41 @@ fn icarus(name: &str, source: &str) -> String {
     String::from_utf8_lossy(&run.stdout).into_owned()
 }
 
+/// The Verilog of a case: written by hand, or by CReda from the block
+/// drawn (`creda_schem::hdl`), its memory's file where it says.
+fn verilog_of(
+    name: &str,
+    number: usize,
+    case: &Case,
+    project: &Project,
+    ports: &[String],
+    written: bool,
+) -> String {
+    if !written {
+        return format!(
+            "module c{number}({});\n{}\nendmodule\n",
+            ports.join(", "),
+            case.verilog
+        );
+    }
+    let text = creda_schem::hdl::write_module(project, "one")
+        .unwrap_or_else(|error| panic!("{}: {error}", case.what()));
+    let text = text.replacen("module one ", &format!("module c{number} "), 1);
+    match &case.memory {
+        Some(contents) => {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/blocks");
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(format!("{name}_{number}.hex"));
+            std::fs::write(&file, contents).unwrap();
+            text.replace("\"memory/one.g.hex\"", &format!("\"{}\"", file.display()))
+        }
+        None => text,
+    }
+}
+
 /// Checks every case on the same random inputs here and in Verilog:
 /// every output, bit for bit. Returns how many lines were compared.
-fn check(name: &str, cases: &[Case], vectors: usize) -> usize {
+fn check(name: &str, cases: &[Case], vectors: usize, written: bool) -> usize {
     let mut rng = Rng(11);
     let mut ours = Vec::new();
     let (mut modules, mut bench) = (String::new(), String::from("module tb;\n"));
@@ -181,13 +213,7 @@ fn check(name: &str, cases: &[Case], vectors: usize) -> usize {
             .map(|pin| port("input", pin))
             .chain(case.outs.iter().map(|pin| port("output", pin)))
             .collect();
-        writeln!(
-            modules,
-            "module c{number}({});\n{}\nendmodule",
-            ports.join(", "),
-            case.verilog
-        )
-        .unwrap();
+        modules.push_str(&verilog_of(name, number, case, &project, &ports, written));
         let mut wiring = Vec::new();
         for (pin, width) in &case.ins {
             let pin = pin.to_lowercase();
@@ -321,7 +347,7 @@ fn gates() {
             format!("assign y = en ? a : {width}'bz;"),
         ));
     }
-    let compared = check("gates", &cases, 24);
+    let compared = check("gates", &cases, 24, false) + check("gates_written", &cases, 24, true);
     println!(
         "gates: {} blocks as drawn, {compared} sets of inputs, the same as Verilog under Icarus",
         cases.len()
@@ -509,7 +535,8 @@ fn arithmetic_compare_and_bus() {
             format!("assign y = {width}'h{value:x};"),
         ));
     }
-    let compared = check("arithmetic", &cases, 24);
+    let compared =
+        check("arithmetic", &cases, 24, false) + check("arithmetic_written", &cases, 24, true);
     println!(
         "arithmetic, compare and bus: {} blocks as drawn, {compared} sets of inputs, the same as Verilog under Icarus",
         cases.len()
@@ -591,7 +618,7 @@ fn select() {
             "assign y = s ? b : a;",
         ));
     }
-    let compared = check("select", &cases, 40);
+    let compared = check("select", &cases, 40, false) + check("select_written", &cases, 40, true);
     println!(
         "select: {} blocks as drawn, {compared} sets of inputs, the same as Verilog under Icarus",
         cases.len()
@@ -604,7 +631,7 @@ fn select() {
 /// and every output is compared. One at a time, so that neither side
 /// has to say which of two inputs that change together comes first.
 /// Returns how many lines were compared.
-fn check_steps(name: &str, cases: &[Case], steps: usize) -> usize {
+fn check_steps(name: &str, cases: &[Case], steps: usize, written: bool) -> usize {
     let mut rng = Rng(29);
     let mut ours = Vec::new();
     let (mut modules, mut bench) = (String::new(), String::from("module tb;\n"));
@@ -622,13 +649,7 @@ fn check_steps(name: &str, cases: &[Case], steps: usize) -> usize {
             .map(|pin| port("input", pin))
             .chain(case.outs.iter().map(|pin| port("output", pin)))
             .collect();
-        writeln!(
-            modules,
-            "module c{number}({});\n{}\nendmodule",
-            ports.join(", "),
-            case.verilog
-        )
-        .unwrap();
+        modules.push_str(&verilog_of(name, number, case, &project, &ports, written));
         let mut wiring = Vec::new();
         for (pin, width) in &case.ins {
             let pin = pin.to_lowercase();
@@ -864,7 +885,8 @@ fn storage() {
         case.memory = Some(given);
         cases.push(case);
     }
-    let compared = check_steps("storage", &cases, 200);
+    let compared = check_steps("storage", &cases, 200, false)
+        + check_steps("storage_written", &cases, 200, true);
     println!(
         "storage: {} blocks as drawn, {compared} steps, the same as Verilog under Icarus",
         cases.len()
@@ -966,7 +988,7 @@ fn alu() {
             ));
         }
     }
-    let compared = check("alu", &cases, 200);
+    let compared = check("alu", &cases, 200, false) + check("alu_written", &cases, 200, true);
     println!(
         "alu: {} blocks as drawn, {compared} sets of inputs, the same as Verilog under Icarus",
         cases.len()

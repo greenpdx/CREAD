@@ -77,6 +77,16 @@ enum Command {
         #[arg(long, default_value_t = 100_000_000)]
         limit: u64,
     },
+    /// Write a project's drawing as Verilog: its top and every module it
+    /// uses, each as a person would write it, parameters kept; a Verilog
+    /// block as its own source.
+    Verilog {
+        /// The project folder, which holds `creda.toml`.
+        project: PathBuf,
+        /// Write it to this file, and not to standard output.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Compare a VCD file of a project's top module, as `play` and the
     /// editor write them, with a reference VCD: every port, at every
     /// instant either file has a change to one. Exits with failure at
@@ -333,6 +343,7 @@ fn main() -> ExitCode {
                 project::play(&project, &bench, vcd.as_deref())
             }
         }
+        Command::Verilog { project, out } => project::verilog(&project, out.as_deref()),
         Command::Same {
             project,
             vcd,

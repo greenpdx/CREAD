@@ -411,3 +411,65 @@ fn what_cannot_be_played_said_where_it_is() {
         ["tb.v:1:1: there is no testbench module here"]
     );
 }
+
+/// Every project of `tests/projects`, by its folder's name.
+fn all_projects() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root().join("tests/projects"))
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+#[ignore = "needs Icarus Verilog"]
+fn drawings_written_as_verilog_print_what_their_testbenches_printed() {
+    for name in BOTH {
+        let written = creda_schem::hdl::write(&project(name))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let file = root().join("target").join(format!("{name}_drawn.v"));
+        std::fs::write(&file, &written).unwrap();
+        let bench = root().join("tests/designs").join(name).join("tb.v");
+        let printed = icarus(&bench, &[file]);
+        let expected =
+            std::fs::read_to_string(root().join("tests/designs").join(name).join("expect.log"))
+                .unwrap();
+        assert_eq!(
+            printed, expected,
+            "{name}: the drawing written as Verilog, under its testbench"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs Yosys"]
+fn every_drawing_written_as_verilog_reads_in_yosys() {
+    let mut read = 0;
+    for name in all_projects() {
+        let project = project(&name);
+        let written =
+            creda_schem::hdl::write(&project).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let file = root().join("target").join(format!("{name}_drawn.v"));
+        std::fs::write(&file, &written).unwrap();
+        let script = format!(
+            "read_verilog -sv {}; hierarchy -check -top {}; proc; opt",
+            file.display(),
+            project.top
+        );
+        let run = std::process::Command::new("yosys")
+            .args(["-q", "-p", &script])
+            .output()
+            .expect("yosys must be installed");
+        assert!(
+            run.status.success(),
+            "{name}: Yosys did not read it:\n{}\n{written}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        // And CReda's own reader, with nothing wrong.
+        let again = creda_verilog::read_text("drawn.v", &written);
+        assert!(again.problems.is_empty(), "{name}: {:?}", again.said());
+        read += 1;
+    }
+    assert!(read >= 7);
+}

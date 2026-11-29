@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 creda_core.workspace = true
 creda_hdl.workspace = true
+creda_verilog.workspace = true
 ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true

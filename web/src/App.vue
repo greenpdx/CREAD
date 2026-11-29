@@ -1302,6 +1302,12 @@ function replace(next: Project, kept: Folder | null) {
   repaint();
 }
 
+function saveVerilog() {
+  if (project) {
+    download(`${project.top()}.v`, project.verilog(), "text/plain");
+  }
+}
+
 function newProject() {
   if (mayDiscard()) {
     replace(Project.empty("untitled", ...size(), Date.now()), null);
@@ -1459,6 +1465,7 @@ onBeforeUnmount(() => {
       <button id="save" type="button" :title="folders ? (folder ? `Save to the folder ${folder.name} (Ctrl+S)` : 'Save to a folder (Ctrl+S)') : 'Save as a zip (Ctrl+S)'" @click="attempt(save)">Save</button>
       <button id="open-zip" type="button" title="Open a project from a zip file" @click="zipInput?.click()">Open zip</button>
       <button id="save-zip" type="button" title="Download the project as a zip file" @click="attempt(saveZip)">Save zip</button>
+      <button id="save-verilog" type="button" title="Download the drawing as Verilog: the top and every module it uses" @click="attempt(saveVerilog)">Save Verilog</button>
       <input id="zip-input" ref="zipInput" type="file" accept=".zip,application/zip" hidden @change="attempt(() => openZip($event))" />
     </nav>
     <span class="spacer" />

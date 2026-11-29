@@ -164,6 +164,12 @@ try {
   await page.click("#bench-remove");
   await until(() => document.querySelector("#bench")?.dataset.name === "testbench.v", null, "testbench2.v taken out");
 
+  // The drawing as Verilog, saved from the page.
+  const [verilog] = await Promise.all([page.waitForEvent("download"), page.click("#save-verilog")]);
+  expect("the Verilog by the top's name", verilog.suggestedFilename(), "counter.v");
+  const drawn = await readFile(await verilog.path(), "utf8");
+  expect("the Verilog: the counter, its register", [drawn.includes("module counter #(parameter WIDTH = 8)"), drawn.includes("always @(posedge clk)")], [true, true]);
+
   // The project's zip has it.
   const [zip] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);
   const bytes = await readFile(await zip.path());

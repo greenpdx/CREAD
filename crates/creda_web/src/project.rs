@@ -884,6 +884,12 @@ impl Project {
         self.power_up_zero
     }
 
+    /// The drawing as Verilog: the top and every module it uses, as a
+    /// person would write them.
+    pub fn verilog(&self) -> Result<String, JsError> {
+        creda_schem::hdl::write(&self.work.project()).map_err(|error| JsError::new(&error))
+    }
+
     /// The names of the project's testbenches, in `testbench/`.
     pub fn testbenches(&self) -> Vec<String> {
         self.testbenches.keys().cloned().collect()

@@ -432,3 +432,24 @@ fn play_runs_a_testbench_in_verilog() {
     assert_eq!(out, "ERROR: q is 0\n");
     assert!(err.contains("failing.v:7: at time 20: q is 0"), "{err}");
 }
+
+#[test]
+fn verilog_writes_the_drawing() {
+    let project = counter_project();
+    let (ok, out, err) = creda(&["verilog", project.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("module counter #(parameter WIDTH = 8) (\n"),
+        "{out}"
+    );
+    assert!(out.contains("  always @(posedge clk)\n"), "{out}");
+    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("counter_written.v");
+    let (ok, written, err) = creda(&[
+        "verilog",
+        project.to_str().unwrap(),
+        "--out",
+        file.to_str().unwrap(),
+    ]);
+    assert!(ok && written.is_empty(), "{err}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), out);
+}
