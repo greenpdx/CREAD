@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 creda_core = { path = "crates/creda_core" }
+creda_flow = { path = "crates/creda_flow" }
 creda_hdl = { path = "crates/creda_hdl" }
 creda_live = { path = "crates/creda_live" }
 creda_schem = { path = "crates/creda_schem" }

@@ -1,5 +1,6 @@
 //! The `creda` command line tool.
 
+mod flow;
 mod info;
 mod power_up;
 mod project;
@@ -149,6 +150,13 @@ enum Command {
         #[arg(long, value_enum, default_value = "x")]
         powerup: PowerUpArg,
     },
+    /// The LibreLane server: designs sent to it, hardened, and what came
+    /// of them brought back. The server is `CREDA_FLOW_SERVER`, if set,
+    /// with `CREDA_FLOW_TOKEN`; else the one the container reaches.
+    Flow {
+        #[command(subcommand)]
+        what: FlowCommand,
+    },
     /// Print a Verilog module that gives a reference simulation of the
     /// netlist the same power-up state as creda: the initial values the
     /// design declares, and zero elsewhere if asked.
@@ -161,6 +169,39 @@ enum Command {
         /// What state with no declared initial value starts as.
         #[arg(long, value_enum, default_value = "x")]
         powerup: PowerUpArg,
+    },
+}
+
+#[derive(Subcommand)]
+enum FlowCommand {
+    /// Whether the server answers, and what it has run.
+    Doctor,
+    /// Send Verilog to be hardened; print its log as it runs; take its
+    /// results (the GDS, the netlists, the metrics and a picture) into a
+    /// folder of its own; and say whether it came out clean.
+    Run {
+        /// Verilog files to send.
+        files: Vec<PathBuf>,
+        /// A job file, as the server takes a job: `design_name`, `files`,
+        /// `config` and `pdk`. Files and settings given here are added.
+        #[arg(long)]
+        job: Option<PathBuf>,
+        /// The top module.
+        #[arg(long)]
+        top: Option<String>,
+        /// A LibreLane setting, as `CLOCK_PERIOD=10` or
+        /// `DIE_AREA=[0,0,100,100]`.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// The PDK, if not the server's own (sky130A).
+        #[arg(long)]
+        pdk: Option<String>,
+        /// Where the results go, a folder for each job.
+        #[arg(long, default_value = "runs")]
+        out: PathBuf,
+        /// Print only the flow's steps, not all of its log.
+        #[arg(long)]
+        quiet: bool,
     },
 }
 
@@ -262,6 +303,30 @@ fn main() -> ExitCode {
             engine,
             powerup,
         } => bench(&design, &hex, loops, max_cycles, engine, powerup),
+        Command::Flow { what } => {
+            let server = creda_flow::Server::from_env();
+            match what {
+                FlowCommand::Doctor => flow::doctor(&server),
+                FlowCommand::Run {
+                    files,
+                    job,
+                    top,
+                    set,
+                    pdk,
+                    out,
+                    quiet,
+                } => {
+                    let request = flow::Request {
+                        job_file: job,
+                        files,
+                        top,
+                        set,
+                        pdk,
+                    };
+                    flow::run(&server, &request, &out, quiet)
+                }
+            }
+        }
         Command::PowerUp {
             design,
             scope,

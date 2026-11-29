@@ -26,6 +26,7 @@ usage: cargo xtask <command>
   project [name]   check a schematic project, or all of them
   conform [cell]   check cell kernels against the Yosys models under Icarus
   blocks           check the blocks of the library against Verilog under Icarus
+  flow             send the four-bit adder to the LibreLane server; clean, as it was
   import           check `creda import` on the project that has a Verilog block
   fuzz [count]     run random netlists on both engines and under Icarus
   wasm             build for WebAssembly and check it against the native build
@@ -48,6 +49,7 @@ fn main() -> ExitCode {
         ["library"] => library(),
         ["import"] => imports(),
         ["blocks"] => blocks(),
+        ["flow"] => flow(),
         ["conform"] => conform(None),
         ["conform", cell] => conform(Some(cell)),
         ["wasm"] => wasm(),
@@ -147,6 +149,70 @@ fn blocks() -> Result<()> {
             "--nocapture",
         ]))?;
     }
+    Ok(())
+}
+
+/// The LibreLane server: `creda flow doctor`, then the four-bit adder of
+/// `tests/flow/adder4` sent as its job file has it, and taken back: clean
+/// (no DRC, LVS or antenna errors, timing met), with the GDS, the netlist,
+/// the picture and the metrics, and as many cells as it has always had.
+/// Needs the server, so not in `ci`.
+fn flow() -> Result<()> {
+    let root = root();
+    let doctor = creda(&[OsStr::new("flow"), OsStr::new("doctor")])?;
+    print!("{}", String::from_utf8_lossy(&doctor.stdout));
+    if !doctor.status.success() {
+        return Err(format!(
+            "flow: the server: {}",
+            String::from_utf8_lossy(&doctor.stderr).trim()
+        ));
+    }
+    let out = root.join("target/flow");
+    let job = root.join("tests/flow/adder4/job.json");
+    let output = creda(&[
+        OsStr::new("flow"),
+        OsStr::new("run"),
+        OsStr::new("--job"),
+        job.as_os_str(),
+        OsStr::new("--quiet"),
+        OsStr::new("--out"),
+        out.as_os_str(),
+    ])?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    print!("{text}");
+    if !output.status.success() {
+        return Err(format!(
+            "flow: the adder: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let id = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("job "))
+        .and_then(|rest| rest.split(':').next())
+        .ok_or("flow: no job id")?;
+    let folder = out.join(id);
+    for wanted in [
+        "final/gds/top.gds",
+        "final/nl/top.nl.v",
+        "final/render/top.png",
+        "final/metrics.json",
+    ] {
+        if !folder.join(wanted).is_file() {
+            return Err(format!("flow: the adder's results have no {wanted}"));
+        }
+    }
+    if !text
+        .lines()
+        .any(|line| line.split_whitespace().collect::<Vec<_>>() == ["cells", "124"])
+    {
+        return Err("flow: the adder is not 124 cells, as it was".to_owned());
+    }
+    println!(
+        "flow: the adder hardened, clean, 124 cells, its results in {}",
+        folder.display()
+    );
     Ok(())
 }
 

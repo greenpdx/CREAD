@@ -218,11 +218,13 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "creda_core",
+ "creda_flow",
  "creda_hdl",
  "creda_live",
  "creda_schem",
  "creda_sim",
  "creda_wave",
+ "serde_json",
 ]
 
 [[package]]
@@ -230,6 +232,14 @@ name = "creda_core"
 version = "0.1.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "creda_flow"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+ "serde_json",
 ]
 
 [[package]]

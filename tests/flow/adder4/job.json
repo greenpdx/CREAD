@@ -1,0 +1,16 @@
+{
+  "design_name": "top",
+  "files": {
+    "adder4.v": "module FullAdder (A, B, Cin, Sum, Cout);\n\ninput  A, B, Cin;\noutput Sum, Cout;\nwire Carry_1, Carry_2, Sum_1;\n\nassign Sum_1 = A ^ B;\nassign Carry_1 = A & B;\n\nassign Sum = Cin ^ Sum_1;\nassign Carry_2 = Cin & Sum_1;\n\nor (Cout, Carry_1, Carry_2);\n\nendmodule\n\nmodule top (\n  input wire a0,\n  input wire b0,\n  input wire cin,\n  output wire sum0,\n  output wire sum1,\n  input wire a1,\n  input wire b1,\n  input wire a2,\n  input wire b2,\n  input wire a3,\n  input wire b3,\n  output wire sum2,\n  output wire sum3,\n  output wire cout\n);\n\n wire w_1;\n wire w_2;\n wire w_3;\n\nFullAdder blk40_1  (.A(a0), .B(b0), .Cin(cin), .Sum(sum0), .Cout(w_1));\nFullAdder blk40_7  (.A(a1), .B(b1), .Cin(w_1), .Sum(sum1), .Cout(w_2));\nFullAdder blk40_17 (.A(a2), .B(b2), .Cin(w_2), .Sum(sum2), .Cout(w_3));\nFullAdder blk40_18 (.A(a3), .B(b3), .Cin(w_3), .Sum(sum3), .Cout(cout));\n\nendmodule\n"
+  },
+  "config": {
+    "FP_SIZING": "absolute",
+    "DIE_AREA": [
+      0,
+      0,
+      100,
+      100
+    ],
+    "CLOCK_PERIOD": 10
+  }
+}

@@ -13,7 +13,7 @@ PDKs come through Ciel (sky130A by default; gf180mcuD; IHP SG13G2 has shuttle
 templates). This plan pins one LibreLane release and one PDK build, and records both
 in the repository.
 
-Status: a plan. Nothing here is started.
+Status: L7.2 done (first, to try the server with the four-bit adder); the rest to come.
 
 ## Decided
 
@@ -78,3 +78,33 @@ Icarus suites run behind `cargo xtask blocks`.
   as the only knobs.
 - LibreLane's `Chip` flow (pads and a full chip top); `Classic` hardens a macro, which
   is what a Tiny Tapeout tile or a block of a larger chip is.
+
+## L7.2: done, the server
+
+Done before L7.1, to try the server with Verilog as it is: the four-bit adder of
+`tests/flow/adder4` (`adder4.v`, and `job.json`, a job as the server takes it).
+
+`creda_flow`, a crate of its own: plain HTTP/1.1 over a socket (chunked or not; the log a
+line at a time as it comes), the server's calls (health, jobs, a job sent, its status, its
+log followed to its `end` event, its archive), and the archive read: gzip by `miniz_oxide`,
+tar by hand, with ustar's prefix and pax's and GNU's long names. A path in an archive that
+would leave its folder is refused. No other new dependency.
+
+    creda flow doctor
+    creda flow run [FILES...] [--job JOB.json] [--top NAME] [--set KEY=VALUE]... [--pdk PDK]
+                   [--out DIR] [--quiet]
+
+The server is `CREDA_FLOW_SERVER` if set, with `CREDA_FLOW_TOKEN` for a server that asks
+for one (as a bearer token, and on the log's URL); else `http://192.0.2.10:8080`. `run`
+sends the job, prints the log (with `--quiet` only the flow's steps, `Running '...'`, and
+errors), unpacks the results into `DIR/<id>`, prints the metrics a run is judged by, and
+fails unless the run is clean: no DRC, LVS or antenna errors, and setup and hold met.
+
+| Check | Where |
+| --- | --- |
+| The client against a server of its own: a job sent, its log in chunks broken mid-line read to its end and no further, its status in chunks, its archive unpacked; an error said as the server says it; an archive's path outside its folder refused; gzip with a file name, tar with a prefix and with a pax name; the summary and the verdict on a run | `cargo test -p creda_flow`, in `ci` |
+| The adder sent to the real server as its job file has it: hardened on sky130A in about 30 seconds, clean, 124 cells, setup slack 1.888 ns, its GDS, netlist, picture and metrics taken back | `cargo xtask flow` (needs the server; not in `ci`) |
+
+Deliberate breaks: 15. Twelve caught at once; a chunked response read whole was not tested
+(two missed), and is now; one, a log read that went round for ever, was caught by its
+time, which the runner had counted as passing.
