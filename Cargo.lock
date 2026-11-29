@@ -292,6 +292,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "creda_verilog"
+version = "0.1.0"
+
+[[package]]
 name = "creda_wave"
 version = "0.1.0"
 dependencies = [

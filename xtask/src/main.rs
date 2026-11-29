@@ -112,6 +112,8 @@ fn ci() -> Result<()> {
             "creda_sim",
             "-p",
             "creda_schem",
+            "-p",
+            "creda_verilog",
         ],
     ];
     for step in steps {
@@ -124,10 +126,25 @@ fn ci() -> Result<()> {
     library()?;
     imports()?;
     blocks()?;
+    verilog()?;
     wasm()?;
     // A short run: that the simulators agree, not how fast they are.
     bench(400)?;
     web()
+}
+
+/// CReda's Verilog reader and writer on every Verilog file installed, and
+/// the designs it writes still the same under Icarus and Yosys.
+fn verilog() -> Result<()> {
+    run(cargo().args([
+        "test",
+        "--quiet",
+        "--package",
+        "creda_verilog",
+        "--",
+        "--include-ignored",
+        "--nocapture",
+    ]))
 }
 
 /// The blocks of the library against Verilog under Icarus: every block,

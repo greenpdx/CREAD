@@ -2,7 +2,7 @@
 
 Things found using CReda, to be done after phase 6b, in the order given.
 
-1. A testbench file.
+1. A testbench file. (Planned: `simulate-bench-plan.md`.)
 2. LibreLane's results shown in the page.
 3. How to define a clock.
 4. As it is, `clk` does not clock. (Where it was seen: to be asked.)
