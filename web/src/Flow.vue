@@ -353,17 +353,28 @@ async function downloadChosen() {
     fetching.value = { done: 0, of: paths.length };
     try {
       const parts: Uint8Array[] = [];
-      // Four at a time: the server answers each on its own connection.
-      let next = 0;
-      const worker = async () => {
-        while (next < paths.length) {
-          const at = next;
-          next += 1;
-          parts[at] = await server.value.file(run.id, paths[at]);
-          fetching.value = { done: (fetching.value?.done ?? 0) + 1, of: paths.length };
+      // Many to a request, as many as the server takes (200, and well under
+      // its 50 MB); one it cannot send so, or too large for it, on its own.
+      const sizes = new Map(files.value.map((file) => [file.path, file.size]));
+      const most = 200;
+      const bytes = 40 * 1024 * 1024;
+      let taken = 0;
+      while (taken < paths.length) {
+        const batch: number[] = [];
+        let size = 0;
+        while (taken < paths.length && batch.length < most) {
+          const each = sizes.get(paths[taken]) ?? 0;
+          if (batch.length > 0 && size + each > bytes) break;
+          batch.push(taken);
+          size += each;
+          taken += 1;
         }
-      };
-      await Promise.all([worker(), worker(), worker(), worker()]);
+        const read = await server.value.readMany(run.id, batch.map((index) => paths[index]));
+        for (const [place, index] of batch.entries()) {
+          parts[index] = read[place] ?? (await server.value.file(run.id, paths[index]));
+        }
+        fetching.value = { done: taken, of: paths.length };
+      }
       const whole = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
       let at = 0;
       for (const part of parts) {

@@ -377,20 +377,151 @@ impl Server {
         Ok(response.body)
     }
 
-    /// The files of a run under each of `prefixes`, taken back one by one.
+    /// The SDF of a corner named whole, as `nom_tt_025C_1v80`.
+    pub fn sdf_corner(&self, id: &str, corner: &str) -> Result<Vec<u8>, String> {
+        self.bytes(
+            &format!(
+                "/api/runs/{}/sdf?corner={}",
+                escape(id, false),
+                escape(corner, false)
+            ),
+            id,
+        )
+    }
+
+    /// Several files of a run in one request, in the order asked: each
+    /// its contents, or why it could not be read (too large, gone).
+    pub fn read_many(
+        &self,
+        id: &str,
+        paths: &[String],
+    ) -> Result<Vec<Result<Entry, String>>, String> {
+        let body = serde_json::json!({ "paths": paths }).to_string();
+        let reply = self.json(
+            "POST",
+            &format!("/api/runs/{}/files", escape(id, false)),
+            body.as_bytes(),
+        )?;
+        let Value::Array(items) = reply else {
+            return Err(format!("/api/runs/{id}/files: not a list: {reply}"));
+        };
+        if items.len() != paths.len() {
+            return Err(format!(
+                "/api/runs/{id}/files: {} files asked for, {} given",
+                paths.len(),
+                items.len()
+            ));
+        }
+        Ok(items
+            .iter()
+            .zip(paths)
+            .map(|(item, path)| {
+                if let Some(error) = item.get("error").and_then(Value::as_str) {
+                    return Err(format!("{path}: {error}"));
+                }
+                let content = item
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("{path}: no content"))?;
+                let data = match item.get("encoding").and_then(Value::as_str) {
+                    Some("base64") => {
+                        base64(content).ok_or_else(|| format!("{path}: not base64"))?
+                    }
+                    _ => content.as_bytes().to_vec(),
+                };
+                Ok(Entry {
+                    path: path.clone(),
+                    data,
+                })
+            })
+            .collect())
+    }
+
+    /// The files of a run under each of `prefixes`, taken back many to a
+    /// request (as many as the server takes: 200, and well under 50 MB);
+    /// one too large for that read on its own.
     pub fn take(&self, id: &str, prefixes: &[&str]) -> Result<Vec<Entry>, String> {
-        let mut entries = Vec::new();
+        const MOST: usize = 200;
+        const BYTES: u64 = 40 << 20;
+        let mut listed = Vec::new();
         for prefix in prefixes {
-            for file in self.files(id, prefix)? {
+            listed.extend(self.files(id, prefix)?);
+        }
+        let mut entries = Vec::new();
+        let mut batch: Vec<String> = Vec::new();
+        let mut size = 0;
+        let flush = |batch: &mut Vec<String>, entries: &mut Vec<Entry>| -> Result<(), String> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            for (path, read) in batch.clone().into_iter().zip(self.read_many(id, batch)?) {
+                entries.push(match read {
+                    Ok(entry) => entry,
+                    Err(_) => Entry {
+                        data: self.file(id, &path)?,
+                        path,
+                    },
+                });
+            }
+            batch.clear();
+            Ok(())
+        };
+        for file in listed {
+            if file.size > BYTES {
+                flush(&mut batch, &mut entries)?;
+                size = 0;
                 let data = self.file(id, &file.path)?;
                 entries.push(Entry {
                     path: file.path,
                     data,
                 });
+                continue;
             }
+            if batch.len() == MOST || size + file.size > BYTES {
+                flush(&mut batch, &mut entries)?;
+                size = 0;
+            }
+            size += file.size;
+            batch.push(file.path);
         }
+        flush(&mut batch, &mut entries)?;
         Ok(entries)
     }
+}
+
+/// Bytes written as base64, as the server sends a file that is not text.
+pub fn base64(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => u32::from(c - b'A'),
+            b'a'..=b'z' => u32::from(c - b'a') + 26,
+            b'0'..=b'9' => u32::from(c - b'0') + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let digits: Vec<u8> = text.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    let digits = digits
+        .strip_suffix(b"==")
+        .or_else(|| digits.strip_suffix(b"="))
+        .unwrap_or(&digits);
+    let mut out = Vec::with_capacity(digits.len() * 3 / 4);
+    for chunk in digits.chunks(4) {
+        let mut word = 0u32;
+        for (at, c) in chunk.iter().enumerate() {
+            word |= value(*c)? << (18 - 6 * at);
+        }
+        let bytes = word.to_be_bytes();
+        let count = match chunk.len() {
+            4 => 3,
+            3 => 2,
+            2 => 1,
+            _ => return None,
+        };
+        out.extend_from_slice(&bytes[1..1 + count]);
+    }
+    Some(out)
 }
 
 /// An error as the server says it: its status and its `error`, or the
@@ -465,6 +596,17 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), value.clone()))
             .collect()
+    }
+
+    #[test]
+    fn base64_is_read_as_the_server_writes_it() {
+        assert_eq!(base64("AAYAAv+A").unwrap(), [0, 6, 0, 2, 0xff, 0x80]);
+        assert_eq!(base64("aGk=").unwrap(), b"hi");
+        assert_eq!(base64("aA==").unwrap(), b"h");
+        assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(base64("aGVs\nbG8h").unwrap(), b"hello!");
+        assert_eq!(base64("").unwrap(), b"");
+        assert!(base64("a$==").is_none());
     }
 
     #[test]

@@ -115,6 +115,8 @@ const JOB = { design_name: "top", name: "adder4 from the page", files: { "adder4
 const sent = [];
 
 const asked = [];
+// The paths of each request for many files.
+const batches = [];
 const isolated = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS", "Cross-Origin-Resource-Policy": "cross-origin" };
 const stand = createServer((request, response) => {
   const url = new URL(request.url, "http://here");
@@ -191,6 +193,24 @@ const stand = createServer((request, response) => {
     // closes it: soon enough here to be seen.
     response.write("retry: 50\n: ping\n\n");
     next();
+    return undefined;
+  }
+  // Many at once: text as it is, the rest as base64; one too large to
+  // send so, as the server says it.
+  if (parts[3] === "files" && parts.length === 4 && request.method === "POST") {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      const { paths } = JSON.parse(body);
+      batches.push(paths);
+      send(200, paths.map((path) => {
+        if (!(path in FILES)) return { path, error: "no such file" };
+        if (path === "reports/timing/summary.rpt") return { path, error: "file too large for a batch" };
+        const data = Buffer.from(FILES[path]);
+        const text = path.endsWith(".rpt");
+        return { path, size: data.length, encoding: text ? "utf-8" : "base64", content: text ? data.toString("utf8") : data.toString("base64") };
+      }));
+    });
     return undefined;
   }
   if (parts[3] === "files" && parts.length === 4) {
@@ -341,6 +361,8 @@ try {
     [`${ADDER.id}/reports/synthesis/stat.rpt`]: hex("reports/synthesis/stat.rpt"),
     [`${ADDER.id}/reports/timing/summary.rpt`]: hex("reports/timing/summary.rpt"),
   });
+  expect("read in one request, the three", batches.map((paths) => [...paths].sort()), [["project/runs/run/final/odb/top.odb", "reports/synthesis/stat.rpt", "reports/timing/summary.rpt"]]);
+  expect("the one it could not send so, read on its own", asked.filter((line) => line.startsWith(`GET /api/runs/${ADDER.id}/files/reports/timing/summary.rpt`)).length >= 1, true);
   writeFileSync(join(folder, "ok"), "");
 
   // The layout: the adder's GDS, drawn by layer.

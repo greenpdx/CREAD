@@ -162,6 +162,21 @@ export class FlowServer {
     return new Uint8Array(await response.arrayBuffer());
   }
 
+  /// Several files in one request, in the order asked: each its bytes,
+  /// or null where the server could not send it so (too large).
+  async readMany(id: string, paths: string[]): Promise<(Uint8Array | null)[]> {
+    const read = await this.json<{ path: string; encoding?: string; content?: string; error?: string }[]>(`/api/runs/${encodeURIComponent(id)}/files`, {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    });
+    if (!Array.isArray(read) || read.length !== paths.length) throw new Error(`the server gave ${Array.isArray(read) ? read.length : "no"} files for ${paths.length}`);
+    return read.map((item) => {
+      if (item.error !== undefined || item.content === undefined) return null;
+      if (item.encoding === "base64") return Uint8Array.from(atob(item.content), (c) => c.charCodeAt(0));
+      return new TextEncoder().encode(item.content);
+    });
+  }
+
   /// Follows a run's log: each line given to `line`, `end` called once
   /// when the log ends (`true`) or breaks off (`false`). The returned
   /// function stops following.

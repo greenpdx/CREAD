@@ -1,7 +1,8 @@
 //! The client against a server of its own, answering the seven calls the
 //! way the LibreLane server does (a run sent, its log followed to its end,
-//! its status, its runs listed, its files listed and read, a run deleted)
-//! and the three shortcuts used: the outputs, the netlist, an SDF.
+//! its status, its runs listed, its files listed and read, many at once
+//! too, a run deleted) and the three shortcuts used: the outputs, the
+//! netlist, an SDF by its parts or by its corner's name.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -128,6 +129,15 @@ fn adder(method: &str, path: &str) -> Vec<u8> {
             json("200 OK", "module top(VPWR);")
         }
         ("GET", "/api/runs/0123456789ab/sdf?rc=max&process=ss") => json("200 OK", "(DELAYFILE)"),
+        ("GET", "/api/runs/0123456789ab/sdf?corner=max_ss_100C_1v60") => {
+            json("200 OK", "(DELAYFILE max_ss)")
+        }
+        // Many at once: text as it is, bytes as base64, one too large to
+        // send so, which is then read on its own.
+        ("POST", "/api/runs/0123456789ab/files") => json(
+            "200 OK",
+            "[{\"path\": \"project/runs/run/final/gds/top.gds\", \"size\": 6, \"encoding\": \"base64\", \"content\": \"AAYAAv+A\"}, {\"path\": \"project/runs/run/final/metrics.json\", \"error\": \"file too large for a batch\"}, {\"path\": \"reports/synthesis/stat.rpt\", \"size\": 10, \"encoding\": \"utf-8\", \"content\": \"cells 124\\n\"}]",
+        ),
         _ => json("404 Not Found", "{\"error\": \"not found\"}"),
     }
 }
@@ -191,6 +201,30 @@ fn a_run_sent_followed_and_taken_back() {
         ]
     );
     let seen = seen.lock().unwrap();
+    // Read in one request, all three; the one it could not send, on its own.
+    let batches: Vec<&(String, String)> = seen
+        .iter()
+        .filter(|(line, _)| line == "POST /api/runs/0123456789ab/files")
+        .collect();
+    assert_eq!(batches.len(), 1, "{seen:?}");
+    let asked: serde_json::Value = serde_json::from_str(&batches[0].1).unwrap();
+    assert_eq!(
+        asked["paths"],
+        serde_json::json!([
+            "project/runs/run/final/gds/top.gds",
+            "project/runs/run/final/metrics.json",
+            "reports/synthesis/stat.rpt"
+        ])
+    );
+    let single: Vec<&str> = seen
+        .iter()
+        .map(|(line, _)| line.as_str())
+        .filter(|line| line.starts_with("GET /api/runs/0123456789ab/files/"))
+        .collect();
+    assert_eq!(
+        single,
+        ["GET /api/runs/0123456789ab/files/project/runs/run/final/metrics.json"]
+    );
     assert_eq!(seen[0].0, "POST /api/runs");
     let sent: serde_json::Value = serde_json::from_str(&seen[0].1).unwrap();
     assert_eq!(sent["design_name"], "top");
@@ -254,6 +288,12 @@ fn runs_listed_files_listed_a_run_deleted() {
     assert_eq!(
         client.sdf("0123456789ab", "max", "ss").unwrap(),
         b"(DELAYFILE)"
+    );
+    assert_eq!(
+        client
+            .sdf_corner("0123456789ab", "max_ss_100C_1v60")
+            .unwrap(),
+        b"(DELAYFILE max_ss)"
     );
     let error = client.sdf("0123456789ab", "nom", "xx").unwrap_err();
     assert!(error.contains("404"), "{error}");
