@@ -3,8 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 
 import { Project, Wave, version } from "../pkg/creda_web.js";
 import Flow from "./Flow.vue";
-import { type SimInput, type SimState, Simulator } from "./sim";
+import { type BenchRun, type SimInput, type SimState, Simulator } from "./sim";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
+import Testbench from "./Testbench.vue";
 
 interface Status {
   module: string;
@@ -669,6 +670,57 @@ function lookAt(problem: Problem) {
 // what its ports and nets carry is drawn on the sheet. An input changed
 // is a message to the worker, and its answer is the next frame.
 let simulator: Simulator | null = null;
+
+// ---- the testbench ----
+
+const benchOpen = ref(false);
+/// Changes when another project is on screen, for the panel to read its
+/// testbenches again.
+const benchVersion = ref(0);
+const benchResult = ref<{ run: BenchRun } | { error: string } | null>(null);
+const benchBusy = ref(false);
+/// The latest time a testbench may reach without `$finish`.
+const BENCH_LIMIT = 100_000_000;
+
+/// Plays a testbench from time zero, simulating first if need be: its
+/// run is then what the waveform and the sheet show.
+async function runBench(name: string, text: string) {
+  benchBusy.value = true;
+  try {
+    if (!simulating.value) {
+      await toggleSim();
+    }
+    if (!simulator || !simulating.value) {
+      benchResult.value = { error: simError.value || "the project cannot be simulated" };
+      return;
+    }
+    running.value = false;
+    const { run, state } = await simulator.testbench(name, text, BENCH_LIMIT);
+    benchResult.value = { run };
+    wave?.clear_cursor();
+    wave?.fit();
+    show(state);
+  } catch (error) {
+    benchResult.value = { error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    benchBusy.value = false;
+  }
+}
+
+/// The waveform's cursor at a time of the run, and the sheet then.
+function benchAt(time: number) {
+  if (!wave) {
+    return;
+  }
+  wave.cursor_at(time);
+  paintWave();
+  void showValues();
+  void refreshWave();
+}
+
+function benchChanged() {
+  dirty.value = project?.dirty() ?? false;
+}
 const simulating = ref(false);
 const sim = ref<SimState | null>(null);
 // Why the project cannot be simulated as it is, if it cannot.
@@ -1147,6 +1199,8 @@ function mayDiscard(): boolean {
 function replace(next: Project, kept: Folder | null) {
   project?.free();
   project = next;
+  benchVersion.value += 1;
+  benchResult.value = null;
   // A simulation is of the project that was; it starts again on this.
   sim.value = null;
   simCircuit = "";
@@ -1323,6 +1377,7 @@ onBeforeUnmount(() => {
     <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
     <button id="fit" type="button" title="Show everything (F)" @click="act('fit')">Fit</button>
     <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="The LibreLane server: runs, their logs, results and files" @click="flowOpen = !flowOpen">Flow</button>
+    <button id="bench-toggle" type="button" :class="{ on: benchOpen }" title="A testbench in Verilog: written, run on the top module, what it printed and what failed" @click="benchOpen = !benchOpen">Testbench</button>
     <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
   </header>
   <main>
@@ -1502,6 +1557,7 @@ onBeforeUnmount(() => {
         <canvas id="waveform" ref="waveCanvas" :data-status="JSON.stringify(waveStatus)" :data-items="waveItems" :data-paint="wavePaint" :data-answer="waveAnswer" :data-answers="waveAnswers" @wheel.prevent="waveWheel" @pointerdown="waveDown" @pointermove="waveMove" @pointerup="waveUp" @pointercancel="waveUp" @contextmenu.prevent />
       </div>
     </div>
+    <Testbench v-if="benchOpen" :get="() => project" :version="benchVersion" :result="benchResult" :busy="benchBusy" @run="(name, text) => attempt(() => runBench(name, text))" @goto="benchAt" @changed="benchChanged" @close="benchOpen = false" />
     <aside id="right">
       <section id="properties">
         <h2>{{ properties?.title }}</h2>

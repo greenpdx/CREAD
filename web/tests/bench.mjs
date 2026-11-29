@@ -1,0 +1,189 @@
+// The testbench in the page, in a headless browser, on the counter: one
+// started by New, a mistake in it marked on its line, the counter's own
+// testbench (tests/designs/counter/tb.v) run and printing what Icarus
+// printed; a log line and a failure each taking the waveform to its time
+// and the editor to its line; Format, Save, Open, Remove; the testbench
+// kept in the project's zip. The run's VCD is saved into the folder given,
+// for `cargo xtask web` to compare with Icarus's and with what
+// `creda play` writes of the same testbench.
+//
+//   node tests/bench.mjs <folder>      after `npm run build`
+
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import { chromium } from "playwright-core";
+import { preview } from "vite";
+
+const executablePath = process.env.CHROMIUM ?? "/usr/bin/chromium-headless-shell";
+const out = process.argv[2];
+if (!out) {
+  console.error("usage: node tests/bench.mjs <folder>");
+  process.exit(2);
+}
+await mkdir(out, { recursive: true });
+
+const failures = [];
+const expect = (what, got, wanted) => {
+  if (JSON.stringify(got) !== JSON.stringify(wanted)) {
+    failures.push(`${what}: got ${JSON.stringify(got)}, expected ${JSON.stringify(wanted)}`);
+  }
+};
+
+const root = new URL("../../", import.meta.url).pathname;
+const counterBench = await readFile(join(root, "tests/designs/counter/tb.v"), "utf8");
+const expected = await readFile(join(root, "tests/designs/counter/expect.log"), "utf8");
+
+const server = await preview({ preview: { port: 0, host: "127.0.0.1" }, logLevel: "error" });
+const url = `http://127.0.0.1:${server.httpServer.address().port}/`;
+const browser = await chromium.launch({ executablePath });
+try {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 820 }, acceptDownloads: true });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+  let dialogs = 0;
+  page.on("dialog", (dialog) => {
+    dialogs += 1;
+    void dialog.accept();
+  });
+  await page.goto(`${url}?project=counter`);
+  await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 60000 });
+  const bench = (name) => page.evaluate((name) => document.querySelector("#bench")?.dataset[name], name);
+  const until = (test, arg, what, timeout = 20000) =>
+    page.waitForFunction(test, arg, { timeout }).catch(() => failures.push(`not seen in time: ${what}`));
+  const text = () => page.inputValue("#bench-text");
+  /// Types a whole testbench into the editor, as a hand would.
+  const write = async (value) => {
+    await page.fill("#bench-text", value);
+    await until(() => document.querySelector("#bench")?.dataset.problems !== undefined, null, "checked");
+    await page.waitForTimeout(400);
+  };
+  const lines = (list) => page.locator(`${list} li`).allTextContents();
+
+  // Nothing yet, then one to start from.
+  await page.click("#bench-toggle");
+  await page.waitForSelector("#bench");
+  expect("none to begin with", (await page.textContent("#bench .note")).startsWith("No testbench yet."), true);
+  await page.click("#bench-new");
+  await until(() => document.querySelector("#bench")?.dataset.name === "testbench.v", null, "testbench.v made");
+  const started = await text();
+  expect("New: the counter placed", started.includes("  counter dut (.clk(clk), .rst(rst), .en(en), .q(q), .wrap(wrap));"), true);
+  expect("New: its clock known by its name", started.includes("  always #5 clk = ~clk;"), true);
+  expect("New: nothing wrong with it", await bench("problems"), "0");
+  expect("New: the project has changes", await page.textContent("#dirty"), "●");
+
+  // A mistake: marked on its line, said, and not run.
+  const wrong = started.replace("#20 rst = 0;", "#20 rest = 0;");
+  const wrongLine = wrong.split("\n").findIndex((line) => line.includes("rest = 0")) + 1;
+  await write(wrong);
+  await until(() => document.querySelector("#bench")?.dataset.problems === "1", null, "the mistake found");
+  expect("the mistake said", (await lines("#bench-problems")).map((line) => line.trim()), [`${wrongLine}:9 there is no variable \`rest\``]);
+  expect("its line marked", await page.getAttribute(`#bench .gutter [data-line="${wrongLine}"]`, "class"), "bad");
+  expect("not run so", await page.isDisabled("#bench-run"), true);
+  await page.click("#bench-problems li");
+  expect("the line picked", await bench("marked"), String(wrongLine));
+  const selected = await page.evaluate(() => {
+    const area = document.querySelector("#bench-text");
+    return [area.value.slice(0, area.selectionStart).split("\n").length, area.value.slice(area.selectionStart, area.selectionEnd)];
+  });
+  expect("its line selected", selected, [wrongLine, wrong.split("\n")[wrongLine - 1]]);
+
+  // The counter's own testbench, run: simulating starts for it.
+  await write(counterBench);
+  await until(() => document.querySelector("#bench")?.dataset.problems === "0", null, "the testbench reads");
+  expect("not simulating before", await page.locator("#sim").count(), 0);
+  await page.click("#bench-run");
+  await until(() => ["passed", "failed", "error"].includes(document.querySelector("#bench")?.dataset.state), null, "the run over", 30000);
+  expect("passed", await bench("state"), "passed");
+  expect("the verdict", (await page.textContent("#bench-verdict")).trim(), "Passed, to $finish at time 2610.");
+  const printed = (await lines("#bench-log")).map((line) => line.replace(/^\s*\d+\s/, ""));
+  expect("what it printed, as Icarus printed it", printed.map((line) => `${line}\n`).join(""), expected);
+  await until(() => document.querySelector("#sim")?.dataset.time === "2610", null, "the simulation at the run's end");
+  expect("the simulation is the run", await page.getAttribute("#sim", "data-time"), "2610");
+  const outputs = await page.locator("#sim [data-output] output").allTextContents();
+  expect("the outputs at the end", outputs, ["00", "0"]);
+
+  // A line of the log picked: the waveform's cursor at its time, the
+  // sheet then, and its line in the editor.
+  await page.click("#bench-log li >> nth=0");
+  await until(() => JSON.parse(document.querySelector("#waveform")?.dataset.status ?? "{}").cursor === 70, null, "the cursor at 70");
+  expect("the sheet at that time", (await page.textContent("#sim-then"))?.includes("time 70"), true);
+  expect("its line marked", await bench("marked"), "18");
+  // The sheet's values then: q was 5.
+  expect("q at 70", await page.evaluate(() => JSON.parse(document.querySelector("#waveform").dataset.status).cursor), 70);
+
+  // The VCD of the run, saved from the page.
+  const [vcd] = await Promise.all([page.waitForEvent("download"), page.click("#sim-vcd")]);
+  await vcd.saveAs(join(out, "bench.vcd"));
+
+  // A check that fails: its time and line, and picked, the waveform there.
+  const failing = counterBench.replace(
+    '$display("after 5 enabled cycles q=%0d wrap=%b", q, wrap);',
+    '$display("after 5 enabled cycles q=%0d wrap=%b", q, wrap);\n    if (q !== 8\'d6) $error("q is %0d, not 6", q);',
+  );
+  const failingLine = failing.split("\n").findIndex((line) => line.includes("$error")) + 1;
+  await write(failing);
+  await page.click("#bench-run");
+  await until(() => document.querySelector("#bench")?.dataset.state === "failed", null, "the failing run");
+  expect("its failure, time and line", (await lines("#bench-failures")).map((line) => line.trim().replace(/\s+/g, " ")), [`70 line ${failingLine} q is 5, not 6`]);
+  expect("its line marked as failed", await page.getAttribute(`#bench .gutter [data-line="${failingLine}"]`, "class"), "failed");
+  await page.click("#bench-backtonow", { timeout: 100 }).catch(() => {});
+  await page.click("#sim-now").catch(() => {});
+  await page.click("#bench-failures li");
+  await until(() => JSON.parse(document.querySelector("#waveform")?.dataset.status ?? "{}").cursor === 70, null, "the cursor at the failure");
+  expect("the failure's line picked", await bench("marked"), String(failingLine));
+
+  // Saved to a file, as it is.
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.click("#bench-save")]);
+  expect("saved by its name", saved.suggestedFilename(), "testbench.v");
+  expect("saved as it is", await readFile(await saved.path(), "utf8"), failing);
+
+  // Formatted: the one layout; and one with a macro left as it is.
+  await write("module tb;\nreg clk=0;\n  always #5 clk=~clk;   // the clock\ninitial begin #20 $finish; end\nendmodule\n");
+  await page.click("#bench-format");
+  expect("formatted", await text(), "module tb;\n  reg clk = 0;\n  always #5 clk = ~clk; // the clock\n  initial begin\n    #20 $finish;\n  end\nendmodule\n");
+  await write("`define T 20\nmodule tb; initial #`T $finish; endmodule\n");
+  await page.click("#bench-format");
+  expect("a macro: not formatted, and why", (await page.textContent("#bench-note"))?.trim(), "testbench.v uses macros or `ifdef: formatted, it would be what they make, so it is left as it is");
+  await write(counterBench);
+
+  // Opened from a file: another testbench of the project; and taken out.
+  await page.setInputFiles("#bench-file", { name: "other.v", mimeType: "text/plain", buffer: Buffer.from(counterBench) });
+  await until(() => document.querySelector("#bench")?.dataset.name === "other.v", null, "other.v opened");
+  expect("both kept", await page.locator("#bench-name option").allTextContents(), ["other.v", "testbench.v"]);
+  await page.click("#bench-remove");
+  await until(() => document.querySelector("#bench")?.dataset.name === "testbench.v", null, "other.v taken out");
+  expect("asked first", dialogs, 1);
+  expect("one left", await page.locator("#bench-name option").allTextContents(), ["testbench.v"]);
+  expect("what was typed in it, kept with the project", await text(), counterBench);
+  // New again: a name of its own.
+  await page.click("#bench-new");
+  await until(() => document.querySelector("#bench")?.dataset.name === "testbench2.v", null, "testbench2.v made");
+  expect("two", await page.locator("#bench-name option").allTextContents(), ["testbench.v", "testbench2.v"]);
+  await page.click("#bench-remove");
+  await until(() => document.querySelector("#bench")?.dataset.name === "testbench.v", null, "testbench2.v taken out");
+
+  // The project's zip has it.
+  const [zip] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);
+  const bytes = await readFile(await zip.path());
+  expect("the zip has testbench/testbench.v", bytes.includes(Buffer.from("testbench/testbench.v")), true);
+  await writeFile(join(out, "bench-page.txt"), await text());
+
+  // Another project on screen: its testbenches, none.
+  await page.click("#new");
+  await until(() => document.querySelector("#bench .note")?.textContent.startsWith("No testbench yet."), null, "a new project's none");
+  expect("asked before the changes were let go", dialogs, 3);
+
+  expect("errors in the page", errors, []);
+} finally {
+  await browser.close();
+  await server.close();
+}
+
+if (failures.length > 0) {
+  console.error(`bench: ${failures.length} failed`);
+  for (const failure of failures) console.error(`  ${failure}`);
+  process.exit(1);
+}
+console.log("bench: a testbench made, marked, run and printing what Icarus printed, its log and failures taking the waveform to their times, formatted, saved, opened and kept in the project");

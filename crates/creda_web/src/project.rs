@@ -372,6 +372,15 @@ pub fn read_files(
         })
         .collect();
     creda_schem::file::read_memories(&mut project, &memories)?;
+    // Testbenches, in Verilog, a file each.
+    let benches: Vec<(String, String)> = files
+        .iter()
+        .filter_map(|(path, text)| {
+            let name = path.strip_prefix(root)?.strip_prefix("testbench/")?;
+            let verilog = name.ends_with(".v") || name.ends_with(".sv");
+            (verilog && !name.contains('/')).then(|| (name.to_owned(), text.clone()))
+        })
+        .collect();
     let kept = kept
         .into_iter()
         .map(|(file, text)| (format!("verilog/{file}"), text))
@@ -379,6 +388,11 @@ pub fn read_files(
             memories
                 .into_iter()
                 .map(|(file, text)| (format!("memory/{file}"), text)),
+        )
+        .chain(
+            benches
+                .into_iter()
+                .map(|(file, text)| (format!("testbench/{file}"), text)),
         )
         .collect();
     Ok((project, project_file.1.clone(), modules, kept))
@@ -395,6 +409,9 @@ pub struct Project {
     /// Whether its registers power up as 0 when it is simulated, as its
     /// `creda.toml` may say; else as X.
     power_up_zero: bool,
+    /// Its testbenches, in Verilog: each file's name in `testbench/`, and
+    /// its text.
+    testbenches: BTreeMap<String, String>,
     /// Of the state machine on screen, while simulating: the states and
     /// transitions the run has been through.
     visited: Option<(
@@ -428,6 +445,12 @@ impl Project {
             }
             saved.insert(format!("modules/{name}"), text);
         }
+        let testbenches = verilog
+            .iter()
+            .filter_map(|(path, text)| {
+                Some((path.strip_prefix("testbench/")?.to_owned(), text.clone()))
+            })
+            .collect();
         saved.extend(verilog);
         for module in project.modules.values() {
             let changed = |imported: &creda_schem::verilog::Imported| imported.stale();
@@ -444,8 +467,24 @@ impl Project {
             saved,
             notes,
             power_up_zero,
+            testbenches,
             visited: None,
         })
+    }
+
+    /// See [`Project::set_testbench`].
+    pub fn keep_testbench(&mut self, name: &str, text: &str) -> Result<(), String> {
+        let fine = (name.ends_with(".v") || name.ends_with(".sv"))
+            && !name.contains(['/', '\\'])
+            && name.len() > 2
+            && !name.starts_with('.');
+        if !fine {
+            return Err(format!(
+                "`{name}` is not a testbench's name: a name ending in .v or .sv"
+            ));
+        }
+        self.testbenches.insert(name.to_owned(), text.to_owned());
+        Ok(())
     }
 
     /// A new project of one empty module.
@@ -456,6 +495,7 @@ impl Project {
             saved: BTreeMap::new(),
             notes: Vec::new(),
             power_up_zero: false,
+            testbenches: BTreeMap::new(),
             visited: None,
         };
         // Nothing has been drawn, so there is nothing yet to lose. The
@@ -621,6 +661,9 @@ impl Project {
             }
         }
         files.extend(creda_schem::file::memory_files(&project));
+        for (name, text) in &self.testbenches {
+            files.insert(format!("testbench/{name}"), text.clone());
+        }
         files
     }
 
@@ -839,6 +882,49 @@ impl Project {
     /// simulated, as its `creda.toml` says; else as X.
     pub fn powers_up_zero(&self) -> bool {
         self.power_up_zero
+    }
+
+    /// The names of the project's testbenches, in `testbench/`.
+    pub fn testbenches(&self) -> Vec<String> {
+        self.testbenches.keys().cloned().collect()
+    }
+
+    /// A testbench's text, empty if there is none of that name.
+    pub fn testbench(&self, name: &str) -> String {
+        self.testbenches.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Keeps a testbench with the project, by its file's name: `.v` or
+    /// `.sv`, no folders.
+    pub fn set_testbench(&mut self, name: &str, text: &str) -> Result<(), JsError> {
+        self.keep_testbench(name, text)
+            .map_err(|error| JsError::new(&error))
+    }
+
+    pub fn remove_testbench(&mut self, name: &str) {
+        self.testbenches.remove(name);
+    }
+
+    /// A testbench to start from, for the top as it is drawn now.
+    pub fn new_testbench(&self) -> Result<String, JsError> {
+        creda_live::testbench::template(&self.work.project()).map_err(|error| JsError::new(&error))
+    }
+
+    /// What is wrong with a testbench for the top as it is drawn now, as
+    /// JSON: `[{line, column, message}]`, empty if it can be played.
+    pub fn check_testbench(&self, name: &str, text: &str) -> String {
+        let said = creda_live::testbench::check(&self.work.project(), name, text);
+        let rows: Vec<Value> = said
+            .iter()
+            .map(|one| json!({"line": one.line, "column": one.column, "message": one.message}))
+            .collect();
+        Value::from(rows).to_string()
+    }
+
+    /// Verilog in the one layout, its comments kept; refused, with why,
+    /// if it does not read or uses macros or `ifdef.
+    pub fn format_verilog(name: &str, text: &str) -> Result<String, JsError> {
+        creda_verilog::format(name, text).map_err(|error| JsError::new(&error))
     }
 
     /// True if a file would be written or removed by a save.
@@ -2523,6 +2609,64 @@ mod tests {
         assert_eq!(
             Project::blank("  ", 640.0, 400.0, 1).err().unwrap(),
             "a project needs a name"
+        );
+    }
+
+    #[test]
+    fn testbenches_are_kept_checked_and_started_from() {
+        let mut project = sample();
+        assert!(project.testbenches().is_empty());
+        // One to start from: the counter's inputs driven, its clock and
+        // reset known by their names; it reads, and can be played.
+        let start = project.new_testbench().unwrap();
+        assert!(start.contains("  always #5 clk = ~clk;\n"), "{start}");
+        assert!(
+            start.contains("  counter dut (.clk(clk), .rst(rst), .en(en), .q(q), .wrap(wrap));\n"),
+            "{start}"
+        );
+        assert!(start.contains("    #20 rst = 0;\n"), "{start}");
+        assert_eq!(project.check_testbench("testbench.v", &start), "[]");
+        // What is wrong, with where.
+        let wrong = start.replace("#20 rst = 0;", "#20 rest = 0;");
+        let said: Value =
+            serde_json::from_str(&project.check_testbench("testbench.v", &wrong)).unwrap();
+        let line = wrong
+            .lines()
+            .position(|line| line.contains("rest = 0"))
+            .unwrap()
+            + 1;
+        assert_eq!(
+            said,
+            json!([{"line": line, "column": 9, "message": "there is no variable `rest`"}])
+        );
+        // Kept with the project's files, and opened again with them.
+        assert!(start.contains("  reg rst = 1;\n"), "{start}");
+        for bad in ["../x.v", "x.txt", ".v", "a/b.v"] {
+            assert_eq!(
+                project.keep_testbench(bad, "").unwrap_err(),
+                format!("`{bad}` is not a testbench's name: a name ending in .v or .sv")
+            );
+        }
+        project.keep_testbench("testbench.v", &start).unwrap();
+        assert_eq!(project.testbenches(), ["testbench.v"]);
+        let files = project.files();
+        assert_eq!(files["testbench/testbench.v"], start);
+        assert_eq!(project.unsaved().0, ["testbench/testbench.v"]);
+        let listed: Vec<(String, String)> = files.into_iter().collect();
+        let again = Project::load(&listed, 800.0, 600.0, 1).unwrap();
+        assert_eq!(again.testbench("testbench.v"), start);
+        assert!(again.unsaved().0.is_empty());
+        project.remove_testbench("testbench.v");
+        assert!(
+            project
+                .files()
+                .keys()
+                .all(|path| !path.starts_with("testbench/"))
+        );
+        // Formatted: the one layout, as written already.
+        assert_eq!(
+            Project::format_verilog("testbench.v", &start).unwrap(),
+            start
         );
     }
 }

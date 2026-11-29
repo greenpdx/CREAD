@@ -52,6 +52,16 @@ export interface SimState {
   outputs: SimOutput[];
 }
 
+/// A testbench's run: what it printed, each with its time and line;
+/// what failed; whether it reached `$finish`.
+export interface BenchRun {
+  entries: { time: number; line: number; text: string; failed: boolean }[];
+  failures: { time: number; line: number; message: string }[];
+  finished: boolean;
+  dumpfile: string | null;
+  time: number;
+}
+
 export class Simulator {
   private worker = new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module" });
   private waiting = new Map<number, { resolve: (answer: SimState | string | null) => void; reject: (error: Error) => void }>();
@@ -135,6 +145,13 @@ export class Simulator {
   /// Any other request: each answers with the state after it.
   async ask_for(body: { kind: "clock"; input: string; period: number } | { kind: "edges" | "cycles"; count: number } | { kind: "reset"; zero: boolean } | { kind: "run"; rate: number } | { kind: "pause" }): Promise<SimState> {
     return (await this.ask(body)) as SimState;
+  }
+
+  /// Plays a testbench from time zero: its run is then what is
+  /// simulated. A testbench that cannot be played is an error, its
+  /// problems a line each.
+  async testbench(name: string, text: string, limit: number): Promise<{ run: BenchRun; state: SimState }> {
+    return JSON.parse((await this.ask({ kind: "testbench", name, text, limit })) as string) as { run: BenchRun; state: SimState };
   }
 
   async close(): Promise<void> {

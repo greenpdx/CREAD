@@ -1,6 +1,6 @@
 # Plan: inputs set where they are seen, and a testbench written in the page
 
-Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played). Order: V3, S1, then V4, V5 to V7, and S2.
+Status: V1 done (Verilog read and written), V2 done (a testbench in Verilog played), V3 done (the testbench in the page). Order: S1, then V4, V5 to V7, and S2.
 
 Asked for: inputs set on the display, on the sheet and in the waveform; and a testbench
 script written, run and checked in the page. (This is item 1 of `user-list.md`, the
@@ -195,6 +195,52 @@ more breaks of those caught.
 S4, below, and the editor it has used for any Verilog file of the project (the testbench,
 a Verilog block's sources): errors marked on their lines as it is typed, **Format** (the
 file read and written back), the file kept with the project.
+
+### V3: done
+
+A **Testbench** button over the sheet opens the panel (`web/src/Testbench.vue`) beside it.
+
+- **The project's testbenches,** each a file of `testbench/` (`.v` or `.sv`), kept with
+  its files: in a folder or a zip, saved and opened with the rest, an edit making the
+  project unsaved. One is edited at a time, chosen by its name.
+- **New:** a testbench for the top as it is drawn (`creda_live::testbench::template`):
+  its inputs as `reg`s at 0, its outputs as `wire`s, the top placed; a clock if an input
+  of one bit is named as one (`clk`, `clock`), a reset let go at 20 if one is (`rst`,
+  `reset`, low if ending `_n`); `$dumpfile`, `$dumpvars`, `#1000 $finish`. Named
+  `testbench.v`, or `testbench2.v` and on.
+- **The editor:** lines numbered; as it is typed (a quarter of a second after),
+  everything that would stop it being played (the reader's errors, and the testbench's:
+  a name not declared, a port not there) is listed with its line and column, and its
+  line marked; one picked selects its line. **Run** is not offered while any are.
+- **Open** a file into the project, **Save** to one, **Remove** (after asking),
+  **Format** (`creda_verilog::format`: refused, and why, for a file that uses macros or
+  `` `ifdef ``).
+- **Run** simulates first if need be, then plays the testbench from time zero in the
+  worker (`Live::play_testbench`): its run is the simulation then, so the waveform, the
+  sheet and the panel show it, and **Save VCD** saves it. The panel says it passed (to
+  `$finish`, nothing failed), or how many failed, or that it ended with nothing to do;
+  lists the failures, and what it printed, each with its time. One picked puts the
+  waveform's cursor at its time (the sheet shows that instant) and marks its line; the
+  lines of failures are marked as such.
+- **Not here:** the Verilog of a Verilog block, in the editor. Changed, it would need
+  Yosys to make its netlist again, which the page cannot do until V5 to V7; until then
+  it stays as it was imported.
+
+| Check | Where |
+| --- | --- |
+| Testbenches kept with the project's files, refused a name that is not one, opened again with them, unsaved until saved, taken out; New's testbench for the counter, its clock and reset found, reading with nothing wrong; what is wrong with one, line and column; one formatted as written already | `cargo test -p creda_web` |
+| A testbench played in the worker: its printing with times and lines, `$finish`'s time; the simulation then the run (its time, its VCD); one that cannot be played says why and changes nothing | same |
+| `format`: laid out; one that does not read; one with a macro, refused | `cargo test -p creda_verilog` |
+| In a browser, on the counter: New; a mistake marked on its line, listed, its line selected when picked, and Run not offered; the counter's own testbench (`tests/designs/counter/tb.v`) run from not simulating: passed, what it printed as Icarus printed it, the simulation at its end; a line of the log picked: the cursor at its time, the sheet then, its line marked; a check that fails: its time and line, its line marked, picked to its time; Save; Format, and a macro refused; Open, a second kept, Remove after asking, what was typed kept; New again named apart; the project's zip with it; another project, none | `web/tests/bench.mjs`, in `ci` |
+| The run's VCD saved from the page: every port at every instant as Icarus has it, and the very bytes `creda play` writes of the same testbench | `cargo xtask web` (`benched`), in `ci` |
+
+Deliberate breaks: 18. Fourteen caught at once; four missed, each a gap now filled: a
+name with a folder in it taken (now refused, and checked); the reset's start the wrong
+way round (New's text now checked for it); what is typed not kept with the project, only
+on screen (now read back after another testbench was opened and taken out); the line
+picked marked but another selected (the selection now checked); New a second time over
+the first (now named apart, and checked); and another project's panel showing the last
+one's testbenches (now checked). Caught now.
 
 ### V4: drawings written as Verilog
 

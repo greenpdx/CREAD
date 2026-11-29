@@ -72,6 +72,37 @@ impl Live {
         })
     }
 
+    /// See [`Live::play_testbench`].
+    pub fn testbench(&mut self, name: &str, text: &str, limit: u64) -> Result<String, String> {
+        let options = creda_live::testbench::Options {
+            power_up: self.session.power_up(),
+            limit,
+            ..creda_live::testbench::Options::default()
+        };
+        let run = creda_live::testbench::play(&self.project, name, text, &options)
+            .map_err(|problems| problems.join("\n"))?;
+        let entries: Vec<Json> = run
+            .entries
+            .iter()
+            .map(|entry| json!({"time": entry.time, "line": entry.line, "text": entry.text, "failed": entry.failed}))
+            .collect();
+        let failures: Vec<Json> = run
+            .failures
+            .iter()
+            .map(|failure| json!({"time": failure.time, "line": failure.line, "message": failure.message}))
+            .collect();
+        let answer = json!({
+            "entries": entries,
+            "failures": failures,
+            "finished": run.finished,
+            "dumpfile": run.dumpfile,
+            "time": run.session.time(),
+        });
+        self.session = run.session;
+        *self.cover.borrow_mut() = None;
+        Ok(answer.to_string())
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }
@@ -320,6 +351,21 @@ impl Live {
         self.cycles(cycles).map_err(|error| JsError::new(&error))
     }
 
+    /// Plays a testbench in Verilog from time zero, registers powered up
+    /// as they are now; its run is then what is simulated (its history
+    /// the waveform's). As JSON: `{entries: [{time, line, text, failed}],
+    /// failures: [{time, line, message}], finished, dumpfile, time}`.
+    /// A testbench that cannot be played gives its problems, a line each.
+    pub fn play_testbench(
+        &mut self,
+        name: &str,
+        text: &str,
+        limit: f64,
+    ) -> Result<String, JsError> {
+        self.testbench(name, text, limit as u64)
+            .map_err(|error| JsError::new(&error))
+    }
+
     /// Back to time zero, registers powered up as zero or as X.
     pub fn reset(&mut self, zero: bool) -> Result<(), JsError> {
         self.restart(zero).map_err(|error| JsError::new(&error))
@@ -458,6 +504,37 @@ mod tests {
             "the top module has no input `y`"
         );
         assert_eq!(live.state_json(), before);
+    }
+
+    #[test]
+    fn a_testbench_played_is_what_is_simulated_after() {
+        let mut live = Live::open(&files("counter"), false, &[]).unwrap();
+        let bench = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/designs/counter/tb.v"
+        ))
+        .unwrap();
+        let answer: Json =
+            serde_json::from_str(&live.testbench("tb.v", &bench, 1_000_000).unwrap()).unwrap();
+        assert_eq!(answer["finished"], true);
+        assert_eq!(answer["time"], 2610);
+        assert_eq!(answer["failures"], json!([]));
+        assert_eq!(
+            answer["entries"][0],
+            json!({"time": 70, "line": 18, "text": "after 5 enabled cycles q=5 wrap=0", "failed": false})
+        );
+        assert_eq!(answer["entries"].as_array().unwrap().len(), 4);
+        // The run is the simulation now: its time, its history.
+        let state = live.state_json();
+        assert_eq!(state["time"], 2610);
+        let vcd = live.vcd_text().unwrap();
+        assert!(vcd.ends_with("#2610\n"), "{vcd}");
+        // One that cannot be played changes nothing, and says why.
+        let error = live
+            .testbench("tb.v", "module tb; initial nope = 1; endmodule", 100)
+            .unwrap_err();
+        assert_eq!(error, "tb.v:1:20: there is no variable `nope`");
+        assert_eq!(live.state_json()["time"], 2610);
     }
 
     #[test]

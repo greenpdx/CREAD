@@ -138,6 +138,22 @@ pub fn write(read: &Read) -> String {
     write::Writer::new(0, &read.sources.texts[0], &read.comments).source(&read.source)
 }
 
+/// A file in the one layout: its comments kept. Refused, with why, if
+/// it does not read, or if it uses macros or `` `ifdef ``: written, it
+/// would be what they made.
+pub fn format(name: &str, text: &str) -> Result<String, String> {
+    let read = read_text(name, text);
+    if let Some(first) = read.said().into_iter().next() {
+        return Err(first);
+    }
+    if read.preprocessed() {
+        return Err(format!(
+            "{name} uses macros or `ifdef: formatted, it would be what they make, so it is left as it is"
+        ));
+    }
+    Ok(write(&read))
+}
+
 /// A tree written with no comments: one made, not read.
 pub fn write_tree(source: &Source) -> String {
     write::Writer::new(u32::MAX, "", &[]).source(source)

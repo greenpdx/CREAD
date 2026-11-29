@@ -155,6 +155,11 @@ impl Wave {
         self.view.fit();
     }
 
+    /// Puts the cursor at a time, as a press there would.
+    pub fn cursor_at(&mut self, time: f64) {
+        self.view.set_cursor(Some(time.max(0.0) as u64));
+    }
+
     /// Takes the cursor and the marker away: the sheet is live again.
     pub fn clear_cursor(&mut self) {
         self.view.set_cursor(None);

@@ -16,6 +16,7 @@ creda_flow.workspace = true
 creda_hdl.workspace = true
 creda_layout.workspace = true
 creda_live.workspace = true
+creda_verilog.workspace = true
 creda_schem.workspace = true
 creda_sim.workspace = true
 creda_wave.workspace = true

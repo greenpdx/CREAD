@@ -35,7 +35,10 @@ export type Request =
   /// goes on.
   | { id: number; kind: "look"; path: string }
   | { id: number; kind: "bench" }
-  | { id: number; kind: "close" };
+  | { id: number; kind: "close" }
+  /// A testbench played from time zero; answered with its run and the
+  /// state after it, as JSON `{run, state}`.
+  | { id: number; kind: "testbench"; name: string; text: string; limit: number };
 
 export type Answer =
   | { id: number; state: string | null }
@@ -126,6 +129,15 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       }
       const text = request.kind === "at" ? live.values_at(request.time) : request.kind === "vcd" ? live.vcd() : request.kind === "bench" ? live.bench() : live.window(request.request);
       post({ id: request.id, window: text });
+      return;
+    }
+    if (request.kind === "testbench") {
+      running += 1;
+      if (!live) {
+        throw new Error("nothing is being simulated");
+      }
+      const run = live.play_testbench(request.name, request.text, request.limit);
+      post({ id: request.id, window: `{"run":${run},"state":${live.state()}}` });
       return;
     }
     if (request.kind === "look") {

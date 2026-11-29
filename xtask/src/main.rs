@@ -698,7 +698,71 @@ fn web() -> Result<()> {
         "drawn levels_up: every signal of every instance: {}",
         summary.lines().next().unwrap_or_default()
     );
-    driven()
+    driven()?;
+    benched()
+}
+
+/// The testbench in the page: a browser makes, marks, formats and runs
+/// testbenches on the counter, its own among them, and saves the run's
+/// VCD. That VCD must say of every port what Icarus Verilog's does, and
+/// be what `creda play` writes of the same testbench, byte for byte.
+fn benched() -> Result<()> {
+    let root = root();
+    let out = root.join("target/benched");
+    println!("web: the testbench in a browser");
+    run(Command::new("node")
+        .arg("tests/bench.mjs")
+        .arg(&out)
+        .current_dir(root.join("web")))?;
+    let project = root.join("tests/projects/counter");
+    let reference = root.join("target/ref/counter/ref.vcd");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let must = |what: &str, args: &[&OsStr]| -> Result<String> {
+        let output = creda(args)?;
+        match output.status.success() {
+            true => Ok(text(&output.stdout)),
+            false => Err(format!("benched: {what} failed\n{}", text(&output.stderr))),
+        }
+    };
+    let (saved, played) = (out.join("bench.vcd"), out.join("played.vcd"));
+    let same = must(
+        "the testbench's VCD from the page against Icarus",
+        &[
+            "same".as_ref(),
+            project.as_os_str(),
+            saved.as_os_str(),
+            "--ref".as_ref(),
+            reference.as_os_str(),
+        ],
+    )?;
+    println!(
+        "benched: the testbench's run from the page and Icarus: {}",
+        same.lines().next().unwrap_or_default()
+    );
+    let bench = root.join("tests/designs/counter/tb.v");
+    must(
+        "the testbench played from the command line",
+        &[
+            "play".as_ref(),
+            project.as_os_str(),
+            bench.as_os_str(),
+            "--vcd".as_ref(),
+            played.as_os_str(),
+        ],
+    )?;
+    let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+    if read(&saved)? != read(&played)? {
+        return Err(format!(
+            "benched: {} and {} differ: the page and `creda play` ran the same testbench to different VCDs",
+            saved.display(),
+            played.display()
+        ));
+    }
+    println!(
+        "benched: the page and `creda play` write the same VCD of it: {} bytes",
+        read(&saved)?.len()
+    );
+    Ok(())
 }
 
 /// End to end: a browser drives the counter through its testbench's

@@ -103,25 +103,64 @@ impl Run {
     }
 }
 
-/// Plays a testbench, `text` of the file `name`, on a project. A file
-/// that cannot be played gives its problems, each as
-/// `file:line:column: message`.
-pub fn play(
+/// Something wrong with a testbench, and where: its line and column
+/// (from 1; 0 if it is not of a place in the file).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub line: usize,
+    pub column: usize,
+    pub message: String,
+}
+
+impl Said {
+    /// As `file:line:column: message`.
+    pub fn text(&self, name: &str) -> String {
+        if self.line == 0 {
+            format!("{name}: {}", self.message)
+        } else {
+            format!("{name}:{}:{}: {}", self.line, self.column, self.message)
+        }
+    }
+}
+
+fn said(sources: &creda_verilog::Sources, span: creda_verilog::Span, message: String) -> Said {
+    let (line, column) = sources.line_column(span);
+    Said {
+        line,
+        column,
+        message,
+    }
+}
+
+/// A testbench read and made ready to run on a project: its program,
+/// its sources, and the design's session.
+fn prepare(
     project: &Project,
     name: &str,
     text: &str,
-    options: &Options,
-) -> Result<Run, Vec<String>> {
+    power_up: PowerUp,
+) -> Result<(program::Program, creda_verilog::Sources, Session), Vec<Said>> {
     let read = creda_verilog::read(name, text, &|_| None, &[]);
     if !read.problems.is_empty() {
-        return Err(read.said());
+        return Err(read
+            .problems
+            .iter()
+            .map(|problem| said(&read.sources, problem.span, problem.message.clone()))
+            .collect());
     }
-    let session = Session::new(project, options.power_up)
-        .map_err(|error| vec![format!("{name}: the design: {error}")])?;
+    let alone = |message: String| {
+        vec![Said {
+            line: 0,
+            column: 0,
+            message,
+        }]
+    };
+    let session =
+        Session::new(project, power_up).map_err(|error| alone(format!("the design: {error}")))?;
     let top = project
         .modules
         .get(&project.top)
-        .ok_or_else(|| vec![format!("there is no module `{}`", project.top)])?;
+        .ok_or_else(|| alone(format!("there is no module `{}`", project.top)))?;
     let widths: HashMap<String, u32> = session
         .signals()
         .iter()
@@ -140,18 +179,36 @@ pub fn play(
     let program = program::compile(&read.source, &design).map_err(|problems| {
         problems
             .iter()
-            .map(|problem| {
-                read.sources.say(&creda_verilog::Problem {
-                    span: problem.span,
-                    message: problem.message.clone(),
-                })
-            })
+            .map(|problem| said(&read.sources, problem.span, problem.message.clone()))
             .collect::<Vec<_>>()
     })?;
+    Ok((program, read.sources, session))
+}
+
+/// What is wrong with a testbench for a project, each with its place:
+/// nothing if it can be played. It is not run.
+pub fn check(project: &Project, name: &str, text: &str) -> Vec<Said> {
+    match prepare(project, name, text, PowerUp::X) {
+        Ok(_) => Vec::new(),
+        Err(said) => said,
+    }
+}
+
+/// Plays a testbench, `text` of the file `name`, on a project. A file
+/// that cannot be played gives its problems, each as
+/// `file:line:column: message`.
+pub fn play(
+    project: &Project,
+    name: &str,
+    text: &str,
+    options: &Options,
+) -> Result<Run, Vec<String>> {
+    let (program, sources, session) = prepare(project, name, text, options.power_up)
+        .map_err(|said| said.iter().map(|one| one.text(name)).collect::<Vec<_>>())?;
     let module = program.module.clone();
     let mut machine = machine::Machine::new(
         program,
-        read.sources.clone(),
+        sources,
         session,
         options.plusargs.clone(),
         options.steps,
@@ -171,4 +228,101 @@ pub fn play(
         dumpfile: machine.dumpfile,
         module,
     })
+}
+
+/// A testbench to start from, for a project's top: its inputs as `reg`s
+/// starting at 0, its outputs as `wire`s, the top placed; a clock, if
+/// an input of one bit is named as one (`clk`, `clock`), and a reset let
+/// go after two cycles if one is named as one (`rst`, `reset`, active
+/// low if ending in `_n`); the waveform saved; an end.
+pub fn template(project: &Project) -> Result<String, String> {
+    let session =
+        Session::new(project, PowerUp::X).map_err(|error| format!("the design: {error}"))?;
+    let top = project
+        .modules
+        .get(&project.top)
+        .ok_or_else(|| format!("there is no module `{}`", project.top))?;
+    let width = |name: &str| {
+        session
+            .signals()
+            .iter()
+            .find(|signal| signal.name == name)
+            .map_or(1, |signal| signal.width)
+    };
+    let range = |width: u32| {
+        if width == 1 {
+            String::new()
+        } else {
+            format!("[{}:0] ", width - 1)
+        }
+    };
+    let lower = |name: &str| name.to_ascii_lowercase();
+    let clock = top.ports.iter().find(|port| {
+        port.dir == Dir::In
+            && width(&port.name) == 1
+            && matches!(
+                lower(&port.name).as_str(),
+                "clk" | "clock" | "clk_i" | "i_clk"
+            )
+    });
+    let reset = top.ports.iter().find(|port| {
+        port.dir == Dir::In && width(&port.name) == 1 && {
+            let name = lower(&port.name);
+            let base = name.trim_end_matches("_n").trim_end_matches("_ni");
+            matches!(
+                base,
+                "rst" | "reset" | "rst_i" | "i_rst" | "arst" | "areset"
+            )
+        }
+    });
+    let low = |name: &str| lower(name).ends_with("_n") || lower(name).ends_with("_ni");
+    let mut text = String::from("`timescale 1ns/1ps\nmodule testbench;\n");
+    for port in top.ports.iter().filter(|port| port.dir == Dir::In) {
+        let start = match reset {
+            Some(reset) if reset.name == port.name => {
+                if low(&port.name) {
+                    0
+                } else {
+                    1
+                }
+            }
+            _ => 0,
+        };
+        text.push_str(&format!(
+            "  reg {}{} = {start};\n",
+            range(width(&port.name)),
+            port.name
+        ));
+    }
+    for port in top.ports.iter().filter(|port| port.dir != Dir::In) {
+        text.push_str(&format!(
+            "  wire {}{};\n",
+            range(width(&port.name)),
+            port.name
+        ));
+    }
+    if let Some(clock) = clock {
+        text.push_str(&format!("\n  always #5 {0} = ~{0};\n", clock.name));
+    }
+    let conns: Vec<String> = top
+        .ports
+        .iter()
+        .map(|port| format!(".{0}({0})", port.name))
+        .collect();
+    text.push_str(&format!(
+        "\n  {} dut ({});\n\n",
+        project.top,
+        conns.join(", ")
+    ));
+    text.push_str(
+        "  initial begin\n    $dumpfile(\"testbench.vcd\");\n    $dumpvars(0, testbench);\n",
+    );
+    if let Some(reset) = reset {
+        let off = if low(&reset.name) { 1 } else { 0 };
+        text.push_str(&format!("    #20 {} = {off};\n", reset.name));
+    }
+    text.push_str("    // Drive the inputs, and check the outputs with $error, here.\n    #1000 $finish;\n  end\nendmodule\n");
+    // In the layout the writer has.
+    let read = creda_verilog::read_text("testbench.v", &text);
+    Ok(creda_verilog::write(&read))
 }

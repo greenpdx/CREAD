@@ -539,3 +539,20 @@ fn one_branch_of_an_ifdef_taken() {
     assert_eq!(names(&[("B", "")]), ["b"]);
     assert_eq!(names(&[("A", ""), ("B", "")]), ["a"]);
 }
+
+#[test]
+fn format_lays_out_or_says_why_not() {
+    assert_eq!(
+        creda_verilog::format("t.v", "module m;wire a;endmodule").unwrap(),
+        "module m;\n  wire a;\nendmodule\n"
+    );
+    assert_eq!(
+        creda_verilog::format("t.v", "module m; wire a = ; endmodule").unwrap_err(),
+        "t.v:1:20: expected a value, not `;`"
+    );
+    assert_eq!(
+        creda_verilog::format("t.v", "`define W 8\nmodule m; wire [`W-1:0] a; endmodule")
+            .unwrap_err(),
+        "t.v uses macros or `ifdef: formatted, it would be what they make, so it is left as it is"
+    );
+}
