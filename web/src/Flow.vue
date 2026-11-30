@@ -41,6 +41,54 @@ const filter = ref({ design: "", status: "", name: "" });
 const picked = ref<RunStatus | null>(null);
 const tab = ref<"summary" | "log" | "files" | "layout">("summary");
 
+// ---- the summary's files, a tab each ----
+
+/// The reports a run sums itself up in, as the server gathers them: each
+/// a tab of the summary, shown where the run has it.
+const SUMMARIES = [
+  { key: "synthesis", label: "Synthesis", path: "reports/synthesis/stat.rpt", title: "Cells and area after synthesis" },
+  { key: "power", label: "Power", path: "reports/synthesis/power.rpt", title: "Power of the synthesized netlist, nominal corner" },
+  { key: "area", label: "Area", path: "reports/floorplan/core_area.rpt", title: "Die and core, their areas and utilization" },
+  { key: "timing", label: "Timing", path: "reports/signoff/multi_corner_sta.summary.rpt", title: "Timing after routing, every corner" },
+  { key: "paths", label: "Paths", path: "", title: "The worst setup and hold paths of a corner, cell by cell" },
+  { key: "runtime", label: "Run time", path: "reports/runtime.txt", title: "Seconds each step took" },
+] as const;
+type SummaryKey = "overview" | (typeof SUMMARIES)[number]["key"];
+const summaryTab = ref<SummaryKey>("overview");
+/// What has been read of the summary's files, by path.
+const summaryTexts = ref<Record<string, string>>({});
+const pathCorner = ref("");
+/// The corners the run has worst paths for, the nominal typical first.
+const pathCorners = computed(() => {
+  const found = new Set<string>();
+  for (const file of files.value) {
+    const parts = /^reports\/timing\/([^/]+)\/(max|min)\.rpt$/.exec(file.path);
+    if (parts) found.add(parts[1]);
+  }
+  return [...found].sort((a, b) => Number(b.startsWith("nom_tt")) - Number(a.startsWith("nom_tt")) || a.localeCompare(b));
+});
+const summaryTabs = computed(() =>
+  SUMMARIES.filter((each) => (each.key === "paths" ? pathCorners.value.length > 0 : files.value.some((file) => file.path === each.path))),
+);
+const pathFiles = computed(() => (pathCorner.value ? [`reports/timing/${pathCorner.value}/max.rpt`, `reports/timing/${pathCorner.value}/min.rpt`] : []));
+
+/// Reads the summary's files not read yet, many to a request.
+async function readSummaries(id: string, paths: string[]) {
+  const wanted = paths.filter((path) => !(path in summaryTexts.value) && files.value.some((file) => file.path === path));
+  if (wanted.length === 0) return;
+  const read = await server.value.readMany(id, wanted);
+  const texts = { ...summaryTexts.value };
+  for (const [at, path] of wanted.entries()) {
+    const bytes = read[at] ?? (await server.value.file(id, path));
+    texts[path] = new TextDecoder().decode(bytes);
+  }
+  if (picked.value?.id === id) summaryTexts.value = texts;
+}
+
+watch(pathCorner, (corner) => {
+  if (corner && picked.value) void attempt(() => readSummaries(picked.value!.id, pathFiles.value));
+});
+
 const attempt = async (what: () => Promise<void>) => {
   try {
     problem.value = "";
@@ -88,6 +136,9 @@ async function pick(run: RunStatus) {
   files.value = [];
   metrics.value = {};
   forgetPicture();
+  summaryTab.value = "overview";
+  summaryTexts.value = {};
+  pathCorner.value = "";
   viewing.value = null;
   chosen.value = new Set();
   open.value = new Set();
@@ -106,6 +157,9 @@ async function results(id: string) {
   const listed = await server.value.files(id);
   if (picked.value?.id !== id) return;
   files.value = listed;
+  pathCorner.value = pathCorners.value[0] ?? "";
+  // The summary's files, all in one request.
+  await readSummaries(id, [...SUMMARIES.map((each) => each.path).filter(Boolean), ...pathFiles.value]);
   if (picked.value.status !== "succeeded") return;
   const where = await server.value.outputs(id);
   if (picked.value?.id !== id) return;
@@ -605,6 +659,28 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="tab === 'summary'" id="flow-summary" class="pane">
+        <nav id="flow-summary-tabs">
+          <button type="button" data-summary="overview" :class="{ on: summaryTab === 'overview' }" title="The verdict, the numbers, timing by corner, the picture and every metric" @click="summaryTab = 'overview'">Overview</button>
+          <button v-for="each in summaryTabs" :key="each.key" type="button" :data-summary="each.key" :class="{ on: summaryTab === each.key }" :title="`${each.title}: ${each.path || 'reports/timing/<corner>/max.rpt, min.rpt'}`" @click="summaryTab = each.key">{{ each.label }}</button>
+        </nav>
+        <template v-if="summaryTab === 'paths'">
+          <label class="row">corner
+            <select id="flow-path-corner" v-model="pathCorner">
+              <option v-for="corner in pathCorners" :key="corner" :value="corner">{{ corner }}</option>
+            </select>
+          </label>
+          <template v-for="(path, at) in pathFiles" :key="path">
+            <h3>{{ at === 0 ? "Worst setup paths" : "Worst hold paths" }} <button type="button" class="link dim" @click="reveal(path)">{{ path }}</button></h3>
+            <pre class="flow-summary-text" :data-path="path">{{ summaryTexts[path] ?? "…" }}</pre>
+          </template>
+        </template>
+        <template v-else-if="summaryTab !== 'overview'">
+          <template v-for="each in SUMMARIES.filter((one) => one.key === summaryTab)" :key="each.key">
+            <h3>{{ each.title }} <button type="button" class="link dim" @click="reveal(each.path)">{{ each.path }}</button></h3>
+            <pre class="flow-summary-text" :data-path="each.path">{{ summaryTexts[each.path] ?? "…" }}</pre>
+          </template>
+        </template>
+        <template v-else>
         <p v-if="picked.status === 'succeeded' && verdict" id="flow-verdict" :class="verdict.wrong.length ? 'bad' : 'ok'">
           {{ verdict.wrong.length ? `Not clean: ${verdict.wrong.join("; ")}` : "Clean: no DRC, LVS or antenna errors, and timing met" }}
         </p>
@@ -683,6 +759,7 @@ onBeforeUnmount(() => {
               </tr>
             </tbody>
           </table>
+        </template>
         </template>
       </div>
 
@@ -946,6 +1023,27 @@ label.button input {
 }
 #flow-tabs button.on {
   border-color: #58a6ff;
+}
+#flow-summary-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0 0 0.6rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid #26303a;
+}
+#flow-summary-tabs button.on {
+  border-color: #58a6ff;
+}
+.flow-summary-text {
+  margin: 0 0 0.8rem;
+  padding: 0.5rem 0.6rem;
+  overflow: auto;
+  background: #0b0f14;
+  border: 1px solid #26303a;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  line-height: 1.35;
 }
 .pane {
   flex: 1;

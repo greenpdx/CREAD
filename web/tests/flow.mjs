@@ -84,7 +84,18 @@ const FILES = {
   "results/top.svg": SVG,
   "reports/synthesis/stat.rpt": "Number of cells: 124\n",
   "reports/timing/summary.rpt": "worst setup slack 1.888\n",
+  // The summary's files, as the server gathers them.
+  "reports/synthesis/power.rpt": "Total power 2.994e-05 W\n",
+  "reports/floorplan/core_area.rpt": "Die area 100 x 100 um\n",
+  "reports/signoff/multi_corner_sta.summary.rpt": "corner  setup  hold\nnom_tt  1.888  4.254\n",
+  "reports/timing/nom_tt_025C_1v80/max.rpt": "setup path, nominal\n",
+  "reports/timing/nom_tt_025C_1v80/min.rpt": "hold path, nominal\n",
+  "reports/timing/max_ss_100C_1v60/max.rpt": "setup path, slow\n",
+  "reports/timing/max_ss_100C_1v60/min.rpt": "hold path, slow\n",
+  "reports/runtime.txt": "total 26.5 s\n",
 };
+// In the order the server lists them, as the stand-in does: as written.
+const REPORTS = Object.keys(FILES).filter((path) => path.startsWith("reports/"));
 const OUTPUTS = { gds: "project/runs/run/final/gds/top.gds", def: "project/runs/run/final/def/top.def", odb: "project/runs/run/final/odb/top.odb", metrics: "project/runs/run/final/metrics.json", render: "project/runs/run/final/render/top.png" };
 const LOG = [
   "LibreLane 3.0.17",
@@ -215,10 +226,12 @@ const stand = createServer((request, response) => {
   }
   if (parts[3] === "files" && parts.length === 4) {
     const prefix = url.searchParams.get("prefix") ?? "";
+    // A failed run has its job and its log, and no reports.
+    const kept = run === BROKEN ? ["job.json", "flow.log"] : Object.keys(FILES);
     return send(
       200,
       Object.entries(FILES)
-        .filter(([path]) => path.startsWith(prefix))
+        .filter(([path]) => kept.includes(path) && path.startsWith(prefix))
         .map(([path, data]) => ({ path, size: Buffer.byteLength(data), mtime: 1795919260 })),
     );
   }
@@ -286,7 +299,7 @@ try {
   expect(
     "the reports",
     await page.locator("#flow-reports li button").allTextContents(),
-    ["synthesis/stat.rpt", "timing/summary.rpt"],
+    REPORTS.map((path) => path.slice("reports/".length)),
   );
   expect("all the metrics, Infinity too", await page.locator("#flow-metrics tr").count(), Object.keys(ADDER.metrics).length + 5);
   await page.fill("#flow-metric-filter", "r2r");
@@ -297,6 +310,39 @@ try {
   expect("the metrics filtered", await page.locator("#flow-metrics th").allTextContents(), ["timing__setup__ws__corner:nom_tt_025C_1v80"]);
   await until(() => document.querySelector("#flow-picture")?.naturalWidth === 1, "the picture in the summary");
   expect("the outputs asked, not searched for", asked.includes(`GET /api/runs/${ADDER.id}/outputs`), true);
+
+  // The summary's files, a tab each, after the overview; read in one
+  // request when the run was picked.
+  expect(
+    "the summary's tabs",
+    await page.locator("#flow-summary-tabs button").allTextContents(),
+    ["Overview", "Synthesis", "Power", "Area", "Timing", "Paths", "Run time"],
+  );
+  const summary = batches.find((paths) => paths.includes("reports/runtime.txt"));
+  expect("the summary read in one request", summary && [...summary].sort(), [
+    "reports/floorplan/core_area.rpt",
+    "reports/runtime.txt",
+    "reports/signoff/multi_corner_sta.summary.rpt",
+    "reports/synthesis/power.rpt",
+    "reports/synthesis/stat.rpt",
+    "reports/timing/nom_tt_025C_1v80/max.rpt",
+    "reports/timing/nom_tt_025C_1v80/min.rpt",
+  ]);
+  for (const [tab, path] of [["synthesis", "reports/synthesis/stat.rpt"], ["power", "reports/synthesis/power.rpt"], ["area", "reports/floorplan/core_area.rpt"], ["timing", "reports/signoff/multi_corner_sta.summary.rpt"], ["runtime", "reports/runtime.txt"]]) {
+    await page.click(`#flow-summary-tabs [data-summary="${tab}"]`);
+    await page.waitForFunction((path) => document.querySelector(".flow-summary-text")?.dataset.path === path && !document.querySelector(".flow-summary-text").textContent.startsWith("…"), path, { timeout: 10000 }).catch(() => failures.push(`not seen in time: the ${tab} tab`));
+    expect(`the ${tab} tab: its file as the server has it`, await page.textContent(".flow-summary-text"), FILES[path]);
+  }
+  // The worst paths: the nominal corner first, another chosen.
+  await page.click('#flow-summary-tabs [data-summary="paths"]');
+  await until(() => document.querySelectorAll(".flow-summary-text").length === 2, "the paths tab");
+  expect("the corners, nominal first", await page.locator("#flow-path-corner option").allTextContents(), ["nom_tt_025C_1v80", "max_ss_100C_1v60"]);
+  expect("setup and hold, nominal", await page.locator(".flow-summary-text").allTextContents(), ["setup path, nominal\n", "hold path, nominal\n"]);
+  await page.selectOption("#flow-path-corner", "max_ss_100C_1v60");
+  await until(() => document.querySelector(".flow-summary-text")?.textContent === "setup path, slow\n", "the slow corner read");
+  expect("setup and hold, slow", await page.locator(".flow-summary-text").allTextContents(), ["setup path, slow\n", "hold path, slow\n"]);
+  await page.click('#flow-summary-tabs [data-summary="overview"]');
+  await until(() => document.querySelector("#flow-reports") !== null, "the overview again");
 
   // A report opened from the summary: the file index, at that file.
   await page.click('#flow-reports button:text("synthesis/stat.rpt")');
@@ -346,7 +392,9 @@ try {
   // Files ticked, a folder and a file, and downloaded as one zip.
   await page.check('#flow-tree li[data-path="reports/"] input');
   await page.check('#flow-tree li[data-path="project/runs/run/final/odb/top.odb"] input');
-  expect("what the button says", (await page.textContent("#flow-download")).trim(), "Download 3 (53 B)");
+  const ticked = [...REPORTS, "project/runs/run/final/odb/top.odb"];
+  const bytes = ticked.reduce((sum, path) => sum + Buffer.byteLength(FILES[path]), 0);
+  expect("what the button says", (await page.textContent("#flow-download")).trim(), `Download ${ticked.length} (${bytes} B)`);
   const [saved] = await Promise.all([page.waitForEvent("download"), page.click("#flow-download")]);
   const folder = mkdtempSync(join(tmpdir(), "creda-flow-"));
   const zip = join(folder, saved.suggestedFilename());
@@ -356,12 +404,9 @@ try {
     execFileSync("python3", ["-I", "-c", "import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print(json.dumps({n: z.read(n).hex() for n in z.namelist()}))", zip]).toString(),
   );
   const hex = (path) => Buffer.from(FILES[path]).toString("hex");
-  expect("the zip's files, as the server has them", inside, {
-    [`${ADDER.id}/project/runs/run/final/odb/top.odb`]: hex("project/runs/run/final/odb/top.odb"),
-    [`${ADDER.id}/reports/synthesis/stat.rpt`]: hex("reports/synthesis/stat.rpt"),
-    [`${ADDER.id}/reports/timing/summary.rpt`]: hex("reports/timing/summary.rpt"),
-  });
-  expect("read in one request, the three", batches.map((paths) => [...paths].sort()), [["project/runs/run/final/odb/top.odb", "reports/synthesis/stat.rpt", "reports/timing/summary.rpt"]]);
+  const sorted = (entries) => Object.entries(entries).sort(([a], [b]) => a.localeCompare(b));
+  expect("the zip's files, as the server has them", sorted(inside), sorted(Object.fromEntries(ticked.map((path) => [`${ADDER.id}/${path}`, hex(path)]))));
+  expect("the files ticked, read in one request", [...batches.at(-1)].sort(), [...ticked].sort());
   expect("the one it could not send so, read on its own", asked.filter((line) => line.startsWith(`GET /api/runs/${ADDER.id}/files/reports/timing/summary.rpt`)).length >= 1, true);
   writeFileSync(join(folder, "ok"), "");
 
@@ -712,6 +757,7 @@ try {
   await page.click('#flow-tabs [data-tab="summary"]');
   await until(() => document.querySelector("#flow")?.dataset.picked === "0badc0ffee00", "the failed run picked");
   expect("the failure", (await page.textContent("#flow-verdict")).trim(), "Failed: Yosys: syntax error");
+  expect("a run with no reports: the overview alone", await page.locator("#flow-summary-tabs button").allTextContents(), ["Overview"]);
   await page.click("#flow-delete");
   await until(() => document.querySelector("#flow")?.dataset.runs === "1", "the run deleted");
   expect("asked first", dialogs, 1);

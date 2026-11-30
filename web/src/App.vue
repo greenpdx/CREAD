@@ -1577,7 +1577,7 @@ onBeforeUnmount(() => {
     <button id="undo" type="button" title="Undo (Ctrl+Z)" :disabled="!status?.canUndo" @click="act('undo')">Undo</button>
     <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
     <button id="fit" type="button" title="Show everything (F)" @click="act('fit')">Fit</button>
-    <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="The LibreLane server: runs, their logs, results and files" @click="flowOpen = !flowOpen">Flow</button>
+    <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="Transform the design into a chip on the LibreLane server: its runs, their logs, results and files" @click="flowOpen = !flowOpen">Transform</button>
     <button id="bench-toggle" type="button" :class="{ on: benchOpen }" title="A testbench in Verilog: written, run on the top module, what it printed and what failed" @click="benchOpen = !benchOpen">Testbench</button>
     <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
   </header>
