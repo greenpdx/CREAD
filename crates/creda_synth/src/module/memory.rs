@@ -75,7 +75,11 @@ impl Ctx<'_, '_> {
         // Made registers, its words are from 0 (or its lowest, if below),
         // as Yosys's `mem2reg` makes them: those below its range are
         // registers too, given values only where a write reaches them.
-        let low = if self.registers.contains(name) { low.min(0) } else { low };
+        let low = if self.registers.contains(name) {
+            low.min(0)
+        } else {
+            low
+        };
         let size =
             u32::try_from(high - low + 1).map_err(|_| self.file.at(span, "a memory too large"))?;
         if size > 1 << 24 {

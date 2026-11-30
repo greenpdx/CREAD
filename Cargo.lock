@@ -219,6 +219,7 @@ dependencies = [
  "clap",
  "creda_core",
  "creda_flow",
+ "creda_fpga",
  "creda_hdl",
  "creda_live",
  "creda_schem",
@@ -239,6 +240,16 @@ dependencies = [
 name = "creda_flow"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "creda_fpga"
+version = "0.1.0"
+dependencies = [
+ "creda_core",
+ "creda_sim",
+ "creda_synth",
  "serde_json",
 ]
 

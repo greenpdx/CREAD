@@ -77,6 +77,20 @@ enum Command {
         #[arg(long, default_value_t = 100_000_000)]
         limit: u64,
     },
+    /// Put a design behind AXI4-Lite for an FPGA on AWS: write
+    /// `creda_axil.v`, the wrapper, and `map.json`, where each input,
+    /// output and register of it is.
+    Axil {
+        /// The design: Verilog files.
+        #[arg(required = true)]
+        sources: Vec<PathBuf>,
+        /// Its top module, if more than one could be.
+        #[arg(long)]
+        top: Option<String>,
+        /// The folder to write into.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Write a project's drawing as Verilog: its top and every module it
     /// uses, each as a person would write it, parameters kept; a Verilog
     /// block as its own source.
@@ -348,6 +362,7 @@ fn main() -> ExitCode {
             }
         }
         Command::Verilog { project, out } => project::verilog(&project, out.as_deref()),
+        Command::Axil { sources, top, out } => axil(&sources, top.as_deref(), &out),
         Command::Same {
             project,
             vcd,
@@ -607,4 +622,51 @@ fn simulate(
             Ok(())
         }
     }
+}
+
+/// See [`Command::Axil`].
+fn axil(sources: &[PathBuf], top: Option<&str>, out: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    for path in sources {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        files.push((path.display().to_string(), text));
+    }
+    let design = creda_synth::synthesize(&files, top).map_err(|problems| problems.join("\n"))?;
+    let name = design.modules[design.top].name.clone();
+    let ports = creda_fpga::ports_of(&design)?;
+    let wrapper = creda_fpga::wrapper(&name, &ports)?;
+    let map = creda_fpga::map(&name, &ports)?;
+    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let write = |file: &str, text: &str| {
+        let path = out.join(file);
+        fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    write("creda_axil.v", &wrapper)?;
+    write(
+        "map.json",
+        &format!("{}\n", serde_json::to_string_pretty(&map).expect("JSON")),
+    )?;
+    let (inputs, outputs) = (
+        map["inputs"].as_array().map_or(0, Vec::len),
+        map["outputs"].as_array().map_or(0, Vec::len),
+    );
+    let clocks: Vec<&str> = ports
+        .iter()
+        .filter(|port| port.clock)
+        .map(|port| port.name.as_str())
+        .collect();
+    println!(
+        "`{name}` behind AXI4-Lite: {inputs} inputs, {outputs} outputs, clocked by {}",
+        if clocks.is_empty() {
+            "nothing (no clock)".to_owned()
+        } else {
+            clocks.join(", ")
+        }
+    );
+    println!("  {}  the wrapper", out.join("creda_axil.v").display());
+    println!(
+        "  {}  where each port and register is",
+        out.join("map.json").display()
+    );
+    Ok(())
 }

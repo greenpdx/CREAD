@@ -1,6 +1,6 @@
 # Plan: a design run on an AWS FPGA, from CReda
 
-Status: planned. Order: A0, A1, A2, A3, A4, A5.
+Status: A1 done (the wrapper, checked in simulation). Order: A2 (with the setup of A0 it needs), A3, A4, A5.
 
 Asked for: a design made in CReda (drawn, or imported from Verilog, as `RV_CHIP_All.v`)
 built for and run on an AWS EC2 F2 FPGA, everything set up and joined up so that the person
@@ -62,6 +62,37 @@ and the page read). Checked in simulation alone, before any AWS: CReda's own tes
 and Icarus, driving the wrapped design over AXI4-Lite as the host will, against the design
 simulated bare: the same outputs at every cycle. The counter, the ALU, picorv32 and
 `RV_CHIP_All.v` among the designs.
+
+### A1: done
+
+`creda_fpga` (no AWS in it): `ports_of` the top's ports, each clock found (an input that
+reaches a flop's or a memory's clock, through the modules placed); `wrapper` writes
+`creda_axil`, plain Verilog around the top; `map` says where everything is, as JSON.
+`creda axil DESIGN.v [--top T] --out DIR` writes both.
+
+- **Registers**, by byte offset: `0x000` the id, `CRDA`; `0x004` the inputs' and outputs'
+  words; `0x008` control (bit 0: run); `0x00c` step (a count of cycles; reads what is still to
+  go); `0x010`, `0x014` the cycles run, 64 bits; `0x018` status (bit 0: stepping). The inputs'
+  words from `0x100`, the outputs' from `0x800`, a port wider than 32 bits over several,
+  lowest first; a write takes its byte strobes. Too many words for the room is said.
+- **The design's clock**: one clock for all the design's clocks, a pulse at each fall of the
+  shell's clock while it runs or steps; a write changes an input at the rise, so the design
+  never takes an input as it changes, in the FPGA or a simulator. A `BUFGCE` (its input
+  inverted) in the FPGA (`CREDA_FPGA`), a latch and an AND in simulation.
+- **AXI4-Lite**: a write's address and data taken together, its answer the cycle after; a
+  read's data the cycle after its address; `OKAY` always.
+
+| Check | Where |
+| --- | --- |
+| Nine designs (counter, alu, regfile, fsm, two_clocks, memories, wide, detector, picorv32): a script of a reset, inputs written at random and steps, the outputs read after each, run four ways, the design wrapped and driven over AXI4-Lite as the host will and the design bare, under Icarus and under CReda's simulator: the wrapped the same as the bare at every read, in each; the two simulators the same wherever both know a bit; the id, and the cycles counted equal to those stepped | `cargo test -p creda_fpga`, in `ci` |
+| The ports, clocks, words and offsets of the map; too many words said | same |
+| `creda axil` on a file: the wrapper and the map written; Verilog that does not read said where | `cargo test -p creda_cli` |
+
+Deliberate breaks: 9. Six caught at once; one the same as what it broke (a byte written from
+a wider slice of the data, cut to the same bits); one that no simulation can see (the clock
+gate's latch open at the other level: in a simulator the enable changes only at the rise,
+when the gate is shut; in the FPGA it is a `BUFGCE`); one missed, the id itself changed
+(checked against itself): now checked against `CRDA`. Caught now.
 
 ### A2: the build
 

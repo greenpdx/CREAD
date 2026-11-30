@@ -156,6 +156,17 @@ fn verilog() -> Result<()> {
         "--",
         "--include-ignored",
         "--nocapture",
+    ]))?;
+    // And designs behind AXI4-Lite, as for an FPGA on AWS, against
+    // themselves bare.
+    run(cargo().args([
+        "test",
+        "--quiet",
+        "--package",
+        "creda_fpga",
+        "--",
+        "--include-ignored",
+        "--nocapture",
     ]))
 }
 

@@ -494,3 +494,45 @@ fn verilog_is_read_without_yosys() {
         "{err}"
     );
 }
+
+#[test]
+fn a_design_is_put_behind_axi4_lite() {
+    let (_, reference) = files("axil", &reference('0'));
+    let dir = reference.parent().unwrap().to_owned();
+    let design = dir.join("count.v");
+    fs::write(&design, "module count (input clk, input rst, input [39:0] d, output reg [39:0] q);\n  always @(posedge clk) if (rst) q <= 0; else q <= q + d;\nendmodule\n").unwrap();
+    let out = dir.join("axil");
+    let (ok, said, err) = creda(&[
+        "axil",
+        design.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    assert!(
+        said.contains("`count` behind AXI4-Lite: 2 inputs, 1 outputs, clocked by clk"),
+        "{said}"
+    );
+    let wrapper = fs::read_to_string(out.join("creda_axil.v")).unwrap();
+    assert!(
+        wrapper.contains("module creda_axil") && wrapper.contains("count dut ("),
+        "{wrapper}"
+    );
+    let map: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("map.json")).unwrap()).unwrap();
+    assert_eq!(
+        map["inputs"][1],
+        serde_json::json!({"name": "d", "width": 40, "offset": 0x104, "words": 2})
+    );
+    assert_eq!(map["outputs"][0]["offset"], 0x800);
+    // Verilog that does not read: said where.
+    let broken = dir.join("broken.v");
+    fs::write(&broken, "module b (input a);\n  assign = a;\nendmodule\n").unwrap();
+    let (ok, _, err) = creda(&[
+        "axil",
+        broken.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(!ok && err.contains("broken.v:2:10"), "{err}");
+}
