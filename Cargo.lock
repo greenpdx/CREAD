@@ -213,10 +213,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "creda_aws"
+version = "0.1.0"
+dependencies = [
+ "creda_fpga",
+ "creda_synth",
+ "serde_json",
+]
+
+[[package]]
 name = "creda_cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "creda_aws",
  "creda_core",
  "creda_flow",
  "creda_fpga",

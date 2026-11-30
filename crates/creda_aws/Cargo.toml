@@ -1,0 +1,15 @@
+[package]
+name = "creda_aws"
+description = "CReda's builds and runs on AWS FPGAs, through the aws command line of the machine it runs on"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+creda_fpga.workspace = true
+creda_synth.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

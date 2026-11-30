@@ -1,6 +1,7 @@
 # Plan: a design run on an AWS FPGA, from CReda
 
-Status: A1 done (the wrapper, checked in simulation). Order: A2 (with the setup of A0 it needs), A3, A4, A5.
+Status: A1 done (the wrapper, checked in simulation); A2 done against a stand-in for AWS, a
+real build of the counter still to do by hand once the account is ready. Order: A3, A4, A5.
 
 Asked for: a design made in CReda (drawn, or imported from Verilog, as `RV_CHIP_All.v`)
 built for and run on an AWS EC2 F2 FPGA, everything set up and joined up so that the person
@@ -72,7 +73,7 @@ reaches a flop's or a memory's clock, through the modules placed); `wrapper` wri
 
 - **Registers**, by byte offset: `0x000` the id, `CRDA`; `0x004` the inputs' and outputs'
   words; `0x008` control (bit 0: run); `0x00c` step (a count of cycles; reads what is still to
-  go); `0x010`, `0x014` the cycles run, 64 bits; `0x018` status (bit 0: stepping). The inputs'
+  go); `0x010`, `0x014` the cycles run, 64 bits; `0x018` status (bit 0: busy; see A2's pacing). The inputs'
   words from `0x100`, the outputs' from `0x800`, a port wider than 32 bits over several,
   lowest first; a write takes its byte strobes. Too many words for the room is said.
 - **The design's clock**: one clock for all the design's clocks, a pulse at each fall of the
@@ -103,6 +104,59 @@ the same on our own Linux machine, as a second place to build: the agent runs on
 other. Timing not met is said, as LibreLane's is.
 
 Checked by: the stand-in for the AWS steps; one real build of the counter, by hand.
+
+### A2: done (but for the real build)
+
+- **The design's clock, paced.** At 250 MHz (`clk_main_a0`, clock recipe A1) a design such as
+  picorv32 would not meet timing in one cycle. So the design takes an edge at most once in 16
+  shell cycles, at phase 0; what the host writes reaches it (`staged_*`) at phase 4; what it
+  gives is taken for reading (`held_*`) at phase 12. Every path into, out of and through the
+  design has 8 cycles or more, and the constraints written for the build say so
+  (`set_multicycle_path -setup 8 / -hold 7` on the design, the staged and the held registers).
+  The design runs at 15.6 MHz at most. Status bit 0 is busy until the design has what was
+  written and the outputs read are what it gives after it: a host waits for it after a write
+  or a step. The A1 checks run as before, the drivers waiting.
+- **The CL folder** (`creda_fpga::cl`): a run sends the wrapper (with `CREDA_FPGA`), the
+  design's files, `ocl.inc` (the wrapper's instance, `CREDA`, on the shell's OCL port),
+  `timing.xdc` and `make_cl.py`. On the build machine, the HDK's own `create_new_cl.py` makes
+  `cl_creda` of its template; `make_cl.py` puts the instance where the template ties off OCL
+  (and refuses a template whose OCL section is not where it was), the design beside it, the
+  constraints after the template's. Nothing of the HDK is kept in CReda.
+- **The build** (`build.sh`, the build machine's user data): the HDK's f2 branch cloned, the
+  run's files from S3, the CL made, `aws_build_dcp_from_cl.py --clock_recipe_a=A1`, the
+  checkpoint and the reports to S3, the AFI asked for. Its log and status go to S3 every 20
+  s; any failure says its line; timing not met says so and makes no AFI; at the end, done or
+  not, the machine shuts down, and so is ended (`terminate` on shutdown).
+- **`creda_aws`**, through the `aws` command line of the machine it runs on (its credentials
+  stay there): `setup` makes or finds the bucket (closed to the public), the role and instance
+  profile `creda-fpga-build` (its bucket, and making AFIs: nothing more), the region's newest
+  FPGA Developer AMI on Rocky Linux, and keeps them in `~/.creda/aws.json`; `doctor` checks
+  the credentials, bucket, role, AMI (subscribed or not) and the F-instance quota (24 vCPUs
+  for an f2.6xlarge); `build` wraps, packs, sends and starts an r6i.2xlarge with 150 GB;
+  `status`, `follow` and `runs` read S3 and the AFI's state.
+- **`creda aws setup --region R | doctor | build DESIGN.v [--top T] [--follow] | status ID
+  [--follow] | runs`.**
+
+| Check | Where |
+| --- | --- |
+| The A1 checks, paced: the drivers wait on status after each write and step | `cargo test -p creda_fpga`, in `ci` |
+| The CL made from a copy of the HDK's template by its own script and `make_cl.py`: renamed, the wrapper in, OCL's tie-offs gone and SDA's kept, the files and constraints in place; read by Yosys with the shell's interfaces; a template it does not know refused | same (the HDK cloned to `target/ext/aws-fpga`) |
+| What a run sends; names kept for the build and files not Verilog refused; the build script's steps, in order, no AFI when timing is missed, read by `bash -n` | same |
+| Against a stand-in for `aws` (a script keeping an account as files, logging every call): no credentials said; an account made ready from nothing, then found again with nothing made twice; doctor's lines, a quota of 0 and an AMI not subscribed said with what to do; a design built (the packed files, the script, the machine's AMI, type, role, ending, disk, tags); followed through its log and states to an AFI available; a failed build over; Verilog that does not read starting nothing | `cargo test -p creda_aws` |
+
+| The design takes only the staged inputs and its clock; what it gives reaches only the held registers (what the constraints name; no simulator can see it) | `cargo test -p creda_fpga` |
+
+Deliberate breaks: 16. Ten caught at once; one the same as what it broke (the outputs taken as
+fresh while a write was pending: the write's staging clears it in the same cycle; that check
+was dropped); five missed and caught now: a step not held for a write before it (the drivers
+always waited: now a step comes straight after a write half the time), the design given the
+inputs or read from its outputs around the paced registers (now the structural check above),
+an instance profile left without its role (now given it again in the stand-in), the
+template's constraints overwritten and its SDA banner dropped (now the CL compared with the
+template line by line).
+
+Not yet: the build on our own Linux machine (with AMD's license); a spending limit; the real
+build of the counter.
 
 ### A3: the run
 

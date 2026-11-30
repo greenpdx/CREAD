@@ -14,6 +14,7 @@ creda_hdl.workspace = true
 creda_live.workspace = true
 creda_synth.workspace = true
 creda_fpga.workspace = true
+creda_aws.workspace = true
 creda_schem.workspace = true
 creda_sim.workspace = true
 creda_wave.workspace = true

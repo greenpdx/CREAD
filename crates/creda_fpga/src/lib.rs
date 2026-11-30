@@ -15,6 +15,8 @@
 //! (`CREDA_FPGA` defined) the gate is a `BUFGCE`; in simulation, a latch
 //! and an AND, as such a gate is drawn.
 
+pub mod cl;
+
 use std::collections::{HashMap, HashSet};
 
 use creda_core::ir::{BitRef, Design, Dir};
@@ -30,6 +32,14 @@ pub const REG_STEP: u32 = 0x00c;
 pub const REG_CYCLES_LOW: u32 = 0x010;
 pub const REG_CYCLES_HIGH: u32 = 0x014;
 pub const REG_STATUS: u32 = 0x018;
+/// The design takes a clock edge at most once in this many cycles of the
+/// shell's clock: at phase 0. The host's inputs reach it at phase
+/// [`STAGE`], its outputs are taken for reading at phase [`SAMPLE`], so
+/// every path into, out of and through it has at least 8 cycles, which
+/// the constraints written for the build say.
+pub const PACE: u32 = 16;
+pub const STAGE: u32 = 4;
+pub const SAMPLE: u32 = 12;
 /// Where the inputs' words begin, and the outputs'.
 pub const INPUTS: u32 = 0x100;
 pub const OUTPUTS: u32 = 0x800;
@@ -193,7 +203,8 @@ pub fn wrapper(top: &str, ports: &[Port]) -> Result<String, String> {
          //\n\
          // 0x000 id \"CRDA\", 0x004 the inputs' and outputs' words, 0x008 control\n\
          // (bit 0: run), 0x00c step (cycles still to go), 0x010 and 0x014 the cycles\n\
-         // run, 0x018 status (bit 0: stepping); the inputs' words from 0x100, the\n\
+         // run, 0x018 status (bit 0: busy, until the design has what was written\n\
+         // and the outputs are what it gives); the inputs' words from 0x100, the\n\
          // outputs' from 0x800.\n\
          module creda_axil (\n\
          \x20 input             clk,\n\
@@ -217,25 +228,33 @@ pub fn wrapper(top: &str, ports: &[Port]) -> Result<String, String> {
          \x20 input             rready\n\
          );\n"
     ));
-    v.push_str("  // The inputs, as the host wrote them.\n");
+    v.push_str("  // The inputs, as the host wrote them, and as the design has them.\n");
     for port in &inputs {
-        v.push_str(&format!("  reg [{}:0] in_{};\n", port.width - 1, port.name));
+        v.push_str(&format!(
+            "  reg [{0}:0] in_{1};\n  reg [{0}:0] staged_{1};\n",
+            port.width - 1,
+            port.name
+        ));
     }
-    v.push_str("  // What the design gives.\n");
+    v.push_str("  // What the design gives, and what was taken of it for reading.\n");
     for port in &outputs {
         v.push_str(&format!(
-            "  wire [{}:0] out_{};\n",
+            "  wire [{0}:0] out_{1};\n  reg [{0}:0] held_{1};\n",
             port.width - 1,
             port.name
         ));
     }
     v.push_str(
-        "\n  // The design's clock: a cycle at each fall of clk while it runs or\n\
-         \x20 // steps, so that it never takes an input as the host changes it.\n\
+        "\n  // The design's clock: an edge at the fall of clk at phase 0 of 16,\n\
+         \x20 // while it runs or steps and has what was written; inputs given it\n\
+         \x20 // at phase 4, outputs taken at 12.\n\
          \x20 reg         run;\n\
          \x20 reg  [31:0] remaining;\n\
          \x20 reg  [63:0] cycles;\n\
-         \x20 wire        ce = run || remaining != 32'd0;\n\
+         \x20 reg  [3:0]  phase;\n\
+         \x20 reg         dirty;\n\
+         \x20 reg         fresh;\n\
+         \x20 wire        ce = (run || remaining != 32'd0) && phase == 4'd0 && !dirty;\n\
          \x20 wire        dclk;\n\
          `ifdef CREDA_FPGA\n\
          \x20 BUFGCE #(.CE_TYPE(\"SYNC\"), .IS_I_INVERTED(1'b1)) gate (.I(clk), .CE(ce), .O(dclk));\n\
@@ -251,7 +270,7 @@ pub fn wrapper(top: &str, ports: &[Port]) -> Result<String, String> {
         .map(|port| {
             let what = match (port.input, port.clock) {
                 (true, true) => "dclk".to_owned(),
-                (true, false) => format!("in_{}", port.name),
+                (true, false) => format!("staged_{}", port.name),
                 (false, _) => format!("out_{}", port.name),
             };
             format!("    .{}({what})", name(&port.name).trim_end())
@@ -274,7 +293,10 @@ pub fn wrapper(top: &str, ports: &[Port]) -> Result<String, String> {
          \x20     bvalid <= 1'b0;\n\
          \x20     run <= 1'b0;\n\
          \x20     remaining <= 32'd0;\n\
-         \x20     cycles <= 64'd0;\n",
+         \x20     cycles <= 64'd0;\n\
+         \x20     phase <= 4'd0;\n\
+         \x20     dirty <= 1'b1;\n\
+         \x20     fresh <= 1'b0;\n",
     );
     for port in &inputs {
         v.push_str(&format!("      in_{} <= {}'d0;\n", port.name, port.width));
@@ -285,11 +307,36 @@ pub fn wrapper(top: &str, ports: &[Port]) -> Result<String, String> {
          \x20     else if (bvalid && bready) bvalid <= 1'b0;\n\
          \x20     if (ce) cycles <= cycles + 64'd1;\n\
          \x20     if (write && awaddr[11:2] == {step}) remaining <= wdata;\n\
-         \x20     else if (remaining != 32'd0) remaining <= remaining - 32'd1;\n\
-         \x20     if (write && awaddr[11:2] == {control} && wstrb[0]) run <= wdata[0];\n",
+         \x20     else if (ce && remaining != 32'd0) remaining <= remaining - 32'd1;\n\
+         \x20     if (write && awaddr[11:2] == {control} && wstrb[0]) run <= wdata[0];\n\
+         \x20     phase <= phase + 4'd1;\n\
+         \x20     // What was written given the design, and what it gives taken.\n\
+         \x20     if (write && awaddr[11:2] >= {first} && awaddr[11:2] < {last}) dirty <= 1'b1;\n\
+         \x20     else if (phase == 4'd{stage} && dirty) begin\n\
+         \x20       dirty <= 1'b0;\n\
+         \x20       fresh <= 1'b0;\n\
+         \x20     end\n\
+         \x20     if (ce) fresh <= 1'b0;\n\
+         \x20     else if (phase == 4'd{sample}) fresh <= 1'b1;\n",
         step = word(REG_STEP),
         control = word(REG_CONTROL),
+        first = word(INPUTS),
+        last = word(INPUTS + 4 * in_words.max(1)),
+        stage = STAGE,
+        sample = SAMPLE,
     ));
+    for port in &inputs {
+        v.push_str(&format!(
+            "      if (phase == 4'd{STAGE}) staged_{0} <= in_{0};\n",
+            port.name
+        ));
+    }
+    for port in &outputs {
+        v.push_str(&format!(
+            "      if (phase == 4'd{SAMPLE}) held_{0} <= out_{0};\n",
+            port.name
+        ));
+    }
     for port in &inputs {
         for at in 0..port.words() {
             let (low, high) = slice(port, at);
@@ -332,7 +379,7 @@ pub fn wrapper(top: &str, ports: &[Port]) -> Result<String, String> {
          \x20       {}: rdata <= remaining;\n\
          \x20       {}: rdata <= cycles[31:0];\n\
          \x20       {}: rdata <= cycles[63:32];\n\
-         \x20       {}: rdata <= {{31'd0, remaining != 32'd0}};\n",
+         \x20       {}: rdata <= {{31'd0, remaining != 32'd0 || dirty || !fresh}};\n",
         word(REG_ID),
         word(REG_INFO),
         word(REG_CONTROL),
@@ -362,7 +409,7 @@ pub fn wrapper(top: &str, ports: &[Port]) -> Result<String, String> {
         readable(&mut v, port, &format!("in_{}", port.name));
     }
     for port in &outputs {
-        readable(&mut v, port, &format!("out_{}", port.name));
+        readable(&mut v, port, &format!("held_{}", port.name));
     }
     v.push_str(
         "        default: rdata <= 32'd0;\n\

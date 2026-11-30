@@ -17,6 +17,7 @@ creda_live = { path = "crates/creda_live" }
 creda_verilog = { path = "crates/creda_verilog" }
 creda_synth = { path = "crates/creda_synth" }
 creda_fpga = { path = "crates/creda_fpga" }
+creda_aws = { path = "crates/creda_aws" }
 creda_schem = { path = "crates/creda_schem" }
 creda_sim = { path = "crates/creda_sim" }
 creda_wave = { path = "crates/creda_wave" }

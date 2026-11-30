@@ -158,7 +158,24 @@ fn verilog() -> Result<()> {
         "--nocapture",
     ]))?;
     // And designs behind AXI4-Lite, as for an FPGA on AWS, against
-    // themselves bare.
+    // themselves bare; and the HDK's CL folder made of one, from the HDK's
+    // template as a build makes it: the HDK's f2 branch, as the build
+    // machines take it, so a change to its template is seen here first.
+    let hdk = std::path::Path::new("target/ext/aws-fpga");
+    if !hdk.join("hdk/cl/examples/CL_TEMPLATE").is_dir() {
+        let _ = std::fs::remove_dir_all(hdk);
+        run(Command::new("git")
+            .args([
+                "clone",
+                "--quiet",
+                "--depth",
+                "1",
+                "--branch",
+                "f2",
+                "https://github.com/aws/aws-fpga.git",
+            ])
+            .arg(hdk))?;
+    }
     run(cargo().args([
         "test",
         "--quiet",

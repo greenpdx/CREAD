@@ -195,6 +195,12 @@ enum Command {
         #[command(subcommand)]
         what: FlowCommand,
     },
+    /// A design built for an AWS F2 FPGA, through the AWS command line of
+    /// this machine: its credentials stay its own (`aws configure`).
+    Aws {
+        #[command(subcommand)]
+        what: AwsCommand,
+    },
     /// Print a Verilog module that gives a reference simulation of the
     /// netlist the same power-up state as creda: the initial values the
     /// design declares, and zero elsewhere if asked.
@@ -208,6 +214,47 @@ enum Command {
         #[arg(long, value_enum, default_value = "x")]
         powerup: PowerUpArg,
     },
+}
+
+#[derive(Subcommand)]
+enum AwsCommand {
+    /// Make, once, what the builds need, or find it made: the bucket, the
+    /// build machines' role, the FPGA Developer AMI. Kept in
+    /// `~/.creda/aws.json`.
+    Setup {
+        /// A region with F2 FPGAs, as `us-east-1`.
+        #[arg(long)]
+        region: String,
+        /// The AWS CLI's profile, if not its default.
+        #[arg(long)]
+        profile: Option<String>,
+        /// The bucket, if not `creda-fpga-ACCOUNT-REGION`.
+        #[arg(long)]
+        bucket: Option<String>,
+    },
+    /// What is ready, and what is not and how to make it so.
+    Doctor,
+    /// Build a design: wrapped behind AXI4-Lite, sent, built by a machine
+    /// that ends itself when done, an AFI made of it.
+    Build {
+        /// The design: Verilog files.
+        #[arg(required = true)]
+        sources: Vec<PathBuf>,
+        /// Its top module, if more than one could be.
+        #[arg(long)]
+        top: Option<String>,
+        /// Follow it to its end: the log as it comes, the AFI made.
+        #[arg(long)]
+        follow: bool,
+    },
+    /// How a run is; with `--follow`, until it is over.
+    Status {
+        id: String,
+        #[arg(long)]
+        follow: bool,
+    },
+    /// The runs, newest first.
+    Runs,
 }
 
 #[derive(Subcommand)]
@@ -396,6 +443,7 @@ fn main() -> ExitCode {
             engine,
             powerup,
         } => bench(&design, &hex, loops, max_cycles, engine, powerup),
+        Command::Aws { what } => aws(what),
         Command::Flow { what } => {
             let server = creda_flow::Server::from_env();
             match what {
@@ -619,6 +667,88 @@ fn simulate(
                 outcome.instants, outcome.last_time, reference.timescale
             );
             println!("  took {took}");
+            Ok(())
+        }
+    }
+}
+
+/// See [`Command::Aws`].
+fn aws(what: AwsCommand) -> Result<(), String> {
+    let every = std::time::Duration::from_secs(30);
+    let followed = |config: &creda_aws::Config, id: &str| -> Result<(), String> {
+        let end = creda_aws::follow(config, id, every, &mut |line| println!("{line}"))?;
+        match (end.build.as_str(), end.image.as_deref(), &end.afi) {
+            (_, Some("available"), Some((afi, agfi))) => {
+                println!("run {id}: the AFI is ready: {afi} ({agfi})");
+                Ok(())
+            }
+            _ => Err(format!("run {id}: {} {}", end.build, end.detail)),
+        }
+    };
+    match what {
+        AwsCommand::Setup {
+            region,
+            profile,
+            bucket,
+        } => {
+            creda_aws::setup(&region, profile, bucket.as_deref(), &mut |line| {
+                println!("{line}")
+            })?;
+            println!("now `creda aws doctor`");
+            Ok(())
+        }
+        AwsCommand::Doctor => {
+            let lines = creda_aws::doctor(&creda_aws::Config::load()?)?;
+            for (ok, line) in &lines {
+                println!("{} {line}", if *ok { "ok " } else { "NO " });
+            }
+            if lines.iter().all(|(ok, _)| *ok) {
+                Ok(())
+            } else {
+                Err("not ready yet".to_owned())
+            }
+        }
+        AwsCommand::Build {
+            sources,
+            top,
+            follow,
+        } => {
+            let config = creda_aws::Config::load()?;
+            let mut files = Vec::new();
+            for path in &sources {
+                let text =
+                    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                files.push((path.display().to_string(), text));
+            }
+            let id = creda_aws::build(&config, &files, top.as_deref(), &mut |line| {
+                println!("{line}")
+            })?;
+            if follow {
+                followed(&config, &id)
+            } else {
+                println!("follow it: `creda aws status {id} --follow`");
+                Ok(())
+            }
+        }
+        AwsCommand::Status { id, follow } => {
+            let config = creda_aws::Config::load()?;
+            if follow {
+                return followed(&config, &id);
+            }
+            let now = creda_aws::status(&config, &id)?;
+            println!("build: {} {}", now.build, now.detail);
+            if let Some((afi, agfi)) = &now.afi {
+                println!(
+                    "AFI: {afi} ({agfi}): {}",
+                    now.image.as_deref().unwrap_or("?")
+                );
+            }
+            Ok(())
+        }
+        AwsCommand::Runs => {
+            for id in creda_aws::runs(&creda_aws::Config::load()?)? {
+                println!("{id}");
+            }
             Ok(())
         }
     }

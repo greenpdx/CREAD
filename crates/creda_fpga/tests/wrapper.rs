@@ -122,6 +122,10 @@ fn script(ports: &[Port], steps: usize, seed: u64) -> Vec<Op> {
             0..=5 if !free.is_empty() => {
                 let port = free[(rng.next() % free.len() as u64) as usize];
                 ops.push(Op::Write(port.name.clone(), words(port.width, &mut rng)));
+                // Half the time a step straight after it, unread between.
+                if rng.next().is_multiple_of(2) {
+                    ops.push(Op::Step(1));
+                }
             }
             _ => ops.push(Op::Step(1 + (rng.next() % 3) as u32)),
         }
@@ -299,13 +303,22 @@ fn icarus_wrapped(name: &str, ports: &[Port], files: &[PathBuf], ops: &[Op]) -> 
          \x20   read(0); $display(\"id %h\", got);\n",
     );
     let outputs: Vec<&Port> = ports.iter().filter(|port| !port.input).collect();
-    for op in ops {
+    for (at, op) in ops.iter().enumerate() {
+        // A step straight after a write, without waiting: the wrapper holds
+        // the step until the design has what was written.
+        let stepping = matches!(ops.get(at + 1), Some(Op::Step(_)));
         match op {
             Op::Write(input, words) => {
                 for (at, word) in words.iter().enumerate() {
                     tb.push_str(&format!(
                         "    write(32'h{:x}, 32'h{word:x});\n",
                         offsets[input] + 4 * at as u32
+                    ));
+                }
+                // Until the design has it, and what it gives is taken.
+                if !stepping {
+                    tb.push_str(&format!(
+                        "    got = 1; while (got != 0) begin read(32'h{REG_STATUS:x}); end\n"
                     ));
                 }
             }
@@ -503,11 +516,17 @@ fn creda_wrapped(
     host.driven.settle();
     let id = host.read(REG_ID).to_u64().unwrap() as u32;
     let mut lines = Vec::new();
-    for op in ops {
+    for (at, op) in ops.iter().enumerate() {
+        // A step straight after a write, without waiting: the wrapper holds
+        // the step until the design has what was written.
+        let stepping = matches!(ops.get(at + 1), Some(Op::Step(_)));
         match op {
             Op::Write(input, words) => {
                 for (at, word) in words.iter().enumerate() {
                     host.write(offsets[input] + 4 * at as u32, *word);
+                }
+                if !stepping {
+                    while host.read(REG_STATUS).to_u64() != Some(0) {}
                 }
             }
             Op::Step(count) => {
