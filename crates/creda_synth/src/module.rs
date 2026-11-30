@@ -122,6 +122,7 @@ impl<'r> Synth<'r> {
             block: None,
             flops: Vec::new(),
             memories: Vec::new(),
+            registers: std::collections::HashSet::new(),
         };
         ctx.header(&module, given)?;
         // Made once for each set of values.
@@ -224,6 +225,9 @@ struct Ctx<'s, 'r> {
     /// The flops the module's blocks make.
     flops: Vec<process::Flop>,
     memories: Vec<memory::Memory>,
+    /// Memories to be made registers, by name: see
+    /// [`memory::written_where_cells_are_not`].
+    registers: std::collections::HashSet<String>,
 }
 
 /// How a constant function's statements end.
@@ -444,6 +448,7 @@ impl Ctx<'_, '_> {
             }
             Ports::None | Ports::Dots => {}
         }
+        self.registers = memory::written_where_cells_are_not(&module.items);
         self.items(&module.items, &mut dirs)?;
         for name in order {
             let Some(Entry::Signal(signal)) = self.lookup(&name) else {

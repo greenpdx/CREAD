@@ -485,6 +485,18 @@ and Verilog imported as a block without Yosys, on the command line and in the pa
   simulator runs, kept as `verilog/<block>.json` and `.v` with the same note as
   `creda import`, one step to undo. A block imported again replaces its earlier self.
 
+Afterwards, from a design given to the page (a processor whose register file is cleared by
+a reset that does not wait for the clock): a memory written in a block on more than one edge,
+or in one on levels, is made registers, a word each, named `regs[0]`, `regs[1]`, ..., from
+0 (or its lowest index, if below), as Yosys's `mem2reg` makes it: a read the word at its
+address, chosen among them (a constant one, that word); a write each word whose address it
+is. The words are then flops (with that reset) or logic, as any variable is. A memory
+written on a clock alone is still one `$mem_v2`. Checked by `tests/synth/resetmem` (a
+register file cleared so, a table written on levels, one numbered from 2, a RAM): proved
+by Yosys the same as its own netlist, and run against Icarus on Yosys's. The vector check
+now starts every input at 0, and gives X to data and resets only: a clock that comes out
+of X is an edge to the Verilog array Yosys writes a memory as, and not to a memory cell.
+
 Found and put right on the way: undoing a module put in where one was took it away
 altogether (`Workspace`'s turn now gives the one it replaced back); a workspace's revision
 could stay the same over such a change, so the page did not look again (editors' revisions

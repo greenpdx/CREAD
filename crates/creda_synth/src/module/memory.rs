@@ -12,7 +12,11 @@ use creda_core::value::{Bit, Value};
 use creda_verilog::Span;
 use creda_verilog::ast::{Expr, ExprKind};
 
-use super::{Ctx, Entry, Made};
+use std::collections::HashSet;
+
+use creda_verilog::ast::{self, Event, ItemKind, Stmt, StmtKind, Timing};
+
+use super::{Ctx, Entry, Made, Signal};
 use crate::cells::{Sig, fit, value_of};
 
 /// A memory being made.
@@ -34,6 +38,10 @@ pub(super) struct Memory {
     /// Each read: its address, and its data.
     pub reads: Vec<(Sig, Sig)>,
     pub writes: Vec<Write>,
+    /// A memory made registers, a word each, as Yosys's `mem2reg` makes
+    /// one written where a memory cell cannot be: in a block with a reset
+    /// that does not wait for the clock, or in one on levels.
+    pub words: Option<Vec<Signal>>,
 }
 
 /// A write port: its clock and the level it is taken on, and its enable
@@ -64,6 +72,10 @@ impl Ctx<'_, '_> {
             creda_verilog::ast::Dim::Size(size) => (0, self.integer(size)? - 1),
         };
         let (low, high) = (left.min(right), left.max(right));
+        // Made registers, its words are from 0 (or its lowest, if below),
+        // as Yosys's `mem2reg` makes them: those below its range are
+        // registers too, given values only where a write reaches them.
+        let low = if self.registers.contains(name) { low.min(0) } else { low };
         let size =
             u32::try_from(high - low + 1).map_err(|_| self.file.at(span, "a memory too large"))?;
         if size > 1 << 24 {
@@ -74,6 +86,11 @@ impl Ctx<'_, '_> {
             abits += 1;
         }
         let (width, signed, msb, lsb) = word;
+        let words = self.registers.contains(name).then(|| {
+            (low..=high)
+                .map(|at| self.new_signal(&format!("{name}[{at}]"), width, msb, lsb, signed))
+                .collect()
+        });
         let index = self.memories.len();
         self.memories.push(Memory {
             name: format!("{}{name}", self.prefix),
@@ -89,6 +106,7 @@ impl Ctx<'_, '_> {
             init: Value::filled(size * width, Bit::X),
             reads: Vec::new(),
             writes: Vec::new(),
+            words,
         });
         self.declare(name, Entry::Memory(index));
         Ok(())
@@ -115,6 +133,32 @@ impl Ctx<'_, '_> {
     /// `mem[addr]` read: its word, at once.
     pub(super) fn read_memory(&mut self, memory: usize, index: &Expr) -> Made<Sig> {
         let address = self.address(memory, index)?;
+        // Made registers: the word at the address, chosen among them.
+        if let Some(words) = self.memories[memory].words.clone() {
+            let offset = self.memories[memory].offset;
+            let width = self.memories[memory].width as usize;
+            if let Some(at) = value_of(&address).and_then(|value| value.to_u64()) {
+                let word = at as i64 - offset;
+                return Ok(
+                    match usize::try_from(word).ok().and_then(|word| words.get(word)) {
+                        Some(signal) => self.read(signal),
+                        None => vec![BitRef::Const(Bit::X); width],
+                    },
+                );
+            }
+            let mut arms = Vec::new();
+            for (number, signal) in words.iter().enumerate() {
+                let here = crate::cells::constant(&ops::from_i64(
+                    address.len() as u32,
+                    offset + number as i64,
+                ));
+                let chosen = self
+                    .b
+                    .binary("$eq", address.clone(), here, (false, false), 1)[0];
+                arms.push((chosen, self.read(signal)));
+            }
+            return Ok(self.b.pmux(vec![BitRef::Const(Bit::X); width], arms));
+        }
         if let Some((_, data)) = self.memories[memory]
             .reads
             .iter()
@@ -242,13 +286,23 @@ impl Ctx<'_, '_> {
             }
             at += step;
         }
+        // Made registers: each word's value at power-up.
+        if let Some(words) = self.memories[memory].words.clone() {
+            let init = self.memories[memory].init.clone();
+            for (number, signal) in words.iter().enumerate() {
+                let bits: Vec<Bit> = (0..width)
+                    .map(|bit| init.bit(number as u32 * width + bit))
+                    .collect();
+                self.set_init(&signal.bits, &Value::from_bits(bits));
+            }
+        }
         Ok(())
     }
 
     /// Every memory made a `$mem_v2`.
     pub(super) fn emit_memories(&mut self) {
         let memories = std::mem::take(&mut self.memories);
-        for memory in memories {
+        for memory in memories.into_iter().filter(|memory| memory.words.is_none()) {
             let width = memory.width as usize;
             let reads = memory.reads.len();
             let writes = memory.writes.len();
@@ -377,4 +431,87 @@ fn digits(word: &str, hex: bool, width: u32) -> Option<Value> {
     }
     bits.resize(width as usize, Bit::Zero);
     Some(Value::from_bits(bits))
+}
+
+/// The names given values in blocks that a memory cell cannot be written
+/// from: on more than one edge (a reset that does not wait), or on levels.
+/// A memory of one of those names is made registers.
+pub(super) fn written_where_cells_are_not(items: &[ast::Item]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for item in items {
+        match &item.kind {
+            ItemKind::Process { keyword, stmt } => {
+                let edges = match &stmt.kind {
+                    StmtKind::Timed {
+                        timing: Timing::Event(Event::List(list)),
+                        ..
+                    } => list.iter().filter(|each| each.edge.is_some()).count(),
+                    _ => 0,
+                };
+                let levels = matches!(keyword.as_str(), "always" | "always_comb" | "always_latch")
+                    && edges == 0;
+                if edges > 1 || levels {
+                    given(stmt, &mut names);
+                }
+            }
+            ItemKind::Generate(inner) => names.extend(written_where_cells_are_not(inner)),
+            ItemKind::GenBlock(block) => names.extend(written_where_cells_are_not(&block.items)),
+            _ => {}
+        }
+    }
+    names
+}
+
+/// The names a statement gives values to, as `m` of `m[a] <= d`.
+fn given(stmt: &Stmt, names: &mut HashSet<String>) {
+    fn target(expr: &Expr, names: &mut HashSet<String>) {
+        match &expr.kind {
+            ExprKind::Name(name) => {
+                names.insert(name.clone());
+            }
+            ExprKind::Index(base, _) | ExprKind::Range(base, ..) | ExprKind::Paren(base) => {
+                target(base, names)
+            }
+            ExprKind::Concat(parts) => parts.iter().for_each(|part| target(part, names)),
+            _ => {}
+        }
+    }
+    fn maybe(inner: &Option<Box<Stmt>>, names: &mut HashSet<String>) {
+        if let Some(inner) = inner {
+            given(inner, names);
+        }
+    }
+    match &stmt.kind {
+        StmtKind::Block { stmts, .. } => stmts.iter().for_each(|inner| given(inner, names)),
+        StmtKind::Assign { lhs, .. } => target(lhs, names),
+        StmtKind::Step { target: lhs, .. } => target(lhs, names),
+        StmtKind::If {
+            then, otherwise, ..
+        } => {
+            maybe(then, names);
+            if let Some(otherwise) = otherwise {
+                maybe(otherwise, names);
+            }
+        }
+        StmtKind::Case { items, .. } => items
+            .iter()
+            .filter_map(|item| item.stmt.as_ref())
+            .for_each(|inner| given(inner, names)),
+        StmtKind::For {
+            init, step, body, ..
+        } => {
+            init.iter()
+                .chain(step)
+                .for_each(|inner| given(inner, names));
+            maybe(body, names);
+        }
+        StmtKind::While { body, .. }
+        | StmtKind::Repeat { body, .. }
+        | StmtKind::DoWhile { body, .. }
+        | StmtKind::Forever(body) => maybe(body, names),
+        StmtKind::Timed { stmt: inner, .. } | StmtKind::Wait { stmt: inner, .. } => {
+            maybe(inner, names)
+        }
+        _ => {}
+    }
 }

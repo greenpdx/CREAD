@@ -140,6 +140,15 @@ enum Target {
         width: usize,
     },
     Nowhere(usize),
+    /// Bits of a word of a memory made registers, at an address not
+    /// known: the word whose address it is.
+    Words {
+        words: Vec<Signal>,
+        offset: i64,
+        address: Sig,
+        low: usize,
+        width: usize,
+    },
     /// Bits of a word of a memory, at an address.
     Memory {
         memory: usize,
@@ -155,6 +164,7 @@ impl Target {
             Target::At { width, .. }
             | Target::Moving { width, .. }
             | Target::Memory { width, .. }
+            | Target::Words { width, .. }
             | Target::Nowhere(width) => *width,
         }
     }
@@ -1128,6 +1138,47 @@ impl Ctx<'_, '_> {
                     pending.push((memory, address, low, slice));
                     continue;
                 }
+                Target::Words {
+                    words,
+                    offset,
+                    address,
+                    low,
+                    ..
+                } => {
+                    for (number, signal) in words.iter().enumerate() {
+                        let here =
+                            constant(&ops::from_i64(address.len() as u32, offset + number as i64));
+                        let chosen = self
+                            .b
+                            .binary("$eq", address.clone(), here, (false, false), 1);
+                        let key = key(signal);
+                        let block = self.running();
+                        block.signals.entry(key).or_insert_with(|| signal.clone());
+                        if !block.locals.contains(&key) && !block.order.contains(&key) {
+                            block.order.push(key);
+                        }
+                        let map = if later {
+                            &block.values.next
+                        } else {
+                            &block.values.now
+                        };
+                        let mut current = map
+                            .get(&key)
+                            .cloned()
+                            .unwrap_or_else(|| signal.bits.clone());
+                        let old = current[low..low + width].to_vec();
+                        let new = self.b.mux(old, slice.clone(), chosen);
+                        current[low..low + width].copy_from_slice(&new);
+                        let block = self.running();
+                        let map = if later {
+                            &mut block.values.next
+                        } else {
+                            &mut block.values.now
+                        };
+                        map.insert(key, current);
+                    }
+                    continue;
+                }
                 Target::At { signal, low, .. } => (signal, Ok(low)),
                 Target::Moving { signal, low, .. } => (signal, Err(low)),
             };
@@ -1199,12 +1250,7 @@ impl Ctx<'_, '_> {
                 let memory = self.memory_of(base).unwrap();
                 let address = self.address(memory, index)?;
                 let (width, _) = self.word_shape(memory);
-                Ok(vec![Target::Memory {
-                    memory,
-                    address,
-                    low: 0,
-                    width: width as usize,
-                }])
+                Ok(self.memory_target(memory, address, 0, width as usize))
             }
             ExprKind::Index(word, bit) if matches!(&word.kind, ExprKind::Index(base, _) if self.memory_of(base).is_some()) => {
                 self.word_part(word, ":", bit, None, span)
@@ -1256,12 +1302,41 @@ impl Ctx<'_, '_> {
         if low < 0 || low + i64::from(width) > i64::from(words) {
             return self.fail(span, "bits past the end of a memory's word");
         }
-        Ok(vec![Target::Memory {
-            memory,
-            address,
-            low: low as usize,
-            width: width as usize,
-        }])
+        Ok(self.memory_target(memory, address, low as usize, width as usize))
+    }
+
+    /// Bits of a word of a memory as a target: of a memory made
+    /// registers, the word at the address (each, where it is not known).
+    fn memory_target(&self, memory: usize, address: Sig, low: usize, width: usize) -> Vec<Target> {
+        let Some(words) = self.memories[memory].words.clone() else {
+            return vec![Target::Memory {
+                memory,
+                address,
+                low,
+                width,
+            }];
+        };
+        let offset = self.memories[memory].offset;
+        match value_of(&address).and_then(|value| value.to_u64()) {
+            Some(at) => match usize::try_from(at as i64 - offset)
+                .ok()
+                .and_then(|word| words.get(word))
+            {
+                Some(signal) => vec![Target::At {
+                    signal: signal.clone(),
+                    low,
+                    width,
+                }],
+                None => vec![Target::Nowhere(width)],
+            },
+            None => vec![Target::Words {
+                words,
+                offset,
+                address,
+                low,
+                width,
+            }],
+        }
     }
 
     fn variable(&mut self, expr: &Expr) -> Made<Signal> {

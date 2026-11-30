@@ -664,18 +664,68 @@ fn a_memory_s_contents_from_an_initial_and_from_a_file() {
 }
 
 #[test]
-fn a_memory_written_where_yosys_would_not_is_refused() {
-    assert_eq!(
-        problems(
-            "module top (input [1:0] a, input [3:0] d); reg [3:0] m [0:3]; always @* m[a] = d; endmodule"
-        ),
-        ["t.v:1:73: a memory is written on a clock's edge, not in a block on levels"]
+fn a_memory_written_where_a_cell_cannot_be_is_registers() {
+    // Cleared by a reset that does not wait, as a register file is: a
+    // register a word, each with that reset, named for its word.
+    let design = made(
+        "module top (input c, input r, input [1:0] a, input [3:0] d, input [1:0] b, output [3:0] q);\n\
+         reg [3:0] m [0:3];\n\
+         integer i;\n\
+         always @(posedge c or posedge r) if (r) for (i = 0; i < 4; i = i + 1) m[i] <= 0; else m[a] <= d;\n\
+         assign q = m[b];\n\
+         endmodule\n",
     );
+    let kinds: Vec<&str> = design
+        .top()
+        .instances
+        .iter()
+        .map(|cell| cell.kind.as_str())
+        .collect();
+    assert!(!kinds.contains(&"$mem_v2"), "{kinds:?}");
     assert_eq!(
-        problems(
-            "module top (input c, input r, input [1:0] a, input [3:0] d); reg [3:0] m [0:3]; always @(posedge c or posedge r) if (r) m[0] <= 0; else m[a] <= d; endmodule"
-        ),
-        ["t.v:1:118: a memory written by a reset that does not wait for the clock is not taken"]
+        kinds.iter().filter(|kind| **kind == "$adffe").count(),
+        4,
+        "{kinds:?}"
+    );
+    let names: Vec<&str> = design
+        .top()
+        .nets
+        .iter()
+        .filter(|net| net.public)
+        .map(|net| net.name.as_str())
+        .collect();
+    for word in ["m[0]", "m[1]", "m[2]", "m[3]"] {
+        assert!(names.contains(&word), "{names:?}");
+    }
+    // Written in a block on levels: logic, no memory, no latch.
+    let design = made(
+        "module top (input [1:0] a, input [3:0] d, output reg [3:0] q);\n\
+         reg [3:0] m [0:1];\n\
+         always @* begin m[0] = d; m[1] = ~d; q = m[a[0]]; end\n\
+         endmodule\n",
+    );
+    let kinds: Vec<&str> = design
+        .top()
+        .instances
+        .iter()
+        .map(|cell| cell.kind.as_str())
+        .collect();
+    assert!(
+        !kinds
+            .iter()
+            .any(|kind| *kind == "$mem_v2" || *kind == "$dlatch"),
+        "{kinds:?}"
+    );
+    // Still a memory cell: one written on a clock alone.
+    let design = made(
+        "module top (input c, input [1:0] a, input [3:0] d, output [3:0] q); reg [3:0] m [0:3]; always @(posedge c) m[a] <= d; assign q = m[a]; endmodule",
+    );
+    assert!(
+        design
+            .top()
+            .instances
+            .iter()
+            .any(|cell| cell.kind == "$mem_v2")
     );
     assert_eq!(
         problems("module top (output [3:0] q); reg [3:0] m [0:3]; assign q = m; endmodule"),

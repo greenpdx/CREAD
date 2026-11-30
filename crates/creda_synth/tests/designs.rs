@@ -229,7 +229,7 @@ fn yosys_proves_the_continuous_designs_the_same() {
 #[test]
 #[ignore = "needs Yosys"]
 fn yosys_proves_the_designs_made_for_this_the_same() {
-    for name in ["arith", "structure", "blocks"] {
+    for name in ["arith", "structure", "blocks", "resetmem"] {
         proved(name, &root().join("tests/synth").join(name), name)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
@@ -268,9 +268,18 @@ fn simulated_alike(name: &str, dir: &Path, vectors: usize, unknowns: bool) {
         .collect();
     let mut rng = Rng(7);
     let mut bench = String::from("module tb;\n");
+    // Every input 0 from the start, on both sides: a clock that came out
+    // of X would be an edge to a Verilog array (Yosys writes a memory as
+    // one) and not to a memory cell.
     for port in &ins {
-        bench.push_str(&format!("  reg [{}:0] {};\n", port.width - 1, port.name));
+        bench.push_str(&format!(
+            "  reg [{}:0] {} = 0;\n",
+            port.width - 1,
+            port.name
+        ));
+        sim.poke(port.signal.unwrap(), Value::zeros(port.width));
     }
+    sim.settle().unwrap();
     for port in &outs {
         bench.push_str(&format!("  wire [{}:0] {};\n", port.width - 1, port.name));
     }
@@ -304,7 +313,9 @@ fn simulated_alike(name: &str, dir: &Path, vectors: usize, unknowns: bool) {
                 bench.push_str("    #1;\n");
             }
             // Now and then all X, so the cells are tried with it.
-            if unknowns && rng.next().is_multiple_of(12) {
+            // Clocks stay known: one out of X is an edge to a Verilog
+            // array and not to a memory cell.
+            if unknowns && stage(port) != 2 && rng.next().is_multiple_of(12) {
                 let unknown = Value::filled(port.width, creda_core::value::Bit::X);
                 sim.poke(port.signal.unwrap(), unknown);
                 bench.push_str(&format!("    {} = {}'bx;\n", port.name, port.width));
@@ -428,7 +439,7 @@ fn simulated_alike(name: &str, dir: &Path, vectors: usize, unknowns: bool) {
 #[test]
 #[ignore = "needs Icarus Verilog"]
 fn the_designs_made_for_this_simulate_as_icarus_runs_them() {
-    for name in ["arith", "structure", "powers", "blocks"] {
+    for name in ["arith", "structure", "powers", "blocks", "resetmem"] {
         simulated_alike(name, &root().join("tests/synth").join(name), 300, false);
         simulated_alike(name, &root().join("tests/synth").join(name), 300, true);
     }
@@ -446,7 +457,7 @@ fn edges(design: &Design, module: &str) -> std::collections::HashMap<String, boo
         if cell.kind.starts_with('$') {
             for conn in &cell.conns {
                 let clock = match conn.port.as_str() {
-                    "CLK" => true,
+                    "CLK" | "WR_CLK" | "RD_CLK" => true,
                     "ARST" | "ALOAD" | "SET" | "CLR" => false,
                     _ => continue,
                 };
