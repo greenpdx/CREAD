@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", test))]
 use serde_json::json;
 
 /// The server when neither the environment nor `.env` names one: one on
