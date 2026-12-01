@@ -250,6 +250,23 @@ try {
   expect("a name of the library is refused", [library, refusedToo], ["`add` is a block of the library", "refused"]);
   expect("and nothing changes", await texts("#modules li .name"), ["store", "vblock"]);
 
+  // Long names: the block drawn wide enough that a row's two never meet.
+  await give("wide.v", "module wide (input [7:0] a_rather_long_input_name, input clock_enable_for_it, output [15:0] an_even_longer_output_name_here);\n  assign an_even_longer_output_name_here = {8'b0, a_rather_long_input_name};\nendmodule\n");
+  await page.waitForSelector('#block-designer[data-block="wide"]', { timeout: 5000 }).catch(() => {});
+  const overlaps = await page.evaluate(() => {
+    const sides = (side) => [...document.querySelectorAll(`#block-designer .pin[data-side="${side}"]`)];
+    const left = sides("left").map((pin) => pin.querySelectorAll("text")[1].getBoundingClientRect());
+    const right = sides("right").map((pin) => pin.querySelectorAll("text")[0].getBoundingClientRect());
+    const body = document.querySelector("#block-designer .body").getBoundingClientRect();
+    return {
+      meet: left.some((a, at) => right[at] && a.right > right[at].left - 4),
+      inside: [...left, ...right].every((label) => label.left >= body.left && label.right <= body.right),
+    };
+  });
+  expect("long pin names: a row's two never meet, all inside the block", overlaps, { meet: false, inside: true });
+  await page.click("#block-close");
+  await settled();
+
   expect("no errors on the page", errors, []);
 } finally {
   await browser.close();
