@@ -9,7 +9,12 @@ import { DEFAULT_SERVER, FlowServer, type Job, type Outputs, RUN_FILES, type Run
 import Layout from "./Layout.vue";
 import { download } from "./storage";
 
-const props = defineProps<{ server?: string; projectVerilog?: () => Record<string, string> }>();
+const props = defineProps<{
+  server?: string;
+  projectVerilog?: () => Record<string, string>;
+  /// The whole design as Verilog, its top, and its clocks.
+  projectDesign?: () => { top: string; verilog: string; clocks: string[] } | { error: string } | null;
+}>();
 defineEmits<{ close: []; aws: [] }>();
 
 const SERVER_KEY = "creda.flow.server";
@@ -461,6 +466,7 @@ const pdk = ref("sky130A");
 const configText = ref(kept(CONFIG_KEY) || '{\n  "CLOCK_PERIOD": 10\n}');
 const rejected = ref<string[]>([]);
 const fromTheProject = ref<Record<string, string>>({});
+const fromTheDesign = ref<{ top: string; verilog: string; clocks: string[] } | { error: string } | null>(null);
 const sending = ref(false);
 const sendProblem = ref("");
 
@@ -470,6 +476,25 @@ function newRun() {
   starting.value = true;
   sendProblem.value = "";
   fromTheProject.value = props.projectVerilog?.() ?? {};
+  fromTheDesign.value = props.projectDesign?.() ?? null;
+}
+
+/// The design on the sheet, all of it as Verilog: its top the top, and
+/// its clock the flow's clock if the config has none.
+function withDesign() {
+  const design = fromTheDesign.value;
+  if (!design) return;
+  if ("error" in design) {
+    sendProblem.value = `the design is not written as Verilog: ${design.error}`;
+    return;
+  }
+  sendProblem.value = "";
+  withFiles({ [`${design.top}.v`]: design.verilog });
+  top.value = design.top;
+  const settings = config.value.value;
+  if (settings && design.clocks.length > 0 && !("CLOCK_PORT" in settings)) {
+    configText.value = JSON.stringify({ CLOCK_PORT: design.clocks[0], CLOCK_PERIOD: 10, ...settings }, null, 2);
+  }
 }
 
 const config = computed((): { value?: Record<string, unknown>; error?: string } => {
@@ -618,6 +643,7 @@ onBeforeUnmount(() => {
       <h3>Files</h3>
       <div class="row">
         <label class="button">Add files… <input id="flow-add-files" type="file" multiple accept=".v,.sv,.vh,.svh,.sdc,.cfg" @change="addFiles" /></label>
+        <button id="flow-from-design" type="button" :disabled="!fromTheDesign" title="The design on the sheet, all of it as Verilog: its blocks and modules, and the top" @click="withDesign">The design</button>
         <button id="flow-from-project" type="button" :disabled="Object.keys(fromTheProject).length === 0" title="The project's Verilog blocks" @click="withFiles(fromTheProject)">From the project ({{ Object.keys(fromTheProject).length }})</button>
         <label class="button" title="A job file, as creda flow run takes it: design_name, name, files, config, pdk">Load a job file… <input id="flow-load-job" type="file" accept=".json,application/json" @change="loadJob" /></label>
       </div>

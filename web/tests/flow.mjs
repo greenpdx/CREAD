@@ -770,6 +770,15 @@ try {
   expect("FPGA: in the AWS FPGA view, not here", await page.locator('#flow-kind input[value="fpga"]').isDisabled(), true);
   expect("nothing to send yet", await page.locator("#flow-job-problems li").allTextContents(), ["which module is the top?", "no Verilog to send"]);
   expect("not sent so", await page.locator("#flow-send").isDisabled(), true);
+  // The design on the sheet, the page's own: all of it as Verilog, its top
+  // the top, its clock the flow's.
+  await page.click("#flow-from-design");
+  await until(() => document.querySelector('#flow-job-files li[data-name="alu_demo.v"]') !== null, "the design taken");
+  expect("the design's top", await page.inputValue("#flow-top"), "alu_demo");
+  expect("its clock, its period", JSON.parse(await page.inputValue("#flow-config")), { CLOCK_PORT: "clk", CLOCK_PERIOD: 10 });
+  expect("its modules, its blocks' too", (await page.textContent('#flow-job-files li[data-name="alu_demo.v"]')).includes("alu_demo"), true);
+  expect("nothing wrong with it", await page.locator("#flow-job-problems").count(), 0);
+  await page.click('#flow-job-files li[data-name="alu_demo.v"] button');
   await page.setInputFiles("#flow-add-files", [
     { name: "adder4.v", mimeType: "text/plain", buffer: Buffer.from(TWO_MODULES) },
     { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("not Verilog") },

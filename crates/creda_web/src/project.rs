@@ -482,6 +482,8 @@ impl Project {
         source: &str,
         top: Option<&str>,
         name: Option<&str>,
+        pins: Option<&[(String, creda_schem::model::Side)]>,
+        params: &[(String, String)],
     ) -> Result<String, String> {
         let files = self.files();
         // A file the design reads, among the project's.
@@ -495,7 +497,7 @@ impl Project {
         let design = creda_synth::synthesize_with(
             &[(file.to_owned(), source.to_owned())],
             top,
-            &[],
+            params,
             &reader,
         )
         .map_err(|problems| problems.join("\n"))?;
@@ -510,10 +512,37 @@ impl Project {
         }
         let written = creda_hdl::yosys_json::write(&design, "CReda");
         let note = format!(
-            "{{\n  \"creda\": {{\n    \"source\": \"{}\",\n    \"top\": \"{top_name}\",\n    \"params\": \"\"\n  }},",
-            creda_schem::verilog::mark(source)
+            "{{\n  \"creda\": {{\n    \"source\": \"{}\",\n    \"top\": \"{top_name}\",\n    \"params\": \"{}\"\n  }},",
+            creda_schem::verilog::mark(source),
+            params
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join(" ")
         );
-        let netlist_text = format!("{note}{}", written.strip_prefix('{').expect("an object"));
+        let mut netlist_text = format!("{note}{}", written.strip_prefix('{').expect("an object"));
+        // Its pins where they are asked to be: those it has, in that order;
+        // any new after them, where their direction puts them.
+        if let Some(pins) = pins {
+            use creda_schem::model::Side;
+            let fresh = creda_schem::verilog::read(&block, source, &netlist_text)?;
+            let mut placed: Vec<(String, Side)> = pins
+                .iter()
+                .filter(|(name, _)| fresh.ports.iter().any(|port| port.name == *name))
+                .cloned()
+                .collect();
+            for port in &fresh.ports {
+                if !placed.iter().any(|(name, _)| *name == port.name) {
+                    let side = if port.side.is_left(port.dir) {
+                        Side::Left
+                    } else {
+                        Side::Right
+                    };
+                    placed.push((port.name.clone(), side));
+                }
+            }
+            netlist_text = creda_schem::verilog::arrange(&netlist_text, &placed)?;
+        }
         let module = creda_schem::verilog::read(&block, source, &netlist_text)?;
         self.work.add_verilog(module)?;
         let ports: Vec<String> = design.modules[design.top]
@@ -999,7 +1028,7 @@ impl Project {
         let (top, name) = (given(top), given(name));
         let before: Vec<String> = self.work.modules().map(str::to_owned).collect();
         let said = self
-            .import(file, source, top.as_deref(), name.as_deref())
+            .import(file, source, top.as_deref(), name.as_deref(), None, &[])
             .map_err(|error| JsError::new(&error))?;
         // The block made: the one new, or the one imported again.
         let block = said
@@ -1047,6 +1076,97 @@ impl Project {
             json!({"name": name, "note": module.note, "stale": imported.stale(), "pins": pins})
                 .to_string(),
         )
+    }
+
+    /// A Verilog block's Verilog, as it was given.
+    pub fn block_source(&self, name: &str) -> Result<String, JsError> {
+        let module = self
+            .work
+            .module(name)
+            .ok_or_else(|| JsError::new(&format!("there is no module `{name}`")))?;
+        module
+            .verilog
+            .as_ref()
+            .map(|imported| imported.source.clone())
+            .ok_or_else(|| JsError::new(&format!("`{name}` is not a Verilog block")))
+    }
+
+    /// A Verilog block's Verilog changed: imported again under its name,
+    /// its pins where they were and any new where their direction puts
+    /// them. What is wired to it stays wired, port by port, by name. One
+    /// step. What was made.
+    pub fn edit_block(&mut self, name: &str, source: &str) -> Result<String, JsError> {
+        use creda_schem::model::Side;
+        let module = self
+            .work
+            .module(name)
+            .ok_or_else(|| JsError::new(&format!("there is no module `{name}`")))?;
+        let Some(imported) = &module.verilog else {
+            return Err(JsError::new(&format!("`{name}` is not a Verilog block")));
+        };
+        // Made again from the same module, with the parameters it was
+        // given when it was imported: as its netlist's note has them.
+        let note: Value = serde_json::from_str(&imported.netlist).unwrap_or_default();
+        let made_top = note["creda"]["top"].as_str().map(str::to_owned);
+        let params: Vec<(String, String)> = note["creda"]["params"]
+            .as_str()
+            .unwrap_or("")
+            .split_whitespace()
+            .filter_map(|each| each.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        let pins: Vec<(String, Side)> = module
+            .ports
+            .iter()
+            .map(|port| {
+                let side = if port.side.is_left(port.dir) {
+                    Side::Left
+                } else {
+                    Side::Right
+                };
+                (port.name.clone(), side)
+            })
+            .collect();
+        self.import(
+            &format!("{name}.v"),
+            source,
+            made_top.as_deref(),
+            Some(name),
+            Some(&pins),
+            &params,
+        )
+        .map_err(|error| JsError::new(&error))
+    }
+
+    /// A block of the library of Verilog blocks brought into the project
+    /// under `name`, its pins as `pins` says, JSON `[{"name", "side"}]`
+    /// (empty: as they come). As JSON: what was made, said, and its name.
+    pub fn import_block(
+        &mut self,
+        file: &str,
+        source: &str,
+        name: &str,
+        pins: &str,
+    ) -> Result<String, JsError> {
+        use creda_schem::model::Side;
+        let pins: Vec<Value> =
+            serde_json::from_str(pins).map_err(|error| JsError::new(&error.to_string()))?;
+        let placed: Vec<(String, Side)> = pins
+            .iter()
+            .filter_map(|pin| {
+                let side = match pin["side"].as_str()? {
+                    "left" => Side::Left,
+                    "right" => Side::Right,
+                    _ => return None,
+                };
+                Some((pin["name"].as_str()?.to_owned(), side))
+            })
+            .collect();
+        let keep = (!placed.is_empty()).then_some(placed.as_slice());
+        let said = self
+            .import(file, source, None, Some(name), keep, &[])
+            .map_err(|error| JsError::new(&error))?;
+        Ok(json!({"said": said, "block": name}).to_string())
     }
 
     /// Puts a Verilog block's pins as `pins` says, JSON of each pin in the
@@ -2793,7 +2913,9 @@ mod tests {
     fn verilog_is_imported_as_a_block_without_yosys() {
         let store = include_str!("../../../tests/designs/vblock/store.v");
         let mut project = sample();
-        let said = project.import("store.v", store, None, None).unwrap();
+        let said = project
+            .import("store.v", store, None, None, None, &[])
+            .unwrap();
         assert!(
             said.starts_with("imported `store` as the block `store`"),
             "{said}"
@@ -2822,10 +2944,12 @@ mod tests {
 
         // Again, as another name, and the first replaced by its own again.
         let said = project
-            .import("store.v", store, Some("store"), Some("memory"))
+            .import("store.v", store, Some("store"), Some("memory"), None, &[])
             .unwrap();
         assert!(said.contains("as the block `memory`"), "{said}");
-        project.import("store.v", store, None, None).unwrap();
+        project
+            .import("store.v", store, None, None, None, &[])
+            .unwrap();
 
         // Refused, each with why, and nothing changed.
         let files = project.files();
@@ -2836,19 +2960,21 @@ mod tests {
                     "module m (input a);\n  assign = a;\nendmodule\n",
                     None,
                     None,
+                    None,
+                    &[],
                 ),
                 "broken.v:2:10: expected",
             ),
             (
-                project.import("store.v", store, None, Some("counter")),
+                project.import("store.v", store, None, Some("counter"), None, &[]),
                 "the project has a module `counter` drawn already",
             ),
             (
-                project.import("store.v", store, None, Some("add")),
+                project.import("store.v", store, None, Some("add"), None, &[]),
                 "`add` is a block of the library",
             ),
             (
-                project.import("store.v", store, Some("nope"), None),
+                project.import("store.v", store, Some("nope"), None, None, &[]),
                 "there is no module `nope`",
             ),
             (
@@ -2857,6 +2983,8 @@ mod tests {
                     "module p (input c);\n  always @(posedge c) $display(\"x\");\nendmodule\n",
                     None,
                     None,
+                    None,
+                    &[],
                 ),
                 "`$display` in a design prints",
             ),
@@ -2874,7 +3002,8 @@ mod tests {
         let wide = store.replace("parameter W = 4", "parameter W = 8");
         let revision = |project: &Project| json(&project.status())["revision"].as_u64().unwrap();
         let first = revision(&kept);
-        kept.import("store.v", &wide, None, None).unwrap();
+        kept.import("store.v", &wide, None, None, None, &[])
+            .unwrap();
         assert_ne!(kept.files(), before);
         // A block put in where one was: the revision still goes up, and
         // again when it is undone, so the page looks again.

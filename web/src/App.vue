@@ -9,6 +9,7 @@ import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, rec
 import Testbench from "./Testbench.vue";
 import BlockDesigner from "./BlockDesigner.vue";
 import VerilogView from "./VerilogView.vue";
+import BlocksPanel from "./BlocksPanel.vue";
 
 interface Status {
   module: string;
@@ -139,6 +140,16 @@ const projectVerilog = (): Record<string, string> => {
   }
   return found;
 };
+/// The whole design as Verilog, as creda verilog writes it, its top, and
+/// the top's inputs shown as clocks; or why it cannot be written.
+const projectDesign = (): { top: string; verilog: string; clocks: string[] } | { error: string } | null => {
+  if (!project) return null;
+  try {
+    return { top: project.top(), verilog: project.verilog(), clocks: JSON.parse(project.shown_clocks()) as string[] };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+};
 const drawn = ref(false);
 const zoom = ref(0);
 const origin = ref<[number, number]>([0, 0]);
@@ -233,7 +244,7 @@ const paints = ref(0);
 
 function paint() {
   frame = 0;
-  if (designing.value || verilogOpen.value) {
+  if (designing.value || verilogOpen.value || blocksOpen.value) {
     paints.value += 1;
   }
   const context = canvas.value?.getContext("2d");
@@ -677,6 +688,7 @@ async function fit() {
   flowOpen.value = false;
   benchOpen.value = false;
   verilogOpen.value = false;
+  blocksOpen.value = false;
   designing.value = null;
   // The sheet as wide as it is now that they are gone, then fitted.
   await nextTick();
@@ -1451,6 +1463,9 @@ function replace(next: Project, kept: Folder | null) {
 /// The design's Verilog, shown in a window over the sheet.
 const verilogOpen = ref(false);
 
+/// The Verilog blocks, the project's and the library's, in a panel.
+const blocksOpen = ref(false);
+
 function newProject() {
   if (mayDiscard()) {
     replace(Project.empty("untitled", ...size(), Date.now()), null);
@@ -1492,6 +1507,7 @@ async function importVerilog(event: Event) {
     const made = JSON.parse(project.import_verilog(file.name, text, "", "")) as { said: string; block: string };
     say(made.said);
     // Its pins to arrange, before it is placed.
+    blocksOpen.value = false;
     designing.value = made.block || null;
     repaint();
   }
@@ -1633,6 +1649,7 @@ onBeforeUnmount(() => {
       <button id="save" type="button" :title="folders ? (folder ? `Save to the folder ${folder.name} (Ctrl+S)` : 'Save to a folder (Ctrl+S)') : 'Save as a zip (Ctrl+S)'" @click="attempt(save)">Save</button>
       <button id="open-zip" type="button" title="Open a project from a zip file" @click="zipInput?.click()">Open zip</button>
       <button id="save-zip" type="button" title="Download the project as a zip file" @click="attempt(saveZip)">Save zip</button>
+      <button id="blocks-toggle" type="button" :class="{ on: blocksOpen }" title="The Verilog blocks: the project's (pins, edit, delete) and your library of them (add, place, edit, delete)" @click="blocksOpen = !blocksOpen">Blocks</button>
       <button id="verilog-toggle" type="button" :class="{ on: verilogOpen }" title="The drawing as Verilog: the top and every module it uses, to read and to save" @click="verilogOpen = !verilogOpen">Verilog</button>
       <input id="zip-input" ref="zipInput" type="file" accept=".zip,application/zip" hidden @change="attempt(() => openZip($event))" />
     </nav>
@@ -1649,7 +1666,7 @@ onBeforeUnmount(() => {
     <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
   </header>
   <main>
-    <Flow v-if="flowOpen && transformKind === 'librelane'" :server="flowServer" :project-verilog="projectVerilog" @close="flowOpen = false" @aws="transformTo('aws')" />
+    <Flow v-if="flowOpen && transformKind === 'librelane'" :server="flowServer" :project-verilog="projectVerilog" :project-design="projectDesign" @close="flowOpen = false" @aws="transformTo('aws')" />
     <AwsFpga v-if="flowOpen && transformKind === 'aws'" :agent="awsAgent" :poll="awsPoll" :simulation-run="simulationRun" :project-verilog="projectVerilog" @close="flowOpen = false" @librelane="transformTo('librelane')" />
     <aside id="left">
       <section id="modules">
@@ -1839,6 +1856,17 @@ onBeforeUnmount(() => {
         </form>
       </div>
     </div>
+    <BlocksPanel
+      v-if="blocksOpen"
+      :get="() => project"
+      :version="paints"
+      @close="blocksOpen = false"
+      @changed="repaint"
+      @pins="(name) => { blocksOpen = false; designing = name; }"
+      @place="(name) => { blocksOpen = false; placeBlock(name); }"
+      @import="verilogInput?.click()"
+      @said="(text, bad) => say(text, bad)"
+    />
     <VerilogView v-if="verilogOpen" :get="() => project" :version="paints" @close="verilogOpen = false" @saved="(name) => say(`saved ${name}`)" />
     <BlockDesigner v-if="designing" :key="designing" :get="() => project" :name="designing" :version="paints" @changed="repaint" @place="placeBlock" @close="designing = null" @problem="(text) => say(text, true)" />
     <Testbench v-if="benchOpen" :get="() => project" :version="benchVersion" :result="benchResult" :busy="benchBusy" @run="(name, text) => attempt(() => runBench(name, text))" @goto="benchAt" @changed="benchChanged" @close="benchOpen = false" />
