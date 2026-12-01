@@ -1,8 +1,8 @@
 # Plan: a design run on an AWS FPGA, from CReda
 
-Status: A1 done (the wrapper, checked in simulation); A2 and A3 done against stand-ins for
-AWS and the F2, a real build and run of the counter still to do by hand once the account is
-ready. Order: A4, A5.
+Status: A1 done (the wrapper, checked in simulation); A2, A3 and A4 done against stand-ins
+for AWS and the F2, a real build and run of the counter still to do by hand once the account
+is ready. Next: A5.
 
 Asked for: a design made in CReda (drawn, or imported from Verilog, as `RV_CHIP_All.v`)
 built for and run on an AWS EC2 F2 FPGA, everything set up and joined up so that the person
@@ -234,6 +234,48 @@ address, from the default VPC).
 A testbench of CReda's (V2) run on the FPGA and in simulation together, cycle by cycle, the
 outputs compared, the first difference said with its cycle; the waveform of the FPGA's run
 shown with the simulation's. The RISC-V core running a program on both.
+
+### A4: done (but on a real F2)
+
+- **Vectors from a run** (`creda_fpga::compare`): a VCD of the design (a testbench's, Icarus's,
+  `creda play`'s, or the page's own simulation's), the design found in it by its place
+  (`tb.dut`, or the top's name as the page writes it); a vector for each rise of the design's
+  clock: its inputs and outputs just before the rise. A design with several clocks is taken if
+  they rise together in the run, and refused if not: the FPGA gives all one clock. As with
+  `creda_wave`'s replay, an input must not change in the instant of the rise that takes it.
+- **Replayed** on any device, the F2 or its stand-in: each cycle's inputs written (those that
+  changed), the design waited for, its outputs read, one cycle stepped; 256 cycles to a batch,
+  so a run of a thousand cycles over SSH is four round trips.
+- **Compared** bit by bit where the run knows a bit (an X before a reset is not compared): the
+  cycles that differ, the first twenty differences (cycle, time, output, the run's value, the
+  FPGA's); **both runs as one VCD** (`simulation.*`, the run's inputs and outputs, `fpga.*`, the
+  FPGA's outputs, at each cycle) for GTKWave or Surfer.
+- `creda fpga compare DESIGN.v --vcd RUN.vcd [--scope S] [--cycles N] [--out BOTH.vcd]` on the
+  stand-in; `creda aws session compare ID --vcd …` on an F2; the agent's
+  `POST /api/aws/sessions/ID/replay`; in the page (WebAssembly: `fpga_cycles`,
+  `fpga_compare`), in an F2's view, **Beside the simulation**: the simulation's own run (if the
+  page simulates the design the F2 has) or a VCD file, replayed and compared there, the
+  differences listed, both runs saved.
+- Deliberate breaks: 13. Nine caught at once; four missed and caught now: the outputs read
+  without waiting for the design to have the cycle's inputs (every output of the counter and
+  picorv32 is a flop's: now a design whose output follows an input), the FPGA's values in the
+  VCD of both runs given the run's (checked only where they agree: now where they differ), the
+  check of clocks rising together gone (now `two_clocks`), a session's SSH kept after a replay
+  failed (now a replay that times out, and the next opening another).
+- Not done: the two runs drawn in the page's own waveform view (the VCD of both opens in
+  GTKWave or Surfer); comparing as the run goes rather than after.
+
+| Check | Where |
+| --- | --- |
+| Icarus's run of the counter's testbench (261 cycles) replayed on the stand-in a batch at a time: the same; X before reset not compared; both runs as one VCD, read back | `cargo test -p creda_fpga`, in `ci` (`cargo xtask ref` first) |
+| A stand-in made to give one bit of `q` wrong at cycle 100: found there, once, said with its time and both values | same |
+| picorv32 running every RV32I instruction (Icarus's run of `tb_rv32i`): its 1187 cycles, 361713 bits, the same on the stand-in | same |
+| A run with the design not where it is said to be; at most N cycles; a run replayed on another design; two clocks that do not rise together (`two_clocks`) refused | same |
+| An output that follows an input straight through: read with the cycle's input, the design waited for | same |
+| In WebAssembly, the page's own kind of run: its cycles, the same, and a difference at its cycle; a place not in it said | `cargo test -p creda_web` |
+| `creda fpga compare`: the same, both written; a run that differs: the cycle said, failure | `cargo test -p creda_cli` |
+| The agent's `replay` against the stand-ins: the cycles' outputs, the last inputs written; inputs not the design's, a cycle short, a value too wide, no inputs said | `cargo test -p creda_aws` |
+| The page against the real agent: Icarus's run of the counter's testbench, picked as a file, replayed on the F2: its place not said and said, the same, 261 cycles, 2340 bits; both runs saved; the run altered (q 7 for 5) found in `q` for the 4 cycles it holds; the page's own run refused, as it simulates another design | `node tests/aws.mjs` |
 
 ### A5: seamless
 

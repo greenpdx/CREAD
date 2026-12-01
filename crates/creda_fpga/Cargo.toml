@@ -10,6 +10,7 @@ publish.workspace = true
 creda_core.workspace = true
 creda_synth.workspace = true
 creda_sim.workspace = true
+creda_wave.workspace = true
 serde_json.workspace = true
 
 [lints]

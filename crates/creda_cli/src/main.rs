@@ -302,6 +302,32 @@ enum SessionCommand {
     },
     /// The F2 ended.
     Stop { id: String },
+    /// A simulation's run replayed on the F2, cycle by cycle, its outputs
+    /// compared with the run's.
+    Compare {
+        id: String,
+        #[command(flatten)]
+        run: Replay,
+    },
+}
+
+/// A simulation's run to replay on an FPGA and compare with.
+#[derive(clap::Args)]
+struct Replay {
+    /// The run: a VCD of the design, as a testbench, `creda play` or the
+    /// page writes it.
+    #[arg(long)]
+    vcd: PathBuf,
+    /// Where the design is in it: `tb.dut` for a testbench's; the top's
+    /// name, as the page and `creda play` write it, if not given.
+    #[arg(long)]
+    scope: Option<String>,
+    /// At most this many cycles.
+    #[arg(long)]
+    cycles: Option<usize>,
+    /// Write both runs, the simulation's and the FPGA's, to this VCD.
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -315,6 +341,17 @@ enum FpgaCommand {
         sources: Vec<PathBuf>,
         #[arg(long)]
         top: Option<String>,
+    },
+    /// A simulation's run replayed on the FPGA's stand-in, cycle by cycle,
+    /// its outputs compared with the run's.
+    Compare {
+        /// The design: Verilog files.
+        #[arg(required = true)]
+        sources: Vec<PathBuf>,
+        #[arg(long)]
+        top: Option<String>,
+        #[command(flatten)]
+        run: Replay,
     },
 }
 
@@ -508,6 +545,15 @@ fn main() -> ExitCode {
         Command::Fpga {
             what: FpgaCommand::Serve { sources, top },
         } => fpga_serve(&sources, top.as_deref()),
+        Command::Fpga {
+            what: FpgaCommand::Compare { sources, top, run },
+        } => read_sources(&sources)
+            .and_then(|files| creda_fpga::stand::Stand::new(&files, top.as_deref()))
+            .and_then(|stand| {
+                let map = stand.map.clone();
+                let device = creda_fpga::drive::Device::new(stand, &map)?;
+                compared(device, &map, &run)
+            }),
         Command::Flow { what } => {
             let server = creda_flow::Server::from_env();
             match what {
@@ -749,6 +795,57 @@ fn read_sources(paths: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+/// The vectors of a run, as `--vcd`, `--scope` and `--cycles` say.
+fn run_vectors(
+    map: &serde_json::Value,
+    run: &Replay,
+) -> Result<creda_fpga::compare::Vectors, String> {
+    let vcd = fs::read_to_string(&run.vcd).map_err(|e| format!("{}: {e}", run.vcd.display()))?;
+    let vcd =
+        creda_wave::vcd::Vcd::parse(&vcd).map_err(|e| format!("{}: {e}", run.vcd.display()))?;
+    creda_fpga::compare::vectors(&vcd, map, run.scope.as_deref(), run.cycles)
+}
+
+/// A run replayed on a device and reported.
+fn compared<B: creda_fpga::drive::Bus>(
+    mut device: creda_fpga::drive::Device<B>,
+    map: &serde_json::Value,
+    run: &Replay,
+) -> Result<(), String> {
+    let vectors = run_vectors(map, run)?;
+    let readings = creda_fpga::compare::replay(&mut device, &vectors, 256, &mut |_| {})?;
+    report(&vectors, &readings, run)
+}
+
+/// What a replay came to: said, both runs written if asked, failure if
+/// they differ.
+fn report(
+    vectors: &creda_fpga::compare::Vectors,
+    readings: &[Vec<Vec<u32>>],
+    run: &Replay,
+) -> Result<(), String> {
+    let compared = creda_fpga::compare::compare(vectors, readings);
+    if let Some(out) = &run.out {
+        let both = creda_fpga::compare::both_vcd(vectors, readings)?;
+        fs::write(out, both).map_err(|e| format!("{}: {e}", out.display()))?;
+        println!("both runs in {}", out.display());
+    }
+    if compared.same() {
+        println!(
+            "{} cycles of `{}` by `{}`, {} bits the simulation knew: the same on the FPGA",
+            compared.cycles, vectors.scope, vectors.clock, compared.bits
+        );
+        return Ok(());
+    }
+    for difference in &compared.first {
+        println!("{difference}");
+    }
+    Err(format!(
+        "{} of {} cycles differ",
+        compared.differing, compared.cycles
+    ))
+}
+
 /// See [`FpgaCommand::Serve`].
 fn fpga_serve(sources: &[PathBuf], top: Option<&str>) -> Result<(), String> {
     let mut stand = creda_fpga::stand::Stand::new(&read_sources(sources)?, top)?;
@@ -829,6 +926,22 @@ fn session(what: SessionCommand) -> Result<(), String> {
             }
             println!("cycles = {}", reading.cycles);
             Ok(())
+        }
+        SessionCommand::Compare { id, run } => {
+            let mut open = creda_aws::session_open(&config, &id)?;
+            let map = config
+                .aws()
+                .read(&format!("s3://{}/sessions/{id}/map.json", config.bucket))?
+                .ok_or_else(|| format!("session {id} has no map"))?;
+            let map: serde_json::Value = serde_json::from_str(&map).map_err(|e| e.to_string())?;
+            let vectors = run_vectors(&map, &run)?;
+            let total = vectors.cycles.len();
+            let readings =
+                creda_fpga::compare::replay(&mut open.device, &vectors, 256, &mut |done| {
+                    eprint!("\r{done} of {total} cycles")
+                })?;
+            eprintln!();
+            report(&vectors, &readings, &run)
         }
         SessionCommand::Stop { id } => {
             creda_aws::session_stop(&config, &id)?;

@@ -4,10 +4,17 @@
 // run on an F2, and the design driven there as in simulation: inputs set,
 // cycles stepped, outputs read. The agent holds AWS; the page its token.
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { fpga_compare, fpga_cycles } from "../pkg/creda_web.js";
 import { type AwsRun, type AwsSession, AwsAgent, DEFAULT_AGENT, type DesignMap, type DoctorLine, runOver, runState } from "./aws";
 import { modulesIn, sizeOf, topOf } from "./flow";
+import { download } from "./storage";
 
-const props = defineProps<{ agent?: string; poll?: number; projectVerilog?: () => Record<string, string> }>();
+const props = defineProps<{
+  agent?: string;
+  poll?: number;
+  projectVerilog?: () => Record<string, string>;
+  simulationRun?: () => Promise<{ top: string; vcd: string } | null>;
+}>();
 defineEmits<{ close: []; librelane: [] }>();
 
 const AGENT_KEY = "creda.aws.agent";
@@ -220,6 +227,74 @@ async function drive(steps: number) {
   }
 }
 
+// ---- beside the simulation: a run replayed on the F2, compared ----
+
+interface Compared {
+  cycles: number;
+  bits: number;
+  differing: number;
+  same: boolean;
+  first: { cycle: number; time: number; output: string; simulation: string; fpga: string }[];
+  both: string;
+  scope: string;
+  from: string;
+}
+const replayScope = ref("");
+const replaying = ref("");
+const compared = ref<Compared | null>(null);
+const replayProblem = ref("");
+
+/// A run (its VCD, named `from`) replayed on the F2 and compared with it.
+async function replay(vcd: string, from: string) {
+  const id = session.value?.id;
+  if (!id || !map.value) return;
+  compared.value = null;
+  replayProblem.value = "";
+  const mapText = JSON.stringify(map.value);
+  const scope = replayScope.value.trim();
+  const cycles = JSON.parse(fpga_cycles(vcd, mapText, scope)) as { error?: string; inputs: string[]; cycles: string[][]; count: number; scope: string };
+  if (cycles.error) {
+    replayProblem.value = cycles.error;
+    return;
+  }
+  replaying.value = `${cycles.count} cycles of ${from} on the F2…`;
+  try {
+    const read = await agent.value.replay(id, cycles);
+    const said = JSON.parse(fpga_compare(vcd, mapText, scope, JSON.stringify(read))) as Compared & { error?: string };
+    if (said.error) replayProblem.value = said.error;
+    else compared.value = { ...said, scope: cycles.scope, from };
+  } catch (error) {
+    replayProblem.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    replaying.value = "";
+  }
+}
+
+async function replaySimulation() {
+  const run = await props.simulationRun?.();
+  if (!run) {
+    replayProblem.value = "the page is not simulating: start the simulation, run a testbench or step it, then replay it here";
+    return;
+  }
+  if (map.value && run.top !== map.value.top) {
+    replayProblem.value = `the page simulates \`${run.top}\`, and the F2 has \`${map.value.top}\`: open the project whose top it is`;
+    return;
+  }
+  replayScope.value = "";
+  await replay(run.vcd, "the simulation's run");
+}
+
+async function replayFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (file) await replay(await file.text(), file.name);
+}
+
+function saveBoth() {
+  if (compared.value && map.value) download(`${map.value.top}_fpga.vcd`, compared.value.both, "text/plain");
+}
+
 async function stopSession(id: string) {
   sessionProblem.value = "";
   try {
@@ -372,6 +447,27 @@ onBeforeUnmount(stopTimer);
             <td class="value">{{ outputs[port.name] ?? "" }}</td>
           </tr>
         </table>
+        <h3>Beside the simulation</h3>
+        <p class="dim">A run of the design, replayed here cycle by cycle: its inputs given the F2 before each rise of the clock, the F2's outputs compared with the run's wherever the run knows a bit.</p>
+        <div class="row">
+          <button id="aws-replay-sim" type="button" :disabled="replaying !== ''" title="What the page's simulation has run so far: a testbench, or steps by hand" @click="replaySimulation">The simulation's run</button>
+          <label class="button" title="A VCD of the design: a testbench's, creda play's, Icarus's">A VCD file… <input id="aws-replay-file" type="file" accept=".vcd" @change="replayFile" /></label>
+          <label class="field">Where the design is <input id="aws-replay-scope" v-model="replayScope" spellcheck="false" :placeholder="`${map.top}; tb.dut for a testbench's`" /></label>
+        </div>
+        <p v-if="replaying" id="aws-replaying" class="dim">{{ replaying }}</p>
+        <p v-if="replayProblem" id="aws-replay-problem" class="bad">{{ replayProblem }}</p>
+        <div v-if="compared" id="aws-compare" :data-same="compared.same" :data-cycles="compared.cycles">
+          <p :class="compared.same ? 'ok' : 'bad'">
+            {{ compared.from }}, {{ compared.cycles }} cycles of <code>{{ compared.scope }}</code>, {{ compared.bits }} bits the run knew:
+            {{ compared.same ? "the F2 the same" : compared.differing === 1 ? "1 cycle differs" : `${compared.differing} cycles differ` }}
+          </p>
+          <ol v-if="!compared.same" id="aws-differences">
+            <li v-for="each in compared.first" :key="`${each.cycle}:${each.output}`" :data-cycle="each.cycle" :data-output="each.output">
+              cycle {{ each.cycle }} (time {{ each.time }}): <code>{{ each.output }}</code> is {{ each.simulation }} in the run, {{ each.fpga }} on the F2
+            </li>
+          </ol>
+          <button id="aws-both" type="button" title="Both runs as one VCD: the run's inputs and outputs and the F2's outputs, cycle by cycle, for GTKWave or Surfer" @click="saveBoth">Save both runs</button>
+        </div>
         <h3>What was done</h3>
         <ol id="aws-history">
           <li v-for="(line, at) in history" :key="history.length - at">{{ line }}</li>

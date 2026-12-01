@@ -260,6 +260,7 @@ dependencies = [
  "creda_core",
  "creda_sim",
  "creda_synth",
+ "creda_wave",
  "serde_json",
 ]
 
@@ -344,6 +345,7 @@ version = "0.1.0"
 dependencies = [
  "creda_core",
  "creda_flow",
+ "creda_fpga",
  "creda_hdl",
  "creda_layout",
  "creda_live",

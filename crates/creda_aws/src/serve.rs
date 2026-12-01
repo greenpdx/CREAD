@@ -17,6 +17,7 @@
 //! | `DELETE /api/aws/sessions/ID` | its F2 ended |
 //! | `GET /api/aws/sessions/ID/map` | the design's map |
 //! | `POST /api/aws/sessions/ID/io` `{"set": {input: value}, "step"}` | `{"outputs": {output: "0x…"}, "cycles"}` |
+//! | `POST /api/aws/sessions/ID/replay` `{"inputs": [name], "cycles": [[value]]}` | `{"outputs": [name], "cycles": [[value]]}`: each cycle's inputs written, its outputs read, a cycle stepped |
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -144,6 +145,7 @@ impl Agent {
                 })
             }),
             ("POST", ["sessions", id, "io"]) => self.io(id, &body),
+            ("POST", ["sessions", id, "replay"]) => self.replay(id, &body),
             _ => Err(refused(404, &format!("no call {method} {path}"))),
         };
         result.unwrap_or_else(|answer| answer)
@@ -253,13 +255,33 @@ impl Agent {
         Ok(json_answer(200, &json!({"id": id, "stopped": true})))
     }
 
+    /// A run's cycles on the session's design: their outputs.
+    fn replay(&self, id: &str, body: &Value) -> Result<Answer, Answer> {
+        let open = self.opened(id)?;
+        let mut open = open.lock().expect("a session");
+        let device = &mut open.device;
+        let vectors = creda_fpga::compare::inputs_only(&device.inputs, &device.outputs, body)
+            .map_err(|why| refused(400, &why))?;
+        match creda_fpga::compare::replay(device, &vectors, 256, &mut |_| {}) {
+            Ok(readings) => Ok(json_answer(
+                200,
+                &creda_fpga::compare::readings_json(&vectors.outputs, &readings),
+            )),
+            Err(why) => {
+                drop(open);
+                self.open.lock().expect("the sessions").remove(id);
+                Err(refused(502, &format!("session {id}: {why}")))
+            }
+        }
+    }
+
     /// The session's design, opened if it is not: the same SSH for every
     /// call, until one fails.
-    fn io(&self, id: &str, body: &Value) -> Result<Answer, Answer> {
+    fn opened(&self, id: &str) -> Result<Arc<Mutex<Open>>, Answer> {
         let config = config()?;
         let held = self.open.lock().expect("the sessions").get(id).cloned();
-        let open = match held {
-            Some(open) => open,
+        match held {
+            Some(open) => Ok(open),
             None => {
                 let open = Arc::new(Mutex::new(session_open(&config, id).map_err(|why| {
                     if why.starts_with("there is no") {
@@ -272,9 +294,13 @@ impl Agent {
                     .lock()
                     .expect("the sessions")
                     .insert(id.to_owned(), open.clone());
-                open
+                Ok(open)
             }
-        };
+        }
+    }
+
+    fn io(&self, id: &str, body: &Value) -> Result<Answer, Answer> {
+        let open = self.opened(id)?;
         let mut open = open.lock().expect("a session");
         let device = &mut open.device;
         let mut writes = Vec::new();

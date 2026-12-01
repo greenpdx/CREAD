@@ -583,3 +583,56 @@ fn a_design_stands_in_for_the_fpga() {
     let (ok, _, err) = creda(&["fpga", "serve", design.to_str().unwrap()]);
     assert!(!ok && err.contains("count.v:1:"), "{err}");
 }
+
+#[test]
+fn a_run_is_replayed_on_the_stand_in_and_compared() {
+    let (_, reference) = files("fpga-compare", &reference('0'));
+    let dir = reference.parent().unwrap().to_owned();
+    let design = dir.join("t.v");
+    fs::write(
+        &design,
+        "module t (input clk, input a, output reg q); always @(posedge clk) q <= a; endmodule\n",
+    )
+    .unwrap();
+    // The run as the page writes it: a rises at 10, q follows.
+    let run = "$timescale 1ns $end\n$scope module t $end\n$var wire 1 ! clk $end\n$var wire 1 \" a $end\n$var wire 1 # q $end\n$upscope $end\n$enddefinitions $end\n#0\n0!\n1\"\nx#\n#10\n1!\n#15\n0!\n1#\n0\"\n#20\n1!\n#25\n0!\n0#\n#30\n1!\n";
+    let vcd = dir.join("run.vcd");
+    fs::write(&vcd, run).unwrap();
+    let both = dir.join("both.vcd");
+    let (ok, said, err) = creda(&[
+        "fpga",
+        "compare",
+        design.to_str().unwrap(),
+        "--vcd",
+        vcd.to_str().unwrap(),
+        "--out",
+        both.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    assert!(
+        said.ends_with(
+            "3 cycles of `t` by `clk`, 2 bits the simulation knew: the same on the FPGA\n"
+        ),
+        "{said}"
+    );
+    assert!(
+        fs::read_to_string(&both)
+            .unwrap()
+            .contains("$scope module fpga $end")
+    );
+    // A run that says q is 1 at the end, where the design gives 0.
+    fs::write(&vcd, run.replace("#25\n0!\n0#\n", "#25\n0!\n")).unwrap();
+    let (ok, said, err) = creda(&[
+        "fpga",
+        "compare",
+        design.to_str().unwrap(),
+        "--vcd",
+        vcd.to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    assert_eq!(
+        said,
+        "cycle 2 (time 30): `q` is 1 in the simulation, 0 on the FPGA\n"
+    );
+    assert!(err.contains("1 of 3 cycles differ"), "{err}");
+}

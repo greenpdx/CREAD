@@ -5,7 +5,9 @@
 // The agent says what is ready; a design is sent from the page and built
 // (the build machine's part played here: its log, its status, the AFI);
 // the AFI is run on an F2 (its start played here); the counter is driven
-// from the page, reset, counted and read; the F2 stopped. A wrong token
+// from the page, reset, counted and read; Icarus's run of its testbench
+// replayed on the F2 and compared, cycle by cycle, an altered run's
+// difference found; the F2 stopped. A wrong token
 // and an agent that does not answer are said.
 //
 //   node tests/aws.mjs      after `npm run build`, with `creda` built
@@ -90,7 +92,7 @@ const server = await preview({ preview: { port: 0, host: "127.0.0.1" }, logLevel
 const url = `http://127.0.0.1:${server.httpServer.address().port}/?aws=${encodeURIComponent(agentUrl)}&awspoll=500`;
 const browser = await chromium.launch({ executablePath });
 try {
-  const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 800 }, acceptDownloads: true });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => message.type() === "error" && !/Failed to load resource/.test(message.text()) && errors.push(message.text()));
@@ -195,6 +197,40 @@ try {
   await until(() => document.querySelector("#aws-session-problem") !== null, "a value too wide said");
   expect("said", await page.textContent("#aws-session-problem"), "`en`: `2` is wider than 1 bits");
 
+  // ---- beside the simulation: Icarus's run of the counter's testbench ----
+  const reference = readFileSync(join(root, "target/ref/counter/ref.vcd"), "utf8");
+  const pick = async (name, text) => {
+    await page.setInputFiles("#aws-replay-file", { name, mimeType: "text/plain", buffer: Buffer.from(text) });
+  };
+  // Where the design is, not said: the top's name taken, and not there.
+  await pick("ref.vcd", reference);
+  await until(() => document.querySelector("#aws-replay-problem") !== null, "the scope not found said");
+  expect("said", await page.textContent("#aws-replay-problem"), "the run has no `counter.clk`: is `counter` where the design is in it?");
+  await page.fill("#aws-replay-scope", "tb.dut");
+  await pick("ref.vcd", reference);
+  await until(() => document.querySelector("#aws-compare") !== null, "the run compared");
+  expect("the same", [(await data("#aws-compare")).same, (await data("#aws-compare")).cycles], ["true", "261"]);
+  expect("said so", (await page.textContent("#aws-compare p")).trim().replace(/\s+/g, " "), "ref.vcd, 261 cycles of tb.dut, 2340 bits the run knew: the F2 the same");
+  // Both runs saved.
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.click("#aws-both")]);
+  expect("both saved", saved.suggestedFilename(), "counter_fpga.vcd");
+  const both = readFileSync(await saved.path(), "utf8");
+  expect("both in it", [both.includes("$scope module fpga $end"), both.includes("$scope module simulation $end")], [true, true]);
+  // A run whose q is 7 where the counter gives 5: found there, and for
+  // the 3 idle cycles after, until q next changes in the run.
+  const altered = reference.replace(/^b101 '$/m, "b111 '");
+  expect("the run altered", altered !== reference, true);
+  await pick("altered.vcd", altered);
+  await until(() => document.querySelector("#aws-compare")?.dataset.same === "false", "the difference found");
+  const first = await page.locator("#aws-differences li").first();
+  expect("in q", await first.getAttribute("data-output"), "q");
+  expect("q seen as 7 against 5", (await first.textContent()).includes("is 00000111 in the run, 00000101 on the F2"), true);
+  expect("four cycles", (await page.textContent("#aws-compare p")).trim().replace(/\s+/g, " "), "altered.vcd, 261 cycles of tb.dut, 2340 bits the run knew: 4 cycles differ");
+  // The page's own run: it simulates the demo, not the counter.
+  await page.click("#aws-replay-sim");
+  await until(() => document.querySelector("#aws-replay-problem") !== null, "the page's own run refused");
+  expect("why", /^the page (is not simulating|simulates `\w+`, and the F2 has `counter`)/.test(await page.textContent("#aws-replay-problem")), true);
+
   // ---- stopped ----
   await page.click("#aws-session-stop");
   await until(() => document.querySelector("#aws")?.dataset.sessions === "0", "the F2 gone");
@@ -227,4 +263,4 @@ if (failures.length > 0) {
   console.error(failures.join("\n"));
   process.exit(1);
 }
-console.log("aws: the agent's readiness, a build sent and followed to its AFI, the AFI on an F2, the counter reset, counted and wrapped from the page, the F2 stopped; a wrong token and an agent away said");
+console.log("aws: the agent's readiness, a build sent and followed to its AFI, the AFI on an F2, the counter reset, counted and wrapped from the page, Icarus's run of its testbench replayed on the F2 the same and an altered one found at its cycle, the F2 stopped; a wrong token and an agent away said");

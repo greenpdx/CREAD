@@ -133,6 +133,12 @@ export class AwsAgent {
     return this.json(`/sessions/${encodeURIComponent(id)}/map`);
   }
 
+  /// A run's cycles on the session's design: each cycle's inputs written,
+  /// its outputs read, one cycle stepped. What was read, each cycle.
+  replay(id: string, cycles: { inputs: string[]; cycles: string[][] }): Promise<{ outputs: string[]; cycles: string[][] }> {
+    return this.json(`/sessions/${encodeURIComponent(id)}/replay`, { method: "POST", body: JSON.stringify({ inputs: cycles.inputs, cycles: cycles.cycles }) });
+  }
+
   io(id: string, set: Record<string, string>, step: number): Promise<Reading> {
     return this.json(`/sessions/${encodeURIComponent(id)}/io`, { method: "POST", body: JSON.stringify({ set, step }) });
   }

@@ -682,6 +682,72 @@ fn in_the_stand_in() {
         200
     );
     assert!(world.dir.join("ssh.args").exists(), "a new SSH");
+    // A run's cycles replayed: each cycle's outputs read (the program's
+    // BAR holds q at 0xa5 throughout), its inputs written.
+    let (code, read) = call(
+        "POST",
+        &format!("/api/aws/sessions/{session}/replay"),
+        r#"{"inputs": ["rst", "en"], "cycles": [["0x1", "0x0"], ["0x0", "0x1"], ["0x0", "0x1"]]}"#,
+    );
+    assert_eq!(code, 200, "{read}");
+    assert_eq!(
+        read,
+        json!({"outputs": ["q", "wrap"], "cycles": [["0xa5", "0x0"], ["0xa5", "0x0"], ["0xa5", "0x0"]]})
+    );
+    let bar = std::fs::read(world.dir.join("bar")).unwrap();
+    assert_eq!(
+        (bar[offset("inputs", "rst")], bar[offset("inputs", "en")]),
+        (0, 1),
+        "the last cycle's inputs written"
+    );
+    // A replay that fails ends that SSH too: the next opens another.
+    let mut bar = std::fs::read(world.dir.join("bar")).unwrap();
+    bar[status_at] = 1;
+    std::fs::write(world.dir.join("bar"), &bar).unwrap();
+    let (code, said) = call(
+        "POST",
+        &format!("/api/aws/sessions/{session}/replay"),
+        r#"{"inputs": ["rst", "en"], "cycles": [["0x0", "0x0"]]}"#,
+    );
+    assert_eq!(code, 502, "{said}");
+    bar[status_at] = 0;
+    std::fs::write(world.dir.join("bar"), &bar).unwrap();
+    std::fs::remove_file(world.dir.join("ssh.args")).unwrap();
+    assert_eq!(
+        call(
+            "POST",
+            &format!("/api/aws/sessions/{session}/replay"),
+            r#"{"inputs": ["rst", "en"], "cycles": []}"#
+        )
+        .0,
+        200
+    );
+    assert!(world.dir.join("ssh.args").exists(), "a new SSH");
+    for (body, said) in [
+        (
+            r#"{"inputs": ["en", "rst"], "cycles": []}"#,
+            "the inputs sent (en, rst) are not the design's (rst, en)",
+        ),
+        (
+            r#"{"inputs": ["rst", "en"], "cycles": [["0x1"]]}"#,
+            "cycle 0 has not a value for each input",
+        ),
+        (
+            r#"{"inputs": ["rst", "en"], "cycles": [["0x2", "0x0"]]}"#,
+            "cycle 0: `rst`: `0x2` is wider than 1 bits",
+        ),
+        (
+            r#"{"cycles": []}"#,
+            "a replay wants `inputs`: the names, in order",
+        ),
+    ] {
+        let (code, answer) = call("POST", &format!("/api/aws/sessions/{session}/replay"), body);
+        assert_eq!(
+            (code, answer["error"].as_str()),
+            (400, Some(said)),
+            "{body}"
+        );
+    }
     let (code, said) = call(
         "POST",
         &format!("/api/aws/sessions/{session}/io"),

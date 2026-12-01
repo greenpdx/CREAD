@@ -16,6 +16,7 @@
 //! and an AND, as such a gate is drawn.
 
 pub mod cl;
+pub mod compare;
 pub mod drive;
 pub mod stand;
 

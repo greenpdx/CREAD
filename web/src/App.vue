@@ -124,6 +124,12 @@ function transformTo(kind: "librelane" | "aws") {
 }
 // The project's Verilog, sent from the Flow view as a run's files: the
 // Verilog blocks of its `verilog/` folder, named as their files are.
+// The simulation's run so far, for the AWS view to replay on an F2: its
+// VCD and the top it simulates; nothing if the page is not simulating.
+const simulationRun = async (): Promise<{ top: string; vcd: string } | null> => {
+  if (!project || !simulator || !simulating.value) return null;
+  return { top: project.top(), vcd: await simulator.vcd() };
+};
 const projectVerilog = (): Record<string, string> => {
   const found: Record<string, string> = {};
   for (const path of project?.all_files() ?? []) {
@@ -1605,7 +1611,7 @@ onBeforeUnmount(() => {
   </header>
   <main>
     <Flow v-if="flowOpen && transformKind === 'librelane'" :server="flowServer" :project-verilog="projectVerilog" @close="flowOpen = false" @aws="transformTo('aws')" />
-    <AwsFpga v-if="flowOpen && transformKind === 'aws'" :agent="awsAgent" :poll="awsPoll" :project-verilog="projectVerilog" @close="flowOpen = false" @librelane="transformTo('librelane')" />
+    <AwsFpga v-if="flowOpen && transformKind === 'aws'" :agent="awsAgent" :poll="awsPoll" :simulation-run="simulationRun" :project-verilog="projectVerilog" @close="flowOpen = false" @librelane="transformTo('librelane')" />
     <aside id="left">
       <section id="modules">
         <h2>Modules</h2>
