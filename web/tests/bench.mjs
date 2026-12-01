@@ -164,11 +164,19 @@ try {
   await page.click("#bench-remove");
   await until(() => document.querySelector("#bench")?.dataset.name === "testbench.v", null, "testbench2.v taken out");
 
-  // The drawing as Verilog, saved from the page.
-  const [verilog] = await Promise.all([page.waitForEvent("download"), page.click("#save-verilog")]);
-  expect("the Verilog by the top's name", verilog.suggestedFilename(), "counter.v");
+  // The drawing as Verilog: shown in a window, each line numbered, and
+  // saved from its top.
+  await page.click("#verilog-toggle");
+  await until(() => Number(document.querySelector("#verilog-view")?.dataset.lines) > 0, null, "the Verilog shown");
+  const numbers = await page.locator("#verilog-text .line .number").allTextContents();
+  const shown = await page.locator("#verilog-text .line").evaluateAll((all) => all.map((line) => [...line.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("").replace(/\n$/, "")));
+  expect("shown: the counter, its register, its lines numbered", [numbers.slice(0, 3), shown.some((line) => line.includes("module counter #(parameter WIDTH = 8)")), shown.some((line) => line.includes("always @(posedge clk)"))], [["1", "2", "3"], true, true]);
+  const [verilog] = await Promise.all([page.waitForEvent("download"), page.click("#verilog-save")]);
+  expect("saved by the top's name", verilog.suggestedFilename(), "counter.v");
   const drawn = await readFile(await verilog.path(), "utf8");
-  expect("the Verilog: the counter, its register", [drawn.includes("module counter #(parameter WIDTH = 8)"), drawn.includes("always @(posedge clk)")], [true, true]);
+  expect("what was shown, saved", drawn.replace(/\n$/, "").split("\n"), shown);
+  await page.keyboard.press("Escape");
+  await until(() => document.querySelector("#verilog-view") === null, null, "closed by Escape");
 
   // The project's zip has it.
   const [zip] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);

@@ -8,6 +8,7 @@ import { type BenchRun, type SimInput, type SimState, Simulator } from "./sim";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
 import Testbench from "./Testbench.vue";
 import BlockDesigner from "./BlockDesigner.vue";
+import VerilogView from "./VerilogView.vue";
 
 interface Status {
   module: string;
@@ -226,13 +227,13 @@ let seen = "";
 /// was last given to the project.
 let visitedShown = "null";
 
-/// Counts paints while the block designer is open: it reads its block
-/// again at each, so an undo anywhere shows in it.
+/// Counts paints while the block designer or the Verilog is open: each
+/// reads the project again at each, so a change anywhere shows in it.
 const paints = ref(0);
 
 function paint() {
   frame = 0;
-  if (designing.value) {
+  if (designing.value || verilogOpen.value) {
     paints.value += 1;
   }
   const context = canvas.value?.getContext("2d");
@@ -1433,11 +1434,8 @@ function replace(next: Project, kept: Folder | null) {
   repaint();
 }
 
-function saveVerilog() {
-  if (project) {
-    download(`${project.top()}.v`, project.verilog(), "text/plain");
-  }
-}
+/// The design's Verilog, shown in a window over the sheet.
+const verilogOpen = ref(false);
 
 function newProject() {
   if (mayDiscard()) {
@@ -1621,7 +1619,7 @@ onBeforeUnmount(() => {
       <button id="save" type="button" :title="folders ? (folder ? `Save to the folder ${folder.name} (Ctrl+S)` : 'Save to a folder (Ctrl+S)') : 'Save as a zip (Ctrl+S)'" @click="attempt(save)">Save</button>
       <button id="open-zip" type="button" title="Open a project from a zip file" @click="zipInput?.click()">Open zip</button>
       <button id="save-zip" type="button" title="Download the project as a zip file" @click="attempt(saveZip)">Save zip</button>
-      <button id="save-verilog" type="button" title="Download the drawing as Verilog: the top and every module it uses" @click="attempt(saveVerilog)">Save Verilog</button>
+      <button id="verilog-toggle" type="button" :class="{ on: verilogOpen }" title="The drawing as Verilog: the top and every module it uses, to read and to save" @click="verilogOpen = !verilogOpen">Verilog</button>
       <input id="zip-input" ref="zipInput" type="file" accept=".zip,application/zip" hidden @change="attempt(() => openZip($event))" />
     </nav>
     <span class="spacer" />
@@ -1827,6 +1825,7 @@ onBeforeUnmount(() => {
         </form>
       </div>
     </div>
+    <VerilogView v-if="verilogOpen" :get="() => project" :version="paints" @close="verilogOpen = false" @saved="(name) => say(`saved ${name}`)" />
     <BlockDesigner v-if="designing" :key="designing" :get="() => project" :name="designing" :version="paints" @changed="repaint" @place="placeBlock" @close="designing = null" @problem="(text) => say(text, true)" />
     <Testbench v-if="benchOpen" :get="() => project" :version="benchVersion" :result="benchResult" :busy="benchBusy" @run="(name, text) => attempt(() => runBench(name, text))" @goto="benchAt" @changed="benchChanged" @close="benchOpen = false" />
     <aside id="right">
