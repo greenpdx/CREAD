@@ -1,9 +1,11 @@
-//! A chip's layout: its GDS read and flattened by layer, its layers named
-//! as the PDK names them, and its DEF's components and pins found in it,
-//! to say what is where.
+//! A chip's layout: its GDS read, each cell kept once and a view of it
+//! found through an index (`scene`), its layers named as the PDK names
+//! them, and its DEF's components and pins found in it, to say what is
+//! where.
 
 pub mod def;
 pub mod gds;
+pub mod scene;
 pub mod sky130;
 pub mod solid;
 pub mod stack;
@@ -12,6 +14,7 @@ use std::collections::HashMap;
 
 pub use def::Def;
 pub use gds::{Flat, Library, Shapes, Spec};
+pub use scene::{Drawn, Scene};
 pub use solid::{solid, triangles};
 pub use stack::height;
 
@@ -48,20 +51,21 @@ pub struct Named {
     pub area: [i32; 4],
 }
 
-/// A GDS, flattened, with what it needs to name its cells.
+/// A GDS to look at, with what it needs to name its cells. Nothing in it
+/// is flattened: a chip of any size is held as its cells, once each.
 pub struct Layout {
     pub library: Library,
-    pub flat: Flat,
+    pub scene: Scene,
     cell_boxes: HashMap<String, Option<[i32; 4]>>,
 }
 
 impl Layout {
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         let library = Library::read(bytes)?;
-        let flat = library.flatten()?;
+        let scene = Scene::new(&library)?;
         Ok(Self {
             library,
-            flat,
+            scene,
             cell_boxes: HashMap::new(),
         })
     }
@@ -87,14 +91,9 @@ impl Layout {
 
     /// The bounds of everything drawn.
     pub fn bounds(&self) -> Option<[i32; 4]> {
-        let mut bounds: Option<[i32; 4]> = None;
-        for shapes in self.flat.shapes.values() {
-            for &(x, y) in &shapes.points {
-                let b = bounds.get_or_insert([x, y, x, y]);
-                *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
-            }
-        }
-        bounds
+        self.scene
+            .bounds()
+            .map(|rect| rect.map(|value| value.round() as i32))
     }
 
     /// The DEF's components and pins, where they are in the GDS. A
@@ -113,10 +112,8 @@ impl Layout {
             )
         };
         let mut placed: HashMap<_, usize> = HashMap::new();
-        for instance in &self.flat.instances {
-            *placed
-                .entry(key(&instance.cell, &instance.transform))
-                .or_default() += 1;
+        for (cell, transform) in self.scene.placements() {
+            *placed.entry(key(cell, transform)).or_default() += 1;
         }
         let mut named = Vec::new();
         let mut missing = Vec::new();

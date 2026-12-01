@@ -75,8 +75,9 @@ fn every_polygon_of_the_adder_cut_into_its_area() {
     // KLayout's file has its vias as cells, so more polygons flat.
     for (file, count) in [("top.gds", 61_175), ("top.klayout.gds", 61_645)] {
         let layout = Layout::read(&std::fs::read(format!("{FOLDER}{file}")).unwrap()).unwrap();
+        let layout_flat = layout.library.flatten().unwrap();
         let mut polygons = 0;
-        for shapes in layout.flat.shapes.values() {
+        for shapes in layout_flat.shapes.values() {
             for at in 0..shapes.len() {
                 let points = shapes.polygon(at);
                 assert_eq!(cut(points), twice_area(points), "{file}: {points:?}");
@@ -90,7 +91,8 @@ fn every_polygon_of_the_adder_cut_into_its_area() {
 #[test]
 fn a_solid_a_top_a_bottom_and_a_wall_on_each_edge() {
     let layout = Layout::read(&std::fs::read(format!("{FOLDER}top.gds")).unwrap()).unwrap();
-    let met1 = &layout.flat.shapes[&(68, 20)];
+    let layout_flat = layout.library.flatten().unwrap();
+    let met1 = &layout_flat.shapes[&(68, 20)];
     let (mut cut_into, mut edges) = (0, 0);
     for at in 0..met1.len() {
         cut_into += triangles(met1.polygon(at)).len();
@@ -102,12 +104,12 @@ fn a_solid_a_top_a_bottom_and_a_wall_on_each_edge() {
     // A top at 1, a bottom at 0, as many points of each.
     let tops = raised.chunks(3).filter(|p| p[2] == 1.0).count();
     assert_eq!(tops * 2, raised.len() / 3);
-    let sheet = solid(&layout.flat.shapes[&(68, 16)], true);
+    let sheet = solid(&layout_flat.shapes[&(68, 16)], true);
     assert!(sheet.chunks(3).all(|p| p[2] == 1.0));
     assert_eq!(
         sheet.len() / 9,
-        (0..layout.flat.shapes[&(68, 16)].len())
-            .map(|at| triangles(layout.flat.shapes[&(68, 16)].polygon(at)).len())
+        (0..layout_flat.shapes[&(68, 16)].len())
+            .map(|at| triangles(layout_flat.shapes[&(68, 16)].polygon(at)).len())
             .sum::<usize>()
     );
 }

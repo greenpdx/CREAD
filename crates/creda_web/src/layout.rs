@@ -1,6 +1,8 @@
-//! A run's layout for the page: its GDS read and flattened in Rust, given
-//! to the page a layer at a time to draw, its layers named and coloured
-//! as KLayout shows sky130's, and what the DEF names under a point.
+//! A run's layout for the page: its GDS read in Rust, each cell once, and
+//! what a view of it shows given to the page to draw (see
+//! `creda_layout::scene`), its layers named and coloured as KLayout shows
+//! sky130's, and what the DEF names under a point. The page holds it in a
+//! worker; nothing here is ever as large as the chip.
 
 use creda_layout::{Def, Layout, Named, Spec, height, layer, pattern, solid};
 use serde_json::json;
@@ -12,6 +14,8 @@ pub struct LayoutView {
     /// The layers, in order: each with shapes or texts on it.
     order: Vec<Spec>,
     named: Vec<Named>,
+    /// The labels of the last view drawn.
+    labels: Vec<(usize, String, i32, i32)>,
 }
 
 fn colour(value: u32) -> String {
@@ -32,25 +36,18 @@ impl LayoutView {
     #[wasm_bindgen(constructor)]
     pub fn new(gds: &[u8]) -> Result<LayoutView, String> {
         let layout = Layout::read(gds)?;
-        let mut order: Vec<Spec> = layout
-            .flat
-            .shapes
-            .keys()
-            .copied()
-            .chain(layout.flat.texts.iter().map(|text| text.spec))
-            .collect();
-        order.sort_unstable();
-        order.dedup();
+        let order = layout.scene.specs.clone();
         Ok(Self {
             layout,
             order,
             named: Vec::new(),
+            labels: Vec::new(),
         })
     }
 
     /// The top cell's name.
     pub fn top(&self) -> String {
-        self.layout.flat.top.clone()
+        self.layout.scene.top().to_owned()
     }
 
     /// GDS units to a micron.
@@ -73,7 +70,8 @@ impl LayoutView {
         let rows: Vec<_> = self
             .order
             .iter()
-            .map(|&spec| {
+            .enumerate()
+            .map(|(at, &spec)| {
                 let (name, fill, frame, fills) =
                     layer(spec).unwrap_or(("", fallback(spec), fallback(spec), 2));
                 let stacked = height(spec);
@@ -85,63 +83,76 @@ impl LayoutView {
                     "fill": colour(fill),
                     "frame": colour(frame),
                     "pattern": pattern(fills),
-                    "polygons": self.layout.flat.shapes.get(&spec).map_or(0, |shapes| shapes.len()),
-                    "texts": self.layout.flat.texts.iter().filter(|text| text.spec == spec).count(),
+                    "polygons": self.layout.scene.polygons[at],
+                    "texts": self.layout.scene.labels[at],
                 })
             })
             .collect();
         serde_json::Value::from(rows).to_string()
     }
 
-    /// The polygons of the layer at `index` of `layers`, one after another:
-    /// how many points, then each point's x and y.
-    pub fn polygons(&self, index: usize) -> Vec<i32> {
-        let Some(shapes) = self
-            .order
-            .get(index)
-            .and_then(|spec| self.layout.flat.shapes.get(spec))
-        else {
-            return Vec::new();
-        };
-        let mut out = Vec::with_capacity(shapes.points.len() * 2 + shapes.len());
-        for at in 0..shapes.len() {
-            let polygon = shapes.polygon(at);
-            out.push(polygon.len() as i32);
-            out.extend(polygon.iter().flat_map(|&(x, y)| [x, y]));
+    /// What a view of `[x0, y0, x1, y1]` shows, `per_pixel` GDS units a
+    /// pixel, packed: how many polygons, how many layers; for each layer
+    /// how many numbers, then its polygons (how many points, then each x
+    /// and y); how many numbers, then the cells drawn as their boxes (x0,
+    /// y0, x1, y1 each). Labels too if asked for: `drawn_labels`.
+    pub fn draw(
+        &mut self,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        per_pixel: f64,
+        labels: bool,
+    ) -> Vec<i32> {
+        let drawn = self.layout.scene.draw([x0, y0, x1, y1], per_pixel, labels);
+        let mut out =
+            Vec::with_capacity(drawn.points * 2 + drawn.polygons + drawn.layers.len() + 4);
+        out.push(drawn.polygons as i32);
+        out.push(drawn.layers.len() as i32);
+        for layer in &drawn.layers {
+            out.push(layer.len() as i32);
+            out.extend_from_slice(layer);
         }
+        out.push(drawn.boxes.len() as i32);
+        out.extend_from_slice(&drawn.boxes);
+        self.labels = drawn.labels;
         out
     }
 
-    /// The layer at `index` of `layers` raised into solids, for 3D: its
+    /// The labels of the last view drawn, as JSON: `[[layer index, text,
+    /// x, y]]`.
+    pub fn drawn_labels(&self) -> String {
+        let rows: Vec<_> = self
+            .labels
+            .iter()
+            .map(|(layer, text, x, y)| json!([layer, text, x, y]))
+            .collect();
+        serde_json::Value::from(rows).to_string()
+    }
+
+    /// The layer at `index` of `layers` raised into solids, for 3D, as much
+    /// of it as a view of `[x0, y0, x1, y1]` shows at `per_pixel`: its
     /// triangles, each point x and y in GDS units and 0 at the bottom or 1
     /// at the top; empty if it has no height.
-    pub fn solid(&self, index: usize) -> Vec<f32> {
+    pub fn solid(
+        &self,
+        index: usize,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        per_pixel: f64,
+    ) -> Vec<f32> {
         let Some(&spec) = self.order.get(index) else {
             return Vec::new();
         };
-        match (height(spec), self.layout.flat.shapes.get(&spec)) {
-            (Some((_, thickness)), Some(shapes)) => solid(shapes, thickness == 0.0),
-            _ => Vec::new(),
-        }
-    }
-
-    /// The texts, as JSON: `[[layer index, text, x, y]]`.
-    pub fn texts(&self) -> String {
-        let rows: Vec<_> = self
-            .layout
-            .flat
-            .texts
-            .iter()
-            .map(|text| {
-                json!([
-                    self.order.binary_search(&text.spec).unwrap_or(0),
-                    text.text,
-                    text.at.0,
-                    text.at.1
-                ])
-            })
-            .collect();
-        serde_json::Value::from(rows).to_string()
+        let Some((_, thickness)) = height(spec) else {
+            return Vec::new();
+        };
+        let drawn = self.layout.scene.draw([x0, y0, x1, y1], per_pixel, false);
+        let shapes = creda_layout::scene::shapes(&drawn.layers[index]);
+        solid(&shapes, thickness == 0.0)
     }
 
     /// The DEF read beside it: `{"components", "pins", "missing": [names]}`,
@@ -184,6 +195,14 @@ impl LayoutView {
 mod tests {
     use super::*;
 
+    fn layers_count(view: &LayoutView) -> usize {
+        serde_json::from_str::<serde_json::Value>(&view.layers())
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len()
+    }
+
     const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/flow/adder4/");
 
     #[test]
@@ -217,15 +236,39 @@ mod tests {
                 .all(|row| !row.as_str().unwrap().contains('*'))
         );
         assert_eq!(layers[met1]["polygons"], 3839);
-        // Each polygon: its count, then its points.
-        let flat = view.polygons(met1);
-        let (mut at, mut polygons) = (0, 0);
-        while at < flat.len() {
-            at += 1 + 2 * flat[at] as usize;
-            polygons += 1;
+        // The whole of it, near enough to see every polygon: met1's, each
+        // its count then its points; no cell a box.
+        let b = view.bounds();
+        let (x0, y0, x1, y1) = (
+            f64::from(b[0]),
+            f64::from(b[1]),
+            f64::from(b[2]),
+            f64::from(b[3]),
+        );
+        let packed = view.draw(x0, y0, x1, y1, 1e-3, true);
+        let count = packed[1] as usize;
+        assert_eq!(count, layers_count(&view));
+        let mut at = 2;
+        let mut met1_polygons = None;
+        for index in 0..count {
+            let length = packed[at] as usize;
+            let flat = &packed[at + 1..at + 1 + length];
+            if index == met1 {
+                let (mut i, mut polygons) = (0, 0);
+                while i < flat.len() {
+                    i += 1 + 2 * flat[i] as usize;
+                    polygons += 1;
+                }
+                assert_eq!(i, flat.len());
+                met1_polygons = Some(polygons);
+            }
+            at += 1 + length;
         }
-        assert_eq!((at, polygons), (flat.len(), 3839));
-        assert!(view.polygons(999).is_empty());
+        assert_eq!(met1_polygons, Some(3839));
+        assert_eq!(packed[at], 0, "no boxes");
+        assert_eq!(at + 1, packed.len());
+        let labels: serde_json::Value = serde_json::from_str(&view.drawn_labels()).unwrap();
+        assert!(!labels.as_array().unwrap().is_empty());
         // In the stack: met1 a solid, its pins a sheet on it, the cells'
         // area markers none.
         assert_eq!(layers[met1]["z"], 1.3761);
@@ -239,17 +282,24 @@ mod tests {
         assert_eq!(layers[pins]["z"], 1.7361);
         assert_eq!(layers[pins]["thickness"], 0.0);
         assert_eq!(area["z"], serde_json::Value::Null);
-        let raised = view.solid(met1);
+        let raised = view.solid(met1, x0, y0, x1, y1, 1e-3);
         let tops = raised.chunks(3).filter(|point| point[2] == 1.0).count();
         assert!(raised.len().is_multiple_of(9) && tops * 2 == raised.len() / 3 && tops > 3839 * 6);
-        assert!(view.solid(pins).chunks(3).all(|point| point[2] == 1.0));
+        assert!(
+            view.solid(pins, x0, y0, x1, y1, 1e-3)
+                .chunks(3)
+                .all(|point| point[2] == 1.0)
+        );
         let marker = layers
             .as_array()
             .unwrap()
             .iter()
             .position(|row| row["spec"] == "81/4")
             .unwrap();
-        assert!(view.solid(marker).is_empty() && view.solid(999).is_empty());
+        assert!(
+            view.solid(marker, x0, y0, x1, y1, 1e-3).is_empty()
+                && view.solid(999, x0, y0, x1, y1, 1e-3).is_empty()
+        );
         let def = std::fs::read_to_string(format!("{FOLDER}top.def")).unwrap();
         let said: serde_json::Value = serde_json::from_str(&view.read_def(&def).unwrap()).unwrap();
         assert_eq!(said["missing"], serde_json::json!([]));

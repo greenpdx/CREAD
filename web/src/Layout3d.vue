@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // A run's layout in 3D: each layer with a height in the stack raised into
-// solids in Rust and drawn with WebGL2 in its colour, lit by each face's
-// slope; the camera turned, moved and zoomed by the mouse. The layers shown
-// are the 2D view's.
+// solids in Rust (in the layout's worker, as much of it as the 2D view
+// showed) and drawn with WebGL2 in its colour, lit by each face's slope;
+// the camera turned, moved and zoomed by the mouse. The layers shown are
+// the 2D view's.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { LayoutView } from "../pkg/creda_web.js";
 
 export interface Layer3 {
   spec: string;
@@ -14,7 +14,8 @@ export interface Layer3 {
   thickness: number | null;
 }
 
-const props = defineProps<{ view: LayoutView; layers: Layer3[]; shown: boolean[]; bounds: number[]; perMicron: number }>();
+/// `bounds`: the area raised, in GDS units; `solidOf` a layer's solids in it.
+const props = defineProps<{ solidOf: (index: number) => Promise<Float32Array>; layers: Layer3[]; shown: boolean[]; bounds: number[]; perMicron: number }>();
 
 const FOV = (40 * Math.PI) / 180;
 const state = ref<"loading" | "ready" | "no-webgl">("loading");
@@ -66,7 +67,7 @@ function compile(kind: number, source: string): WebGLShader {
   return shader;
 }
 
-function setUp() {
+async function setUp() {
   const element = canvas.value!;
   gl = element.getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
   if (!gl) {
@@ -80,9 +81,9 @@ function setUp() {
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "program");
   for (const name of ["centre", "perMicron", "bottom", "thickness", "stretch", "matrix", "colour", "light"]) uniforms[name] = gl.getUniformLocation(program, name);
   const point = gl.getAttribLocation(program, "point");
-  solids = props.layers.map((layer, index) => {
-    if (layer.z === null || layer.polygons === 0) return null;
-    const data = props.view.solid(index);
+  const raised = await Promise.all(props.layers.map((layer, index) => (layer.z === null || layer.polygons === 0 ? Promise.resolve(new Float32Array()) : props.solidOf(index))));
+  if (!gl) return;
+  solids = raised.map((data) => {
     if (!data.length) return null;
     const vao = gl!.createVertexArray()!;
     gl!.bindVertexArray(vao);

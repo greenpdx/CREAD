@@ -40,17 +40,17 @@ fn polygons_by_layer_as_klayout_counts_them_in_both_files() {
     assert!(counts.len() > 30, "the log read: {} layers", counts.len());
     for (file, which) in [("top.gds", 0), ("top.klayout.gds", 1)] {
         let layout = Layout::read(&read(file)).unwrap();
-        assert_eq!(layout.flat.top, "top", "{file}");
+        let layout_flat = layout.library.flatten().unwrap();
+        assert_eq!(layout_flat.top, "top", "{file}");
         for (spec, both) in &counts {
-            let ours = layout
-                .flat
+            let ours = layout_flat
                 .shapes
                 .get(spec)
                 .map_or(0, |shapes| shapes.len());
             let theirs = if which == 0 { both.0 } else { both.1 };
             assert_eq!(ours, theirs, "{file}: layer {}/{}", spec.0, spec.1);
         }
-        for spec in layout.flat.shapes.keys() {
+        for spec in layout_flat.shapes.keys() {
             assert!(
                 counts.contains_key(spec),
                 "{file}: {}/{} not in KLayout's log",
@@ -66,24 +66,23 @@ fn both_files_cover_the_same_on_every_layer() {
     // KLayout found no difference between them: shapes split differently,
     // the same chip.
     let magic = Layout::read(&read("top.gds")).unwrap();
+    let magic_flat = magic.library.flatten().unwrap();
     let klayout = Layout::read(&read("top.klayout.gds")).unwrap();
-    let specs: Vec<Spec> = magic
-        .flat
+    let klayout_flat = klayout.library.flatten().unwrap();
+    let specs: Vec<Spec> = magic_flat
         .shapes
         .keys()
-        .chain(klayout.flat.shapes.keys())
+        .chain(klayout_flat.shapes.keys())
         .copied()
         .collect();
     let mut compared = 0;
     for spec in specs {
-        let area = |layout: &Layout| {
-            layout
-                .flat
-                .shapes
+        let area = |flat: &creda_layout::Flat| {
+            flat.shapes
                 .get(&spec)
                 .map(|shapes| covered_area(shapes).expect("only edges across and up"))
         };
-        let (one, two) = (area(&magic), area(&klayout));
+        let (one, two) = (area(&magic_flat), area(&klayout_flat));
         assert_eq!(one, two, "layer {}/{}", spec.0, spec.1);
         assert!(
             one.unwrap_or(0) > 0,
@@ -95,15 +94,16 @@ fn both_files_cover_the_same_on_every_layer() {
     }
     assert!(compared > 50);
     // met1 more than a few cells' worth: the routing is there.
-    let met1 = covered_area(&magic.flat.shapes[&(68, 20)]).unwrap();
+    let met1 = covered_area(&magic_flat.shapes[&(68, 20)]).unwrap();
     assert!(met1 > 1_000_000_000, "met1 covers {met1} nm²");
 }
 
 #[test]
 fn every_layer_has_its_sky130_name() {
     let layout = Layout::read(&read("top.gds")).unwrap();
-    let mut specs: Vec<Spec> = layout.flat.shapes.keys().copied().collect();
-    specs.extend(layout.flat.texts.iter().map(|text| text.spec));
+    let layout_flat = layout.library.flatten().unwrap();
+    let mut specs: Vec<Spec> = layout_flat.shapes.keys().copied().collect();
+    specs.extend(layout_flat.texts.iter().map(|text| text.spec));
     for spec in specs {
         assert!(layer(spec).is_some(), "{}/{} has no name", spec.0, spec.1);
     }
@@ -127,6 +127,7 @@ fn every_def_component_is_where_the_gds_places_it() {
     );
     for file in ["top.gds", "top.klayout.gds"] {
         let mut layout = Layout::read(&read(file)).unwrap();
+        let layout_flat = layout.library.flatten().unwrap();
         let (named, missing) = layout.named(&def);
         assert_eq!(
             missing,
@@ -144,15 +145,13 @@ fn every_def_component_is_where_the_gds_places_it() {
             .iter()
             .map(|each| each.cell.as_str())
             .collect();
-        let placed = layout
-            .flat
+        let placed = layout_flat
             .instances
             .iter()
             .filter(|each| cells.contains(each.cell.as_str()))
             .count();
         assert_eq!(placed, def.components.len(), "{file}");
-        let others: std::collections::BTreeSet<&str> = layout
-            .flat
+        let others: std::collections::BTreeSet<&str> = layout_flat
             .instances
             .iter()
             .map(|each| each.cell.as_str())

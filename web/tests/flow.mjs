@@ -418,14 +418,16 @@ try {
   expect("all drawn, as KLayout counts their polygons", [layout.drawnLayers, layout.drawnPolygons], ["30", "61175"]);
   const named = (spec) => page.getAttribute(`#flow-layers li[data-spec="${spec}"]`, "data-name");
   expect("named as sky130 names them", [await named("68/20"), await named("122/16"), await named("81/4"), await named("236/0")], ["met1.drawing", "pwell.pin", "areaid.standardc", "OUTLINE"]);
-  expect("the DEF read, every component in the GDS", (await page.textContent("#flow-layout .bar")).includes("DEF: 1864 components, 18 pins"), true);
-  expect("none missing", (await page.textContent("#flow-layout .bar")).includes("not in the GDS"), false);
+  expect("the DEF not read until something is pointed at", (await page.textContent("#flow-layout .bar")).includes("DEF:"), false);
+  expect("the whole adder in view, every cell gone into", (await data("#flow-layout")).boxes, "0");
   expect("the flow's own SVG beside it, before the render", (await page.textContent("#flow-layout-picture figcaption")).trim(), "results/top.svg");
   await until(() => document.querySelector("#flow-layout-picture img")?.naturalWidth === 20, "the SVG drawn");
   // The middle of the die, under the mouse: 50 µm each way, and a cell there.
   const canvas = await page.locator("#flow-layout canvas").boundingBox();
   await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
   await until(() => document.querySelector("#flow-layout")?.dataset.here !== "", "a cell under the mouse");
+  expect("the DEF read, every component in the GDS", (await page.textContent("#flow-layout .bar")).includes("DEF: 1864 components, 18 pins"), true);
+  expect("none missing", (await page.textContent("#flow-layout .bar")).includes("not in the GDS"), false);
   const middle = (await page.textContent("#flow-layout .bar")).match(/(-?[\d.]+), (-?[\d.]+) µm/);
   expect("the middle, in microns", Math.abs(Number(middle[1]) - 50) < 3 && Math.abs(Number(middle[2]) - 50) < 3, true);
   const here = (await data("#flow-layout")).here;

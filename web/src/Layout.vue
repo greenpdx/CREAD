@@ -1,13 +1,16 @@
 <script setup lang="ts">
-// A run's layout in 2D: its GDS, read and flattened in Rust, drawn layer
-// by layer as KLayout colours sky130's; the layers listed by name, each
-// shown or hidden; what the DEF names under the mouse; and the run's own
-// picture beside it. Or in 3D, the same layers shown, raised into their
-// stack (Layout3d).
+// A run's layout in 2D: its GDS read in Rust in a worker (layout.worker),
+// each cell kept once; each view asks it for what the view shows, its
+// cells too small to see as boxes, so however big the chip, the page never
+// waits on it. Drawn layer by layer as KLayout colours sky130's; the
+// layers listed by name, each shown or hidden; what the DEF names under
+// the mouse (the DEF read when first asked); and the run's own picture
+// beside it. Or in 3D, the layers shown raised into their stack, as much
+// as the 2D view shows (Layout3d).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import { LayoutView } from "../pkg/creda_web.js";
 import type { FlowServer, Outputs, RunFile } from "./flow";
 import Layout3d from "./Layout3d.vue";
+import type { LayoutAnswer, LayoutRequest } from "./layout.worker";
 
 const props = defineProps<{ server: FlowServer; id: string; outputs: Outputs; files: RunFile[] }>();
 
@@ -29,6 +32,7 @@ interface Named {
   kind: string;
   area: [number, number, number, number];
 }
+type Rect = [number, number, number, number];
 
 const state = ref<"loading" | "ready" | "none" | "broken">("loading");
 const problem = ref("");
@@ -37,29 +41,70 @@ const shown = ref<boolean[]>([]);
 const defSaid = ref<{ components: number; pins: number; missing: string[] } | null>(null);
 const here = ref<Named[]>([]);
 const pointer = ref<[number, number] | null>(null);
-const drawn = ref({ layers: 0, polygons: 0 });
+// Of the polygons shown, how many the view has, and how many cells it
+// shows as boxes.
+const inView = ref({ polygons: 0, boxes: 0 });
 const canvas = ref<HTMLCanvasElement | null>(null);
 const box = ref<HTMLElement | null>(null);
 const showPicture = ref(true);
 const picture = ref("");
 const picturePath = ref("");
 const mode = ref<"2d" | "3d">("2d");
-const viewRef = shallowRef<LayoutView | null>(null);
-const boundsRef = ref([0, 0, 1, 1]);
+const opened = ref(false);
+// What the 3D view raises: the 2D view's area, and its pixel's size.
+const area3d = ref<number[]>([0, 0, 1, 1]);
+let perPixel3d = 1;
 
-let view: LayoutView | null = null;
-let paths: Path2D[] = [];
+// ---- the worker ----
+
+let worker: Worker | null = null;
+let asked = 0;
+const waiting = new Map<number, (answer: LayoutAnswer) => void>();
+type Question = LayoutRequest extends infer R ? (R extends { id: number } ? Omit<R, "id"> : never) : never;
+function ask(question: Question, transfer: Transferable[] = []): Promise<LayoutAnswer> {
+  if (!worker) {
+    worker = new Worker(new URL("./layout.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = (event: MessageEvent<LayoutAnswer>) => {
+      const done = waiting.get(event.data.id);
+      waiting.delete(event.data.id);
+      done?.(event.data);
+    };
+  }
+  asked += 1;
+  const id = asked;
+  return new Promise((done, failed) => {
+    waiting.set(id, (answer) => (answer.error ? failed(new Error(answer.error)) : done(answer)));
+    worker!.postMessage({ ...question, id }, transfer);
+  });
+}
+
 // Each layer's fill: its colour in its pattern's pixels, as KLayout
 // dithers it; none where the pattern is blank.
 let fills: (CanvasPattern | null)[] = [];
 // Fitted to the window until moved or zoomed by hand: fitted again as it
 // changes size.
 let fitted = true;
-let texts: [number, string, number, number][] = [];
 let perMicron = 1000;
-let bounds = [0, 0, 1, 1];
+let bounds: Rect = [0, 0, 1, 1];
+// Which run is read: an answer for one before it is dropped.
+let reading = 0;
 // Screen = (x - left) * scale, (top - y) * scale: in CSS pixels.
 const camera = shallowRef({ left: 0, top: 1, scale: 1 });
+
+// What the worker last said a view shows: each layer's polygons, the
+// cells drawn as boxes, the labels; and the camera it was asked for.
+interface Scene {
+  camera: { left: number; top: number; scale: number };
+  paths: (Path2D | null)[];
+  counts: number[];
+  boxes: Path2D | null;
+  boxCount: number;
+  labels: [number, string, number, number][];
+}
+let scene: Scene | null = null;
+// It painted, at its camera, to be shifted and scaled until the next.
+const snapshot = document.createElement("canvas");
+let snapshotCamera: Scene["camera"] | null = null;
 
 // The run's own picture: an SVG of the layout where the flow made one,
 // else LibreLane's render.
@@ -71,43 +116,32 @@ function pictureOf(): string {
 }
 
 async function load() {
+  reading += 1;
+  const mine = reading;
   state.value = "loading";
+  scene = null;
+  snapshotCamera = null;
+  defSaid.value = null;
+  defAsked = null;
+  here.value = [];
+  opened.value = false;
   const gds = props.outputs.gds;
   if (!gds) {
     state.value = "none";
     return;
   }
   try {
-    const [bytes, defText] = await Promise.all([
-      props.server.file(props.id, gds),
-      props.outputs.def ? props.server.file(props.id, props.outputs.def).then((data) => new TextDecoder().decode(data)) : Promise.resolve(""),
-    ]);
-    view?.free();
-    viewRef.value = null;
-    view = new LayoutView(bytes);
-    perMicron = view.per_micron();
-    const found = view.bounds();
-    bounds = found.length === 4 ? Array.from(found) : [0, 0, perMicron, perMicron];
-    boundsRef.value = bounds;
-    layers.value = JSON.parse(view.layers()) as Layer[];
+    const bytes = await props.server.file(props.id, gds);
+    if (mine !== reading) return;
+    const read = await ask({ kind: "open", gds: bytes }, [bytes.buffer]);
+    if (mine !== reading) return;
+    perMicron = read.perMicron!;
+    const found = read.bounds!;
+    bounds = found.length === 4 ? (found as Rect) : [0, 0, perMicron, perMicron];
+    layers.value = JSON.parse(read.layers!) as Layer[];
     shown.value = layers.value.map(() => true);
-    paths = layers.value.map((_, index) => {
-      const flat = view!.polygons(index);
-      const path = new Path2D();
-      let at = 0;
-      while (at < flat.length) {
-        const count = flat[at];
-        path.moveTo(flat[at + 1], flat[at + 2]);
-        for (let point = 1; point < count; point += 1) path.lineTo(flat[at + 1 + 2 * point], flat[at + 2 + 2 * point]);
-        path.closePath();
-        at += 1 + 2 * count;
-      }
-      return path;
-    });
     fills = layers.value.map((layer) => fillOf(layer));
-    texts = JSON.parse(view.texts()) as [number, string, number, number][];
-    if (defText) defSaid.value = JSON.parse(view.read_def(defText)) as { components: number; pins: number; missing: string[] };
-    viewRef.value = view;
+    opened.value = true;
     state.value = "ready";
     await nextTick();
     fit();
@@ -125,6 +159,27 @@ async function load() {
       picturePath.value = "";
     }
   }
+}
+
+// The DEF, read the first time something is pointed at, not before: a
+// big chip's is as big as its GDS.
+let defAsked: Promise<void> | null = null;
+function readDef(): Promise<void> {
+  if (defAsked) return defAsked;
+  const path = props.outputs.def;
+  const mine = reading;
+  defAsked = (async () => {
+    if (!path) return;
+    try {
+      const text = new TextDecoder().decode(await props.server.file(props.id, path));
+      if (mine !== reading) return;
+      const said = await ask({ kind: "def", text });
+      if (mine === reading) defSaid.value = JSON.parse(said.def!) as { components: number; pins: number; missing: string[] };
+    } catch {
+      // Nothing named, the layout still shown.
+    }
+  })();
+  return defAsked;
 }
 
 function fillOf(layer: Layer): CanvasPattern | null {
@@ -153,11 +208,158 @@ function fit() {
   camera.value = { left, top, scale };
 }
 
+// The view's rectangle, in GDS units.
+function viewRect(): Rect {
+  const holder = box.value;
+  const { left, top, scale } = camera.value;
+  const width = holder?.clientWidth ?? 1;
+  const height = holder?.clientHeight ?? 1;
+  return [left, top - height / scale, left + width / scale, top];
+}
+
+// Labels once a micron is wide enough to read them by.
+const labelled = () => camera.value.scale * perMicron > 6;
+
+// ---- asking for the view: one question at a time, the latest view ----
+
+let inFlight = false;
+let again = false;
+async function fetchView() {
+  if (!opened.value) return;
+  if (inFlight) {
+    again = true;
+    return;
+  }
+  inFlight = true;
+  const mine = reading;
+  const at = { ...camera.value };
+  const ratio = window.devicePixelRatio || 1;
+  try {
+    const answer = await ask({ kind: "draw", view: viewRect(), perPixel: 1 / (at.scale * ratio), labels: labelled() });
+    if (mine === reading) {
+      scene = unpack(answer, at);
+      paintSnapshot();
+      redraw();
+    }
+  } catch (error) {
+    problem.value = error instanceof Error ? error.message : String(error);
+    state.value = "broken";
+  } finally {
+    inFlight = false;
+    if (again) {
+      again = false;
+      void fetchView();
+    }
+  }
+}
+
+function unpack(answer: LayoutAnswer, at: Scene["camera"]): Scene {
+  const packed = answer.packed!;
+  const count = packed[1];
+  const paths: (Path2D | null)[] = [];
+  const counts: number[] = [];
+  let at0 = 2;
+  for (let index = 0; index < count; index += 1) {
+    const length = packed[at0];
+    const end = at0 + 1 + length;
+    let i = at0 + 1;
+    let polygons = 0;
+    const path = length ? new Path2D() : null;
+    while (i < end) {
+      const points = packed[i];
+      path!.moveTo(packed[i + 1], packed[i + 2]);
+      for (let point = 1; point < points; point += 1) path!.lineTo(packed[i + 1 + 2 * point], packed[i + 2 + 2 * point]);
+      // Closed by a line back to its first point, not closePath(): in
+      // Chromium that takes as long as the path is, each time, and a
+      // hundred thousand polygons took half a minute.
+      path!.lineTo(packed[i + 1], packed[i + 2]);
+      i += 1 + 2 * points;
+      polygons += 1;
+    }
+    paths.push(path);
+    counts.push(polygons);
+    at0 = end;
+  }
+  const boxLength = packed[at0];
+  let boxes: Path2D | null = null;
+  if (boxLength) {
+    boxes = new Path2D();
+    for (let i = at0 + 1; i < at0 + 1 + boxLength; i += 4) boxes.rect(packed[i], packed[i + 1], packed[i + 2] - packed[i], packed[i + 3] - packed[i + 1]);
+  }
+  return { camera: at, paths, counts, boxes, boxCount: boxLength / 4, labels: JSON.parse(answer.labels ?? "[]") };
+}
+
+// What the worker said, painted into the snapshot at its own camera: done
+// when it says, or when the layers shown change, never as the view moves.
+function paintSnapshot() {
+  const holder = box.value;
+  if (!holder) return;
+  const ratio = window.devicePixelRatio || 1;
+  const width = holder.clientWidth;
+  const height = holder.clientHeight;
+  snapshot.width = Math.max(1, Math.round(width * ratio));
+  snapshot.height = Math.max(1, Math.round(height * ratio));
+  const context = snapshot.getContext("2d")!;
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.fillStyle = "#000000";
+  context.fillRect(0, 0, snapshot.width, snapshot.height);
+  const count = { polygons: 0, boxes: 0 };
+  if (!scene) {
+    snapshotCamera = null;
+    inView.value = count;
+    return;
+  }
+  const { left, top, scale } = scene.camera;
+  const into = () => context.setTransform(ratio * scale, 0, 0, -ratio * scale, -ratio * scale * left, ratio * scale * top);
+  const anyShown = shown.value.some(Boolean);
+  // Cells too small to go into: their boxes, under the layers.
+  if (scene.boxes && anyShown) {
+    into();
+    context.fillStyle = "#1c2430";
+    context.fill(scene.boxes);
+    context.strokeStyle = "#3d4757";
+    context.lineWidth = 1 / (ratio * scale);
+    context.stroke(scene.boxes);
+    count.boxes = scene.boxCount;
+  }
+  layers.value.forEach((layer, index) => {
+    if (!shown.value[index] || layer.polygons === 0) return;
+    count.polygons += scene!.counts[index] ?? 0;
+    const path = scene!.paths[index];
+    if (!path) return;
+    into();
+    const fill = fills[index];
+    if (fill) {
+      // The pattern held to the screen's pixels, whatever the zoom.
+      fill.setTransform(context.getTransform().inverse());
+      context.fillStyle = fill;
+      context.fill(path);
+    }
+    context.strokeStyle = layer.frame;
+    context.lineWidth = 1 / (ratio * scale);
+    context.stroke(path);
+  });
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  if (scene.labels.length) {
+    context.font = "11px ui-monospace, monospace";
+    context.textBaseline = "middle";
+    for (const [index, text, x, y] of scene.labels) {
+      if (!shown.value[index]) continue;
+      context.fillStyle = layers.value[index].frame;
+      context.fillText(text, (x - left) * scale + 2, (top - y) * scale);
+    }
+  }
+  snapshotCamera = scene.camera;
+  inView.value = count;
+}
+
 let frame = 0;
 const redraw = () => {
   if (!frame) frame = requestAnimationFrame(draw);
 };
 
+// Each frame: the snapshot, moved and scaled to the camera, and what is
+// under the mouse outlined. Nothing as big as the chip.
 function draw() {
   frame = 0;
   const element = canvas.value;
@@ -177,49 +379,43 @@ function draw() {
   context.fillStyle = "#000000";
   context.fillRect(0, 0, element.width, element.height);
   const { left, top, scale } = camera.value;
-  const into = () => context.setTransform(ratio * scale, 0, 0, -ratio * scale, -ratio * scale * left, ratio * scale * top);
-  let count = { layers: 0, polygons: 0 };
-  layers.value.forEach((layer, index) => {
-    if (!shown.value[index] || layer.polygons === 0) return;
-    into();
-    const fill = fills[index];
-    if (fill) {
-      // The pattern held to the screen's pixels, whatever the zoom.
-      fill.setTransform(context.getTransform().inverse());
-      context.fillStyle = fill;
-      context.fill(paths[index]);
-    }
-    context.strokeStyle = layer.frame;
-    context.lineWidth = 1 / (ratio * scale);
-    context.stroke(paths[index]);
-    count = { layers: count.layers + 1, polygons: count.polygons + layer.polygons };
-  });
-  context.setTransform(ratio, 0, 0, ratio, 0, 0);
-  // Texts once a micron is wide enough to read them by.
-  if (scale * perMicron > 6) {
-    context.font = "11px ui-monospace, monospace";
-    context.textBaseline = "middle";
-    for (const [index, text, x, y] of texts) {
-      if (!shown.value[index]) continue;
-      const sx = (x - left) * scale;
-      const sy = (top - y) * scale;
-      if (sx < -50 || sy < -20 || sx > width + 50 || sy > height + 20) continue;
-      context.fillStyle = layers.value[index].frame;
-      context.fillText(text, sx + 2, sy);
-    }
+  if (snapshotCamera) {
+    // A point at (x, y) was at (x - l0) s0 in the snapshot; it is now at
+    // (x - l) s.
+    const was = snapshotCamera;
+    const k = scale / was.scale;
+    context.setTransform(k, 0, 0, k, ratio * (was.left - left) * scale, ratio * (top - was.top) * scale);
+    context.imageSmoothingEnabled = k < 1;
+    context.drawImage(snapshot, 0, 0);
+    context.setTransform(1, 0, 0, 1, 0, 0);
   }
-  // What is under the mouse, outlined.
   const first = here.value[0];
   if (first) {
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
     const [x0, y0, x1, y1] = first.area;
     context.strokeStyle = "#ffffff";
     context.lineWidth = 1.5;
     context.strokeRect((x0 - left) * scale, (top - y1) * scale, (x1 - x0) * scale, (y1 - y0) * scale);
   }
-  drawn.value = count;
 }
 
-watch([shown, camera, here], redraw, { deep: true });
+watch(camera, () => {
+  redraw();
+  void fetchView();
+  // The 3D view raises what the 2D one shows.
+  const [x0, y0, x1, y1] = viewRect();
+  area3d.value = [Math.max(x0, bounds[0]), Math.max(y0, bounds[1]), Math.min(x1, bounds[2]), Math.min(y1, bounds[3])];
+  perPixel3d = 1 / (camera.value.scale * (window.devicePixelRatio || 1));
+});
+watch(
+  shown,
+  () => {
+    paintSnapshot();
+    redraw();
+  },
+  { deep: true },
+);
+watch(here, redraw);
 
 // ---- the mouse: dragged to move, the wheel to zoom about it ----
 
@@ -232,6 +428,26 @@ const at = (event: MouseEvent): [number, number] => {
 function down(event: MouseEvent) {
   dragging = { x: event.clientX, y: event.clientY, ...camera.value };
 }
+// What is under the pointer, asked one at a time, the latest point.
+let pointing: [number, number] | null = null;
+let looking = false;
+async function look() {
+  if (looking) return;
+  looking = true;
+  try {
+    await readDef();
+    while (pointing) {
+      const [x, y] = pointing;
+      pointing = null;
+      const answer = await ask({ kind: "at", x, y });
+      if (!pointer.value) continue;
+      const found = JSON.parse(answer.here ?? "[]") as Named[];
+      if (found[0]?.name !== here.value[0]?.name || found.length !== here.value.length) here.value = found;
+    }
+  } finally {
+    looking = false;
+  }
+}
 function move(event: MouseEvent) {
   if (dragging) {
     const { scale } = camera.value;
@@ -239,11 +455,11 @@ function move(event: MouseEvent) {
     camera.value = { scale, left: dragging.left - (event.clientX - dragging.x) / scale, top: dragging.top + (event.clientY - dragging.y) / scale };
     return;
   }
-  if (!view) return;
+  if (!opened.value) return;
   const [x, y] = at(event);
   pointer.value = [x / perMicron, y / perMicron];
-  const found = JSON.parse(view.at(x, y)) as Named[];
-  if (found[0]?.name !== here.value[0]?.name || found.length !== here.value.length) here.value = found;
+  pointing = [x, y];
+  void look();
 }
 function up() {
   dragging = null;
@@ -251,6 +467,7 @@ function up() {
 function leave() {
   dragging = null;
   pointer.value = null;
+  pointing = null;
   if (here.value.length) here.value = [];
 }
 function wheel(event: WheelEvent) {
@@ -262,6 +479,18 @@ function wheel(event: WheelEvent) {
   camera.value = { scale: next, left: x - (x - left) * (scale / next), top: y + (top - y) * (scale / next) };
 }
 
+// A layer raised into solids, as much of it as the 2D view shows.
+const solidOf = async (index: number) => (await ask({ kind: "solid", index, view: [...area3d.value] as Rect, perPixel: perPixel3d })).solid!;
+
+// The layers shown with polygons on them, and the whole chip's polygons
+// on them, as KLayout counts them.
+const drawn = computed(() => {
+  let count = { layers: 0, polygons: 0, inView: inView.value.polygons, boxes: inView.value.boxes };
+  layers.value.forEach((layer, index) => {
+    if (shown.value[index] && layer.polygons > 0) count = { ...count, layers: count.layers + 1, polygons: count.polygons + layer.polygons };
+  });
+  return count;
+});
 const allShown = computed(() => shown.value.every(Boolean));
 const someShown = computed(() => shown.value.some(Boolean));
 // The heading's box: ticked, every layer shown; unticked, none; between,
@@ -274,13 +503,20 @@ watch(mode, async (next) => {
   if (next !== "2d") return;
   await nextTick();
   if (fitted) fit();
+  paintSnapshot();
   redraw();
 });
 
 let resize: ResizeObserver | null = null;
 onMounted(() => {
   void load();
-  resize = new ResizeObserver(() => (fitted ? fit() : redraw()));
+  resize = new ResizeObserver(() => {
+    if (fitted) fit();
+    else {
+      redraw();
+      void fetchView();
+    }
+  });
   if (box.value) resize.observe(box.value);
 });
 watch(
@@ -290,14 +526,15 @@ watch(
 onBeforeUnmount(() => {
   resize?.disconnect();
   cancelAnimationFrame(frame);
-  view?.free();
-  view = null;
+  reading += 1;
+  worker?.terminate();
+  worker = null;
   if (picture.value) URL.revokeObjectURL(picture.value);
 });
 </script>
 
 <template>
-  <div id="flow-layout" class="layout" :data-state="state" :data-layers="layers.length" :data-drawn-layers="drawn.layers" :data-drawn-polygons="drawn.polygons" :data-here="here[0]?.name ?? ''">
+  <div id="flow-layout" class="layout" :data-state="state" :data-layers="layers.length" :data-drawn-layers="drawn.layers" :data-drawn-polygons="drawn.polygons" :data-in-view="drawn.inView" :data-boxes="drawn.boxes" :data-here="here[0]?.name ?? ''">
     <aside class="layers">
       <div class="row">
         <strong>Layers</strong>
@@ -337,7 +574,7 @@ onBeforeUnmount(() => {
         <span v-if="state === 'loading'" class="dim">reading the GDS…</span>
         <span v-else-if="state === 'none'" class="dim">This run has no GDS.</span>
         <span v-else-if="state === 'broken'" id="flow-layout-problem" class="bad">{{ problem }}</span>
-        <span v-else class="dim">{{ drawn.polygons }} polygons on {{ drawn.layers }} layers</span>
+        <span v-else class="dim" :title="`of them, ${drawn.inView} in the view; ${drawn.boxes} cells too small to see drawn as their boxes`">{{ drawn.polygons }} polygons on {{ drawn.layers }} layers<template v-if="drawn.boxes"> · {{ drawn.boxes }} cells as boxes</template></span>
         <span v-if="defSaid" class="dim">· DEF: {{ defSaid.components }} components, {{ defSaid.pins }} pins<template v-if="defSaid.missing.length">, <span class="bad">{{ defSaid.missing.length }} not in the GDS</span></template></span>
         <span class="spacer" />
         <span id="flow-here">
@@ -348,7 +585,7 @@ onBeforeUnmount(() => {
         <span v-if="pointer" class="dim">{{ pointer[0].toFixed(3) }}, {{ pointer[1].toFixed(3) }} µm</span>
       </div>
       <div class="views">
-        <Layout3d v-if="mode === '3d' && viewRef" :view="viewRef" :layers="layers" :shown="shown" :bounds="boundsRef" :per-micron="perMicron" />
+        <Layout3d v-if="mode === '3d' && opened" :solid-of="solidOf" :layers="layers" :shown="shown" :bounds="area3d" :per-micron="perMicron" />
         <div v-show="mode === '2d'" ref="box" class="canvas">
           <canvas ref="canvas" @mousedown="down" @mousemove="move" @mouseup="up" @mouseleave="leave" @wheel.prevent="wheel" @dblclick="fit" />
         </div>

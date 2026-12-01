@@ -12,7 +12,7 @@ pub type Spec = (u16, u16);
 
 /// A cell's element, as read.
 #[derive(Clone, Debug)]
-enum Element {
+pub(crate) enum Element {
     /// A polygon: a boundary, or a box (drawn the same).
     Polygon { spec: Spec, points: Vec<(i32, i32)> },
     Path {
@@ -38,19 +38,19 @@ enum Element {
 /// How a cell, or a text, is placed: mirrored in x first, then scaled,
 /// then turned (degrees, anticlockwise), then moved.
 #[derive(Clone, Copy, Debug, Default)]
-struct Place {
-    mirror: bool,
-    scale: Option<f64>,
-    angle: f64,
-    at: (i32, i32),
+pub(crate) struct Place {
+    pub(crate) mirror: bool,
+    pub(crate) scale: Option<f64>,
+    pub(crate) angle: f64,
+    pub(crate) at: (i32, i32),
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Array {
-    columns: i32,
-    rows: i32,
-    column_end: (i32, i32),
-    row_end: (i32, i32),
+pub(crate) struct Array {
+    pub(crate) columns: i32,
+    pub(crate) rows: i32,
+    pub(crate) column_end: (i32, i32),
+    pub(crate) row_end: (i32, i32),
 }
 
 /// An affine map, `(x, y)` to `(a x + b y + e, c x + d y + f)`.
@@ -74,7 +74,7 @@ impl Transform {
         f: 0.0,
     };
 
-    fn of(place: &Place, at: (f64, f64)) -> Self {
+    pub(crate) fn of(place: &Place, at: (f64, f64)) -> Self {
         let scale = place.scale.unwrap_or(1.0);
         let (sin, cos) = place.angle.to_radians().sin_cos();
         // Whole quarter turns kept exact.
@@ -109,6 +109,23 @@ impl Transform {
         }
     }
 
+    /// What undoes it; the identity if nothing can (a scale of nought).
+    pub fn inverse(&self) -> Self {
+        let det = self.a * self.d - self.b * self.c;
+        if det == 0.0 {
+            return Self::IDENTITY;
+        }
+        let (a, b, c, d) = (self.d / det, -self.b / det, -self.c / det, self.a / det);
+        Self {
+            a,
+            b,
+            c,
+            d,
+            e: -(a * self.e + b * self.f),
+            f: -(c * self.e + d * self.f),
+        }
+    }
+
     pub fn apply(&self, (x, y): (f64, f64)) -> (f64, f64) {
         (
             self.a * x + self.b * y + self.e,
@@ -116,7 +133,7 @@ impl Transform {
         )
     }
 
-    fn point(&self, (x, y): (i32, i32)) -> (i32, i32) {
+    pub(crate) fn point(&self, (x, y): (i32, i32)) -> (i32, i32) {
         let (x, y) = self.apply((f64::from(x), f64::from(y)));
         (x.round() as i32, y.round() as i32)
     }
@@ -128,7 +145,7 @@ pub struct Library {
     pub name: String,
     /// A database unit, in metres (1e-9 for sky130: a nanometre).
     pub unit: f64,
-    cells: BTreeMap<String, Vec<Element>>,
+    pub(crate) cells: BTreeMap<String, Vec<Element>>,
 }
 
 /// A shape placed in the top cell.
@@ -155,7 +172,7 @@ impl Shapes {
 
     /// A polygon added, turned anticlockwise if it was not, so that
     /// polygons overlapping fill as one under the non-zero rule.
-    fn push(&mut self, mut points: Vec<(i32, i32)>) {
+    pub(crate) fn push(&mut self, mut points: Vec<(i32, i32)>) {
         if points.len() > 1 && points.first() == points.last() {
             points.pop();
         }
