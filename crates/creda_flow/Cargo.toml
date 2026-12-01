@@ -22,3 +22,8 @@ rcgen = { workspace = true, features = ["crypto", "pem", "ring"] }
 
 [lints]
 workspace = true
+
+# Against a server: the client is what they test.
+[[test]]
+name = "server"
+required-features = ["client"]
