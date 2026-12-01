@@ -1956,7 +1956,7 @@ mod tests {
         project.pointer_down(300.0, 300.0, 0, false);
         project.pointer_up(300.0, 300.0);
         let properties = json(&project.properties());
-        assert_eq!(properties["title"], "instance nor1");
+        assert_eq!(properties["title"], "instance nor_0");
         let inputs = properties["fields"]
             .as_array()
             .unwrap()

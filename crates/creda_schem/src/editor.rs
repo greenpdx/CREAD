@@ -677,6 +677,17 @@ impl Editor {
         fresh_id(kind, &mut self.seed, &taken)
     }
 
+    /// An instance's name, as it is when it is placed: what it is an
+    /// instance of, `_`, and the first number from 0 that nothing in
+    /// `taken` has, as `alu_0`. The Verilog names its instance so.
+    fn instance_name<'a>(of: &str, taken: impl Iterator<Item = &'a str>) -> String {
+        let taken: BTreeSet<&str> = taken.collect();
+        (0..)
+            .map(|number| format!("{of}_{number}"))
+            .find(|name| !taken.contains(name.as_str()))
+            .expect("a number is free")
+    }
+
     /// A name that nothing in `taken` has: `stem` and the first number
     /// that makes it new.
     fn new_name<'a>(stem: &str, taken: impl Iterator<Item = &'a str>) -> String {
@@ -858,7 +869,8 @@ impl Editor {
             .instances
             .iter()
             .map(|(instance, place)| {
-                let name = Self::new_name(&instance.of, instance_names.iter().map(String::as_str));
+                let name =
+                    Self::instance_name(&instance.of, instance_names.iter().map(String::as_str));
                 instance_names.push(name.clone());
                 let instance = Instance {
                     id: ids[&instance.id].clone(),
@@ -996,7 +1008,7 @@ impl Editor {
             return;
         }
         let id = self.new_id('u', &[]);
-        let name = Self::new_name(
+        let name = Self::instance_name(
             &of,
             self.module()
                 .instances
@@ -2424,8 +2436,8 @@ impl Editor {
             false => stem,
             true => Self::new_name(&format!("{stem}_"), taken.into_iter()),
         };
-        let instance_name = Self::new_name(
-            "tap",
+        let instance_name = Self::instance_name(
+            "slice",
             module.instances.iter().map(|each| each.name.as_str()),
         );
         // Rows where nothing is put down already.
@@ -2564,7 +2576,7 @@ impl Editor {
             ));
             return false;
         }
-        let instance_name = Self::new_name(
+        let instance_name = Self::instance_name(
             "join",
             module.instances.iter().map(|each| each.name.as_str()),
         );

@@ -442,7 +442,12 @@ fn verilog_writes_the_drawing() {
         out.contains("module counter #(parameter WIDTH = 8) (\n"),
         "{out}"
     );
-    assert!(out.contains("  always @(posedge clk)\n"), "{out}");
+    // Its register a module of its own, the counter an instance of it.
+    assert!(out.contains("  always @(posedge CLK)\n"), "{out}");
+    assert!(
+        out.contains("  creda_reg #(.WIDTH(WIDTH), .RESET_VALUE(0)) count (\n"),
+        "{out}"
+    );
     let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("counter_written.v");
     let (ok, written, err) = creda(&[
         "verilog",

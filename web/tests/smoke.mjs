@@ -218,14 +218,14 @@ try {
   await press(30, 20);
   // It is put down once, and is then what is selected.
   expect("after placing", [(await status()).tool, (await status()).instances, (await status()).selection.length], ["select", 5, 1]);
-  expect("the panel is about it", await page.textContent("#properties h2"), "instance not1");
+  expect("the panel is about it", await page.textContent("#properties h2"), "instance not_0");
   expect("inside the inverter", await pixel(30, 20.4), BODY);
 
   // Draw a wire from its output into the open, with W and a drag.
   await page.keyboard.press("w");
   await page.mouse.move(...(await point(32.2, 20.1)));
   await settled();
-  expect("the pin under the pointer", (await status()).hover, "not1.Y");
+  expect("the pin under the pointer", (await status()).hover, "not_0.Y");
   await page.mouse.down();
   await page.mouse.move(...(await point(34, 20)), { steps: 3 });
   await page.mouse.move(...(await point(36, 20)), { steps: 3 });
@@ -321,7 +321,7 @@ try {
   carried = "not";
   await press(30, 22);
   await page.waitForSelector("#sim-error", { timeout: 5000 }).catch(() => {});
-  expect("not a circuit, said in the panel", await texts("#sim-error"), ["module `counter`: instance `not1`: input pin `A` is not connected"]);
+  expect("not a circuit, said in the panel", await texts("#sim-error"), ["module `counter`: instance `not_0`: input pin `A` is not connected"]);
   expect("and no values are on the sheet", await pixel(10.5, 12), WIRE);
   await page.keyboard.press("Control+z");
   await timeIs(0);

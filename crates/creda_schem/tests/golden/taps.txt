@@ -10,17 +10,17 @@ line bus 320,233.03 320,200
 line bus 320,200 386.06,200
 line bus 452.13,183.48 551.23,183.48
 rect body 206.04,154.58 29.73x24.77
-text name 220.9,146.32 center 11.56 "tap2"
+text name 220.9,146.32 center 11.56 "slice_1"
 text value 220.9,166.97 center 8.26 "[3]"
 line pin 187.87,166.97 206.04,166.97
 line pin 253.94,166.97 235.77,166.97
 rect body 206.04,220.65 29.73x24.77
-text name 220.9,212.39 center 11.56 "tap1"
+text name 220.9,212.39 center 11.56 "slice_0"
 text value 220.9,233.03 center 8.26 "[7:4]"
 line pin 187.87,233.03 206.04,233.03
 line pin 253.94,233.03 235.77,233.03
 rect body 404.23,171.1 29.73x41.29
-text name 419.1,162.84 center 11.56 "join1"
+text name 419.1,162.84 center 11.56 "join_0"
 text value 419.1,191.74 center 8.26 "[4:0]"
 line pin 386.06,183.48 404.23,183.48
 text pin-name 388.54,178.53 start 7.43 "A"

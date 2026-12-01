@@ -323,7 +323,7 @@ fn the_place_tool_puts_down_instances() {
         .collect();
     let new = placed
         .iter()
-        .find(|instance| instance.name == "add1")
+        .find(|instance| instance.name == "add_0")
         .expect("named after its block");
     assert_eq!(
         place_of(&editor, &new.id),
@@ -413,7 +413,7 @@ fn the_place_tool_puts_down_instances() {
         .module()
         .instances
         .iter()
-        .find(|instance| instance.name == "add2")
+        .find(|instance| instance.name == "add_1")
         .unwrap();
     assert_eq!(place_of(&editor, &second.id.clone()), Some((41, 23, 90)));
     // Each is one step.
@@ -425,7 +425,7 @@ fn the_place_tool_puts_down_instances() {
     click(&mut editor, at(24.0, 8.0));
     assert_eq!(
         editor.message(),
-        Some("a wire of `clk` reaches not1.A at (22, 8), which is not connected")
+        Some("a wire of `clk` reaches not_0.A at (22, 8), which is not connected")
     );
     assert_eq!(editor.module().instances.len(), 5);
 
@@ -464,7 +464,7 @@ fn a_wire_connects_what_it_joins() {
 
     // From an open pin to a wire: the pin joins the wire's net.
     editor.pointer_move(at(28.3, 3.2).0, at(28.3, 3.2).1);
-    assert_eq!(editor.status().hover.as_deref(), Some("not1.A"));
+    assert_eq!(editor.status().hover.as_deref(), Some("not_0.A"));
     assert_eq!(count(&editor.items(), Style::Hover), 1);
     click(&mut editor, at(28.3, 3.2));
     assert!(editor.status().wiring);
@@ -502,7 +502,7 @@ fn a_wire_connects_what_it_joins() {
     click(&mut editor, at(20.0, 3.9));
     assert!(!editor.status().wiring);
     assert_eq!(editor.message(), None);
-    assert_eq!(named(&editor, "not1").conn["A"], "p_q");
+    assert_eq!(named(&editor, "not_0").conn["A"], "p_q");
     let wire = editor
         .module()
         .geometry
@@ -537,8 +537,8 @@ fn a_wire_connects_what_it_joins() {
     assert_eq!(net.width, Expr::Int(1));
     assert_eq!(
         (
-            &named(&editor, "not1").conn["Y"],
-            &named(&editor, "not2").conn["A"]
+            &named(&editor, "not_0").conn["Y"],
+            &named(&editor, "not_1").conn["A"]
         ),
         (&net.id, &net.id)
     );
@@ -555,11 +555,11 @@ fn a_wire_connects_what_it_joins() {
     // Each wire is one step, connections and all.
     editor.undo();
     assert!(
-        !named(&editor, "not1").conn.contains_key("Y")
+        !named(&editor, "not_0").conn.contains_key("Y")
             && editor.module().nets.iter().all(|net| net.name != "n1")
     );
     editor.undo();
-    assert!(named(&editor, "not1").conn.is_empty());
+    assert!(named(&editor, "not_0").conn.is_empty());
     assert_eq!(
         disagreements(editor.module(), &LibrarySymbols),
         Vec::<String>::new()
@@ -573,8 +573,8 @@ fn a_wire_between_two_nets_makes_them_one() {
     drag(&mut editor, at(32.0, 3.0), at(34.0, 3.0));
     drag(&mut editor, at(38.0, 3.0), at(36.0, 3.0));
     let (first, second) = (
-        named(&editor, "not1").conn["Y"].clone(),
-        named(&editor, "not2").conn["A"].clone(),
+        named(&editor, "not_0").conn["Y"].clone(),
+        named(&editor, "not_1").conn["A"].clone(),
     );
     assert_ne!(first, second);
     assert_eq!(editor.module().nets.len(), 4);
@@ -585,12 +585,12 @@ fn a_wire_between_two_nets_makes_them_one() {
     assert!(!editor.status().wiring);
     let module = editor.module();
     assert_eq!(module.nets.len(), 3, "the second was absorbed");
-    assert_eq!(named(&editor, "not2").conn["A"], first);
+    assert_eq!(named(&editor, "not_1").conn["A"], first);
     assert!(module.geometry.wires.iter().all(|wire| wire.net != second));
     assert_eq!(dangling_ends(module, &LibrarySymbols), []);
     assert_eq!(unrouted(module, &LibrarySymbols), []);
     editor.undo();
-    assert_eq!(named(&editor, "not2").conn["A"], second);
+    assert_eq!(named(&editor, "not_1").conn["A"], second);
     editor.redo();
 
     // A net joined to a port becomes the port: down onto the wire of `q`.
@@ -599,8 +599,8 @@ fn a_wire_between_two_nets_makes_them_one() {
     assert_eq!(editor.message(), None);
     assert_eq!(
         (
-            named(&editor, "not1").conn["Y"].as_str(),
-            named(&editor, "not2").conn["A"].as_str()
+            named(&editor, "not_0").conn["Y"].as_str(),
+            named(&editor, "not_1").conn["A"].as_str()
         ),
         ("p_q", "p_q")
     );
@@ -633,7 +633,7 @@ fn a_wire_may_end_in_the_open() {
     // A drag from a pin, let go in the open.
     drag(&mut editor, at(32.0, 3.0), at(35.0, 3.0));
     assert!(!editor.status().wiring);
-    let net = named(&editor, "not1").conn["Y"].clone();
+    let net = named(&editor, "not_0").conn["Y"].clone();
     assert_eq!(
         dangling_ends(editor.module(), &LibrarySymbols)
             .iter()
@@ -1335,7 +1335,7 @@ fn copied_and_pasted_at_the_pointer() {
             .clone()
     };
     let (one, inc) = (new("const"), new("add"));
-    assert_eq!((one.name.as_str(), inc.name.as_str()), ("const1", "add1"));
+    assert_eq!((one.name.as_str(), inc.name.as_str()), ("const_0", "add_0"));
     assert_eq!(
         one.params,
         before

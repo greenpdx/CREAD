@@ -50,7 +50,7 @@ fn a_tap_takes_some_of_the_bits_of_a_bus() {
         .iter()
         .find(|each| each.of == "slice")
         .unwrap();
-    assert_eq!(tap.name, "tap1");
+    assert_eq!(tap.name, "slice_0");
     let params: Vec<String> = tap
         .params
         .iter()
@@ -101,8 +101,8 @@ fn a_tap_takes_some_of_the_bits_of_a_bus() {
             .find(|place| place.of == instance.id);
         place.map(|place| (place.x, place.y)).unwrap()
     };
-    assert_eq!(place("tap1").0, place("tap2").0);
-    assert!(place("tap2").1 > place("tap1").1);
+    assert_eq!(place("slice_0").0, place("slice_1").0);
+    assert!(place("slice_1").1 > place("slice_0").1);
     assert_eq!(lowered(module), Ok(6));
     // The same bits again are another tap and another net.
     assert!(editor.set("p_q", "tap", "7:4"));
@@ -146,7 +146,7 @@ fn a_tap_that_cannot_be_says_why() {
     assert!(editor.set("", "default:WIDTH", "4"));
     assert_eq!(
         lowered(editor.module()).unwrap_err(),
-        "module `counter`: instance `tap1`: bits 7 to 4 are past the end of its input, which is 4 bits wide"
+        "module `counter`: instance `slice_0`: bits 7 to 4 are past the end of its input, which is 4 bits wide"
     );
 }
 

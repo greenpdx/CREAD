@@ -324,7 +324,7 @@ fn a_module_of_the_project_is_a_part() {
     let instance = &editor.module().instances[0];
     assert_eq!(
         (instance.name.as_str(), instance.of.as_str()),
-        ("counter1", "counter")
+        ("counter_0", "counter")
     );
     let id = instance.id.clone();
 
@@ -379,7 +379,7 @@ fn a_module_of_the_project_is_a_part() {
     let now = texts(&editor);
     assert!(
         now.contains(
-            &"instance `counter1` is of `counter`, which is not a block or a module of the project"
+            &"instance `counter_0` is of `counter`, which is not a block or a module of the project"
                 .to_owned()
         ),
         "{now:?}"

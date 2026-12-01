@@ -1,9 +1,12 @@
-//! A project's drawn modules written as Verilog a person would write: a
-//! module's ports and wires by their names, an `assign` for each gate
-//! and operator, an `always` for each register, a memory as an array, a
-//! state machine as a `case`, and the modules it places as instances.
-//! Parameters stay parameters. A Verilog block is its own source, as it
-//! was imported.
+//! A project's drawn modules written as Verilog a person would write,
+//! part for part as the drawing is: a module's ports and wires by their
+//! names, and everything it places an instance, by the instance's name.
+//! Each block of the library it places is a module of its own, written
+//! once for each way it is set: an `assign` for a gate or an operator,
+//! an `always` for a register, a memory as an array. A state machine is
+//! a `case`. Parameters stay parameters: a block's width is a parameter
+//! of its module, given by the instance. A Verilog block is its own
+//! source, as it was imported.
 //!
 //! What is written means what the drawing does: each block as its cells
 //! in `lower` do (a carry out of the top, a zero past a multiplexer's
@@ -17,14 +20,22 @@ use crate::cond::{Binary, Cond, Unary};
 use crate::expr::Expr;
 use crate::fsm::{Fsm, ResetKind};
 use crate::library::{self, ALU_OPS, GATES, LETTERS, OUTS};
-use crate::model::{Dir, Instance, Module, Project};
+use crate::model::{Dir, Instance, Module, ParamDef, Port, Project};
+
+/// The parameters of a block that shape what its Verilog is (how many
+/// inputs, which edge, signed or not), not only how wide: a module of the
+/// block is written for each set of their values, the rest are its
+/// parameters.
+const SHAPES: [&str; 5] = ["FALLING", "ASYNC", "READ", "OPS", "SIGNED"];
 
 /// The project as Verilog: the top and every module it uses, each once,
 /// those it places before it.
+/// The modules of the library's blocks it places come first, each once.
 pub fn write(project: &Project) -> Result<String, String> {
     let mut order = Vec::new();
     used(project, &project.top, &mut order, &mut Vec::new())?;
-    let mut out = String::new();
+    let mut modules = String::new();
+    let mut blocks = BTreeMap::new();
     let mut sources = BTreeSet::new();
     for name in &order {
         // A Verilog block's source once, however many blocks are of it.
@@ -36,9 +47,17 @@ pub fn write(project: &Project) -> Result<String, String> {
         {
             continue;
         }
-        out.push_str(&write_module(project, name)?);
+        let (text, used) = written(project, name)?;
+        blocks.extend(used);
+        modules.push_str(&text);
+        modules.push('\n');
+    }
+    let mut out = String::new();
+    for text in blocks.values() {
+        out.push_str(text);
         out.push('\n');
     }
+    out.push_str(&modules);
     format(&out)
 }
 
@@ -62,8 +81,20 @@ fn block_made(imported: &crate::verilog::Imported) -> (String, Vec<(String, u64)
     (top, params)
 }
 
-/// One module of the project as Verilog, alone.
+/// One module of the project as Verilog, alone: the modules of the blocks
+/// it places are [`block_modules`].
 pub fn write_module(project: &Project, name: &str) -> Result<String, String> {
+    written(project, name).map(|(text, _)| text)
+}
+
+/// The modules of the library's blocks a module of the project places,
+/// by name, as Verilog.
+pub fn block_modules(project: &Project, name: &str) -> Result<BTreeMap<String, String>, String> {
+    written(project, name).map(|(_, blocks)| blocks)
+}
+
+/// A module as Verilog, and the modules of the blocks it places.
+fn written(project: &Project, name: &str) -> Result<(String, BTreeMap<String, String>), String> {
     let module = project
         .modules
         .get(name)
@@ -74,11 +105,18 @@ pub fn write_module(project: &Project, name: &str) -> Result<String, String> {
                 "`{name}` is a Verilog block whose Verilog is not kept with it"
             ));
         }
-        return Ok(imported.source.clone());
+        return Ok((imported.source.clone(), BTreeMap::new()));
     }
-    let text = Writer::new(project, module).module()?;
-    creda_verilog::format(&format!("{name}.v"), &text)
-        .map_err(|error| format!("what was written is not Verilog: {error}"))
+    let (text, blocks) = Writer::new(project, module).module()?;
+    let laid = |name: &str, text: &str| {
+        creda_verilog::format(&format!("{name}.v"), text)
+            .map_err(|error| format!("what was written is not Verilog: {error}"))
+    };
+    let blocks = blocks
+        .iter()
+        .map(|(name, text)| Ok((name.clone(), laid(name, text)?)))
+        .collect::<Result<_, String>>()?;
+    Ok((laid(name, &text)?, blocks))
 }
 
 /// In the one layout, and read back to be sure it is Verilog.
@@ -118,6 +156,18 @@ fn used(
     stack.pop();
     order.push(name.to_owned());
     Ok(())
+}
+
+/// Whether `expr` is written in the parameter `name`.
+fn mentions(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Int(_) => false,
+        Expr::Name(each) => each == name,
+        Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) => {
+            mentions(a, name) || mentions(b, name)
+        }
+        Expr::Clog2(a) => mentions(a, name),
+    }
 }
 
 /// A name as Verilog has it: escaped if it is not a plain one.
@@ -210,6 +260,13 @@ struct Writer<'a> {
     body: String,
     /// Declarations needed before the body: arrays, wide sums.
     decls: String,
+    /// Each block placed an instance of a module of its own, written
+    /// here by name; else written in the module's body itself.
+    structural: bool,
+    blocks: BTreeMap<String, String>,
+    /// Where a memory's contents are kept in the project, when this is
+    /// the module of one memory's block.
+    memory_path: Option<String>,
 }
 
 impl<'a> Writer<'a> {
@@ -235,10 +292,13 @@ impl<'a> Writer<'a> {
             regs: BTreeSet::new(),
             body: String::new(),
             decls: String::new(),
+            structural: true,
+            blocks: BTreeMap::new(),
+            memory_path: None,
         }
     }
 
-    fn module(mut self) -> Result<String, String> {
+    fn module(mut self) -> Result<(String, BTreeMap<String, String>), String> {
         if let Some(fsm) = &self.module.fsm {
             self.machine(fsm)?;
         } else {
@@ -313,10 +373,214 @@ impl<'a> Writer<'a> {
         out.push_str(&self.decls);
         out.push_str(&self.body);
         out.push_str("endmodule\n");
-        Ok(out)
+        Ok((out, self.blocks))
+    }
+
+    // ---- a block, as an instance of a module of it ----
+
+    /// A block of the library placed as an instance of a module of the
+    /// block, the module written if it is not yet: one for each way the
+    /// block is set (what shapes it, and which of its optional inputs are
+    /// connected), its width and the like its parameters. A memory with
+    /// contents has a module of its own.
+    fn structural(&mut self, instance: &Instance, block: &library::Block) -> Result<(), String> {
+        let shapes = |param: &str| {
+            SHAPES.contains(&param) || block.many.is_some_and(|(many, _, _)| many == param)
+        };
+        let contents = self.module.memories.get(&instance.id).cloned();
+        let mut shape: Vec<(String, u64)> = Vec::new();
+        for (param, _) in &block.params {
+            // A memory's contents are written for its width and depth.
+            if shapes(param) || contents.is_some() {
+                let mut value = self.value(instance, block, param)?;
+                if let Some((many, least, most)) = block.many
+                    && many == *param
+                {
+                    value = value.clamp(least, most);
+                }
+                shape.push(((*param).to_owned(), value));
+            }
+        }
+        let mut numbers: BTreeMap<String, u64> = block
+            .params
+            .iter()
+            .map(|(param, value)| ((*param).to_owned(), *value))
+            .collect();
+        numbers.extend(shape.iter().cloned());
+        let pins = block.pins_for(&numbers);
+        let left_out: Vec<&str> = pins
+            .iter()
+            .filter(|pin| pin.optional && !instance.conn.contains_key(pin.name))
+            .map(|pin| pin.name)
+            .collect();
+        let passed: Vec<(&str, u64)> = block
+            .params_for(&numbers)
+            .into_iter()
+            .filter(|(param, _)| !shape.iter().any(|(each, _)| each == param))
+            .collect();
+
+        // Its name: the block's, unless Verilog has that word, then how
+        // it is set where that is not as it comes.
+        // SystemVerilog keeps more words than Verilog does: `const` too.
+        let kept = |word: &str| {
+            creda_verilog::lex::is_keyword(word)
+                || [
+                    "const", "logic", "bit", "byte", "int", "type", "string", "enum", "struct",
+                    "union", "unique", "priority", "final", "alias",
+                ]
+                .contains(&word)
+        };
+        let mut name = match kept(block.name) {
+            true => format!("creda_{}", block.name),
+            false => block.name.to_owned(),
+        };
+        let plain = |text: &str| -> String {
+            text.chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect()
+        };
+        if contents.is_some() {
+            name = format!(
+                "{name}_{}_{}",
+                plain(&self.module.name),
+                plain(&instance.name)
+            );
+        } else {
+            for (param, value) in &shape {
+                let default = block
+                    .params
+                    .iter()
+                    .find(|(each, _)| each == param)
+                    .map(|(_, value)| *value);
+                if default != Some(*value) {
+                    name = format!("{name}_{}{value}", param.to_lowercase());
+                }
+            }
+        }
+        for pin in &left_out {
+            name = format!("{name}_no{}", pin.to_lowercase());
+        }
+
+        if !self.blocks.contains_key(&name) {
+            let ports: Vec<Port> = pins
+                .iter()
+                .filter(|pin| !left_out.contains(&pin.name))
+                .map(|pin| Port {
+                    id: format!("p_{}", pin.name),
+                    name: pin.name.to_owned(),
+                    dir: pin.dir,
+                    width: pin.width.clone(),
+                    side: Default::default(),
+                    show: Default::default(),
+                })
+                .collect();
+            let mut params: BTreeMap<String, Expr> = shape
+                .iter()
+                .map(|(param, value)| (param.clone(), Expr::Int(*value)))
+                .collect();
+            for (param, _) in &passed {
+                params.insert((*param).to_owned(), Expr::Name((*param).to_owned()));
+            }
+            let core = Instance {
+                id: "u_core".into(),
+                name: "core".into(),
+                of: block.name.to_owned(),
+                params,
+                conn: ports
+                    .iter()
+                    .map(|port| (port.name.clone(), port.id.clone()))
+                    .collect(),
+                note: String::new(),
+            };
+            let mut module = Module {
+                name: name.clone(),
+                note: format!("CReda's block `{}`: {}", block.name, block.summary),
+                // What it is set by that its pins' widths are written in
+                // (a decoder's outputs, a memory's width) is a parameter of
+                // it still, as it is set.
+                params: passed
+                    .iter()
+                    .map(|(param, value)| ((*param).to_owned(), *value))
+                    .chain(
+                        shape
+                            .iter()
+                            .filter(|(param, _)| {
+                                contents.is_some()
+                                    || pins.iter().any(|pin| mentions(&pin.width, param))
+                            })
+                            .cloned(),
+                    )
+                    .map(|(name, value)| ParamDef {
+                        name,
+                        default: Expr::Int(value),
+                    })
+                    .collect(),
+                ports,
+                instances: vec![core],
+                ..Module::default()
+            };
+            if let Some(text) = &contents {
+                module.memories.insert("u_core".into(), text.clone());
+            }
+            let mut writer = Writer::new(self.project, &module);
+            writer.structural = false;
+            if contents.is_some() {
+                writer.memory_path =
+                    Some(crate::file::memory_path(&self.module.name, &instance.name));
+            }
+            let (text, _) = writer.module()?;
+            self.blocks.insert(name.clone(), text);
+        }
+
+        for note in instance.note.lines().filter(|line| !line.trim().is_empty()) {
+            self.line(format!("// {}", note.trim()));
+        }
+        let given: Vec<String> = passed
+            .iter()
+            .map(|(param, _)| {
+                format!(
+                    ".{}({})",
+                    ident(param),
+                    expr(&self.param(instance, block, param))
+                )
+            })
+            .collect();
+        let given = match given.is_empty() {
+            true => String::new(),
+            false => format!(" #({})", given.join(", ")),
+        };
+        let conns: Vec<String> = pins
+            .iter()
+            .filter(|pin| !left_out.contains(&pin.name))
+            .map(|pin| {
+                format!(
+                    ".{}({})",
+                    ident(pin.name),
+                    self.on(instance, pin.name).unwrap_or_default()
+                )
+            })
+            .collect();
+        self.line(format!(
+            "{}{given} {} ({});",
+            ident(&name),
+            self.instance_name(instance),
+            conns.join(", ")
+        ));
+        Ok(())
     }
 
     // ---- an instance ----
+
+    /// An instance's name as written: its own, unless a port or a wire of
+    /// the module has it, which Verilog does not let them share: then
+    /// with `_i` after it.
+    fn instance_name(&self, instance: &Instance) -> String {
+        let taken = self.names.values().any(|name| *name == instance.name);
+        ident(&match taken {
+            true => format!("{}_i", instance.name),
+            false => instance.name.clone(),
+        })
+    }
 
     /// The signal on a pin, by its name, if the pin is connected.
     fn on(&self, instance: &Instance, pin: &str) -> Option<String> {
@@ -366,6 +630,9 @@ impl<'a> Writer<'a> {
         let Some(block) = library::block(&instance.of) else {
             return self.placed(instance);
         };
+        if self.structural {
+            return self.structural(instance, &block);
+        }
         let name = ident(&instance.name);
         let names = self.names.clone();
         let on = |pin: &str| {
@@ -701,7 +968,10 @@ impl<'a> Writer<'a> {
                 lines.push(format!("  {name}[{word}] = {text};"));
             }
             if !lines.is_empty() {
-                let path = crate::file::memory_path(&self.module.name, &instance.name);
+                let path = self
+                    .memory_path
+                    .clone()
+                    .unwrap_or_else(|| crate::file::memory_path(&self.module.name, &instance.name));
                 self.line(format!(
                     "// {path}\ninitial begin\n{}\nend",
                     lines.join("\n")
@@ -937,7 +1207,7 @@ impl<'a> Writer<'a> {
         }
         self.line(format!(
             "{text} {} ({});",
-            ident(&instance.name),
+            self.instance_name(instance),
             conns.join(", ")
         ));
         Ok(())
@@ -1280,28 +1550,67 @@ mod tests {
 
     #[test]
     fn the_counter_written() {
+        // Each block a module of its own, once, before the counter; the
+        // counter their instances by the drawing's names, its width given
+        // to each.
         let written = write(&counter()).unwrap();
+        let modules: Vec<&str> = written
+            .lines()
+            .filter_map(|line| line.strip_prefix("module "))
+            .map(|rest| rest.split([' ', '(']).next().unwrap())
+            .collect();
         assert_eq!(
-            written,
+            modules,
+            [
+                "add_nocin_nocout",
+                "creda_const",
+                "creda_reg",
+                "reduce_and",
+                "counter"
+            ]
+        );
+        assert!(
+            written.contains(
+                "module creda_reg #(parameter WIDTH = 1, parameter RESET_VALUE = 0) (\n\
+             \x20 input CLK,\n\
+             \x20 input [WIDTH-1:0] D,\n\
+             \x20 input EN,\n\
+             \x20 input RST,\n\
+             \x20 output reg [WIDTH-1:0] Q\n\
+             );\n\
+             \x20 always @(posedge CLK)\n\
+             \x20   if (RST)\n\
+             \x20     Q <= RESET_VALUE;\n\
+             \x20   else if (EN)\n\
+             \x20     Q <= D;\n\
+             endmodule\n"
+            ),
+            "{written}"
+        );
+        let counter = &written[written.find("// The counter").unwrap()..];
+        assert_eq!(
+            counter,
             "// The counter of tests/designs/counter, drawn from starter blocks. It must behave as that Verilog does.\n\
              module counter #(parameter WIDTH = 8) (\n\
              \x20 input clk,\n\
              \x20 input rst,\n\
              \x20 input en,\n\
-             \x20 output reg [WIDTH-1:0] q,\n\
+             \x20 output [WIDTH-1:0] q,\n\
              \x20 output wrap\n\
              );\n\
              \x20 wire [WIDTH-1:0] next;\n\
              \x20 wire [WIDTH-1:0] one;\n\
-             \x20 assign wrap = &q;\n\
-             \x20 assign next = q + one;\n\
-             \x20 assign one = 1;\n\
+             \x20 reduce_and #(.WIDTH(WIDTH)) all_ones (.A(q), .Y(wrap));\n\
+             \x20 add_nocin_nocout #(.WIDTH(WIDTH)) inc (.A(q), .B(one), .Y(next));\n\
+             \x20 creda_const #(.WIDTH(WIDTH), .VALUE(1)) step (.Y(one));\n\
              \x20 // reset wins over enable\n\
-             \x20 always @(posedge clk)\n\
-             \x20   if (rst)\n\
-             \x20     q <= 0;\n\
-             \x20   else if (en)\n\
-             \x20     q <= next;\n\
+             \x20 creda_reg #(.WIDTH(WIDTH), .RESET_VALUE(0)) count (\n\
+             \x20   .CLK(clk),\n\
+             \x20   .D(next),\n\
+             \x20   .EN(en),\n\
+             \x20   .RST(rst),\n\
+             \x20   .Q(q)\n\
+             \x20 );\n\
              endmodule\n\n"
         );
     }

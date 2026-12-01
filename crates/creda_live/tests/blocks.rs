@@ -169,6 +169,7 @@ fn verilog_of(
     project: &Project,
     ports: &[String],
     written: bool,
+    blocks: &mut BTreeMap<String, String>,
 ) -> String {
     if !written {
         return format!(
@@ -179,7 +180,29 @@ fn verilog_of(
     }
     let text = creda_schem::hdl::write_module(project, "one")
         .unwrap_or_else(|error| panic!("{}: {error}", case.what()));
-    let text = text.replacen("module one ", &format!("module c{number} "), 1);
+    let mut text = text.replacen("module one ", &format!("module c{number} "), 1);
+    // The modules of its blocks, each once among all the cases; one of the
+    // same name and other contents (a memory's) by a name of its own.
+    for (block, body) in creda_schem::hdl::block_modules(project, "one")
+        .unwrap_or_else(|error| panic!("{}: {error}", case.what()))
+    {
+        match blocks.get(&block) {
+            None => {
+                blocks.insert(block, body);
+            }
+            Some(same) if *same == body => {}
+            Some(_) => {
+                let renamed = format!("{block}_c{number}");
+                text = text.replace(&format!("{block} "), &format!("{renamed} "));
+                let body = body.replacen(
+                    &format!("module {block} "),
+                    &format!("module {renamed} "),
+                    1,
+                );
+                blocks.insert(renamed, body);
+            }
+        }
+    }
     match &case.memory {
         Some(contents) => {
             let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/blocks");
@@ -198,6 +221,7 @@ fn check(name: &str, cases: &[Case], vectors: usize, written: bool) -> usize {
     let mut rng = Rng(11);
     let mut ours = Vec::new();
     let (mut modules, mut bench) = (String::new(), String::from("module tb;\n"));
+    let mut blocks = BTreeMap::new();
     for (number, case) in cases.iter().enumerate() {
         let what = case.what();
         let project = module(case);
@@ -213,7 +237,15 @@ fn check(name: &str, cases: &[Case], vectors: usize, written: bool) -> usize {
             .map(|pin| port("input", pin))
             .chain(case.outs.iter().map(|pin| port("output", pin)))
             .collect();
-        modules.push_str(&verilog_of(name, number, case, &project, &ports, written));
+        modules.push_str(&verilog_of(
+            name,
+            number,
+            case,
+            &project,
+            &ports,
+            written,
+            &mut blocks,
+        ));
         let mut wiring = Vec::new();
         for (pin, width) in &case.ins {
             let pin = pin.to_lowercase();
@@ -260,7 +292,8 @@ fn check(name: &str, cases: &[Case], vectors: usize, written: bool) -> usize {
         bench.push_str("  end\n");
     }
     bench.push_str("endmodule\n");
-    let said = icarus(name, &format!("{modules}{bench}"));
+    let blocks: String = blocks.values().map(String::as_str).collect();
+    let said = icarus(name, &format!("{blocks}{modules}{bench}"));
     let mut theirs: Vec<&str> = said.lines().collect();
     let mut mine: Vec<&str> = ours.iter().map(String::as_str).collect();
     theirs.sort_unstable();
@@ -635,6 +668,7 @@ fn check_steps(name: &str, cases: &[Case], steps: usize, written: bool) -> usize
     let mut rng = Rng(29);
     let mut ours = Vec::new();
     let (mut modules, mut bench) = (String::new(), String::from("module tb;\n"));
+    let mut blocks = BTreeMap::new();
     for (number, case) in cases.iter().enumerate() {
         let what = case.what();
         let project = module(case);
@@ -649,7 +683,15 @@ fn check_steps(name: &str, cases: &[Case], steps: usize, written: bool) -> usize
             .map(|pin| port("input", pin))
             .chain(case.outs.iter().map(|pin| port("output", pin)))
             .collect();
-        modules.push_str(&verilog_of(name, number, case, &project, &ports, written));
+        modules.push_str(&verilog_of(
+            name,
+            number,
+            case,
+            &project,
+            &ports,
+            written,
+            &mut blocks,
+        ));
         let mut wiring = Vec::new();
         for (pin, width) in &case.ins {
             let pin = pin.to_lowercase();
@@ -711,7 +753,8 @@ fn check_steps(name: &str, cases: &[Case], steps: usize, written: bool) -> usize
     }
 
     bench.push_str("endmodule\n");
-    let said = icarus(name, &format!("{modules}{bench}"));
+    let blocks: String = blocks.values().map(String::as_str).collect();
+    let said = icarus(name, &format!("{blocks}{modules}{bench}"));
     let mut theirs: Vec<&str> = said.lines().collect();
     let mut mine: Vec<&str> = ours.iter().map(String::as_str).collect();
     theirs.sort_unstable();

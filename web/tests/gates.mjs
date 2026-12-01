@@ -129,7 +129,7 @@ try {
   await page.fill("#palette-search", "");
   await tool("select");
   await press(12, 6.5);
-  expect("a preset places the block it is, with its parameter set", [await trimmed("#properties h2"), await field("of"), await field("param:INPUTS")], [["instance nand1"], "nand", "3"]);
+  expect("a preset places the block it is, with its parameter set", [await trimmed("#properties h2"), await field("of"), await field("param:INPUTS")], [["instance nand_0"], "nand", "3"]);
   expect("its pins, by name, each on nothing yet", [await field("pin:A"), await field("pin:B"), await field("pin:C"), await field("pin:Y"), await field("pin:D")], ["", "", "", "", null]);
   await wire([[2, 5], [10, 5]]);
   await wire([[2, 7], [6, 7], [6, 6], [10, 6]]);
@@ -145,7 +145,7 @@ try {
   await set("param:INPUTS", "9");
   expect("nine is too many", await hint(), "a `nand` has from 2 to 8 inputs, not `9`");
   await set("param:INPUTS", "2");
-  expect("two would take away C, which is connected", [await hint(), await field("param:INPUTS")], ["`nand1.C` is connected, and a `nand` of 2 inputs has no `C`: clear `C` in its properties first", "5"]);
+  expect("two would take away C, which is connected", [await hint(), await field("param:INPUTS")], ["`nand_0.C` is connected, and a `nand` of 2 inputs has no `C`: clear `C` in its properties first", "5"]);
   await set("param:INPUTS", "3");
   expect("three again", [await field("param:INPUTS"), await field("pin:D")], ["3", null]);
   await page.click("#fit");

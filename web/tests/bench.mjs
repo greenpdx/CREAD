@@ -41,7 +41,9 @@ try {
   const page = await browser.newPage({ viewport: { width: 1400, height: 820 }, acceptDownloads: true });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+  // The Transform view, opened for Fit, asks for a LibreLane server that
+  // is not there: the browser says so, which is not the page's error.
+  page.on("console", (message) => message.type() === "error" && !/Failed to load resource/.test(message.text()) && errors.push(message.text()));
   let dialogs = 0;
   page.on("dialog", (dialog) => {
     dialogs += 1;
@@ -170,13 +172,26 @@ try {
   await until(() => Number(document.querySelector("#verilog-view")?.dataset.lines) > 0, null, "the Verilog shown");
   const numbers = await page.locator("#verilog-text .line .number").allTextContents();
   const shown = await page.locator("#verilog-text .line").evaluateAll((all) => all.map((line) => [...line.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("").replace(/\n$/, "")));
-  expect("shown: the counter, its register, its lines numbered", [numbers.slice(0, 3), shown.some((line) => line.includes("module counter #(parameter WIDTH = 8)")), shown.some((line) => line.includes("always @(posedge clk)"))], [["1", "2", "3"], true, true]);
+  expect("shown: the counter, its register an instance, its lines numbered", [numbers.slice(0, 3), shown.some((line) => line.includes("module counter #(parameter WIDTH = 8)")), shown.some((line) => line.includes("creda_reg #(.WIDTH(WIDTH), .RESET_VALUE(0)) count ("))], [["1", "2", "3"], true, true]);
+  expect("and its register's module", shown.some((line) => line.startsWith("module creda_reg ")), true);
   const [verilog] = await Promise.all([page.waitForEvent("download"), page.click("#verilog-save")]);
   expect("saved by the top's name", verilog.suggestedFilename(), "counter.v");
   const drawn = await readFile(await verilog.path(), "utf8");
   expect("what was shown, saved", drawn.replace(/\n$/, "").split("\n"), shown);
   await page.keyboard.press("Escape");
   await until(() => document.querySelector("#verilog-view") === null, null, "closed by Escape");
+
+  // Fit: the schematic again, out from under the Testbench, the Transform
+  // view and the Verilog; a run being simulated goes on.
+  const simulated = await page.locator("#sim").count();
+  await page.click("#verilog-toggle");
+  await page.click("#flow-toggle");
+  await until(() => document.querySelector("#flow") !== null && document.querySelector("#bench") !== null, null, "the Transform view over the sheet, the Testbench beside it");
+  await page.click("#fit");
+  await until(() => ["#flow", "#bench", "#verilog-view"].every((each) => document.querySelector(each) === null), null, "Fit: the schematic, nothing over it");
+  expect("the run goes on", await page.locator("#sim").count(), simulated);
+  await page.click("#bench-toggle");
+  await until(() => document.querySelector("#bench") !== null, null, "the Testbench open again");
 
   // The project's zip has it.
   const [zip] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);

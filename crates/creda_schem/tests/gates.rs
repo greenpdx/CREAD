@@ -161,7 +161,7 @@ fn a_pin_that_is_connected_is_not_taken_away() {
         assert!(!editor.set(&gate, "param:INPUTS", count));
         let said = editor.message().unwrap().to_owned();
         assert!(
-            said.starts_with(&format!("`and1.{pin}` is connected")),
+            said.starts_with(&format!("`and_0.{pin}` is connected")),
             "{said}"
         );
     }
@@ -200,7 +200,7 @@ fn a_pin_that_is_connected_is_not_taken_away() {
         editor
             .problems()
             .iter()
-            .all(|problem| !problem.text.contains("and1.E"))
+            .all(|problem| !problem.text.contains("and_0.E"))
     );
     assert_eq!(connected(&editor), ["A", "C"]);
     assert!(
@@ -214,7 +214,7 @@ fn a_pin_that_is_connected_is_not_taken_away() {
         editor
             .message()
             .unwrap()
-            .starts_with("`and1.C` is connected")
+            .starts_with("`and_0.C` is connected")
     );
     // And put on again, by the name of what it is to be on; a name
     // that is not there is refused.

@@ -514,9 +514,9 @@ const TAPS: &str = r#"Module(
     Port(id: "p_y", name: "y", dir: Out, width: 5),
   ],
   instances: [
-    Inst(id: "u_bit", name: "tap2", of: "slice", params: {"IN_WIDTH": "W", "OFFSET": 3, "WIDTH": 1}, conn: {"A": "p_q", "Y": "n_bit"}),
-    Inst(id: "u_high", name: "tap1", of: "slice", params: {"IN_WIDTH": "W", "OFFSET": "W - 4", "WIDTH": 4}, conn: {"A": "p_q", "Y": "n_high"}),
-    Inst(id: "u_join", name: "join1", of: "join", params: {"HIGH_WIDTH": 1, "LOW_WIDTH": 4}, conn: {"HIGH": "n_bit", "LOW": "n_high", "Y": "p_y"}),
+    Inst(id: "u_bit", name: "slice_1", of: "slice", params: {"IN_WIDTH": "W", "OFFSET": 3, "WIDTH": 1}, conn: {"A": "p_q", "Y": "n_bit"}),
+    Inst(id: "u_high", name: "slice_0", of: "slice", params: {"IN_WIDTH": "W", "OFFSET": "W - 4", "WIDTH": 4}, conn: {"A": "p_q", "Y": "n_high"}),
+    Inst(id: "u_join", name: "join_0", of: "join", params: {"HIGH_WIDTH": 1, "LOW_WIDTH": 4}, conn: {"HIGH": "n_bit", "LOW": "n_high", "Y": "p_y"}),
   ],
   nets: [
     Net(id: "n_bit", name: "q_3", width: 1),

@@ -89,7 +89,7 @@ try {
   for (const pin of ["A", "B", "C", "D", "Y"]) {
     pins.push(await field(`pin:${pin}`));
   }
-  expect("one joiner of four, the highest on the sheet its upper bits", [await title(), await field("param:INPUTS"), ...pins], ["instance join1", "4", "q_1_0", "q_3_2", "q_5_4", "q_7_6", "turned"]);
+  expect("one joiner of four, the highest on the sheet its upper bits", [await title(), await field("param:INPUTS"), ...pins], ["instance join_0", "4", "q_1_0", "q_3_2", "q_5_4", "q_7_6", "turned"]);
   expect("one more instance", (await status()).instances, 9);
   await page.click("#fit");
   await settled();

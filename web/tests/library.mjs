@@ -105,7 +105,7 @@ try {
 
   await tool("select");
   await press(12, 25.5);
-  expect("the instance", [await trimmed("#properties h2"), await field("of")], [["instance clock_divider1"], "clock_divider"]);
+  expect("the instance", [await trimmed("#properties h2"), await field("of")], [["instance clock_divider_0"], "clock_divider"]);
   await page.keyboard.press("Enter");
   await settled();
   expect("gone into", await where(), "clock_divider");

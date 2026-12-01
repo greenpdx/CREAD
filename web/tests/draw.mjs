@@ -315,13 +315,13 @@ try {
   await page.mouse.move(to[0] - 60, to[1] + 30, { steps: 4 });
   await page.mouse.move(to[0] - 6, to[1] + 5, { steps: 4 });
   await settled();
-  expect("row 2: the pin is marked before the button is let go", (await status()).hover, "not2.A");
+  expect("row 2: the pin is marked before the button is let go", (await status()).hover, "not_1.A");
   await shot("row2-zoomed-out");
   await page.mouse.up();
   await settled();
   const joined = await status();
   // All that is left to say is that the first inverter has no input.
-  expect("row 2: let go 8 pixels off, connected", [joined.wires, joined.nets, joined.message, await problems()], [10, 3, null, ["not yet a circuit: module `counter`: instance `not1`: input pin `A` is not connected"]]);
+  expect("row 2: let go 8 pixels off, connected", [joined.wires, joined.nets, joined.message, await problems()], [10, 3, null, ["not yet a circuit: module `counter`: instance `not_0`: input pin `A` is not connected"]]);
   const loose = await point(304, 100);
   await page.mouse.move(loose[0], loose[1]);
   await page.mouse.down();

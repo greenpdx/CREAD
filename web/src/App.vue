@@ -670,6 +670,20 @@ function act(what: "undo" | "redo" | "fit") {
   repaint();
 }
 
+/// Fit: the schematic on screen, out from under whatever is over it (the
+/// Transform view, the Testbench, the Verilog, the block designer), and
+/// all of it in view. A run being simulated goes on, its values on it.
+async function fit() {
+  flowOpen.value = false;
+  benchOpen.value = false;
+  verilogOpen.value = false;
+  designing.value = null;
+  // The sheet as wide as it is now that they are gone, then fitted.
+  await nextTick();
+  resize();
+  act("fit");
+}
+
 // ---- around the canvas ----
 
 function setField(field: Field, event: Event) {
@@ -1629,7 +1643,7 @@ onBeforeUnmount(() => {
     </nav>
     <button id="undo" type="button" title="Undo (Ctrl+Z)" :disabled="!status?.canUndo" @click="act('undo')">Undo</button>
     <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
-    <button id="fit" type="button" title="Show everything (F)" @click="act('fit')">Fit</button>
+    <button id="fit" type="button" title="The schematic, all of it in view (F): the Transform view, the Testbench and the Verilog closed" @click="fit">Fit</button>
     <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="Transform the design: into a chip on the LibreLane server, or onto an AWS F2 FPGA" @click="flowOpen = !flowOpen">Transform</button>
     <button id="bench-toggle" type="button" :class="{ on: benchOpen }" title="A testbench in Verilog: written, run on the top module, what it printed and what failed" @click="benchOpen = !benchOpen">Testbench</button>
     <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
