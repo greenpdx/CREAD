@@ -3,6 +3,10 @@
 A digital EDA tool in Rust: schematic capture, hybrid 4-state simulation and
 Verilog output, sized for RISC-V class designs. See `docs/system-plan.md`.
 
+[How CReda works](https://claude.ai/artifact/JbYNhZLtGh28kuGvtsydKN) explains the
+program as a whole: drawing, hierarchy, simulation, Verilog, the LibreLane and AWS
+FPGA flows, and how the code is put together.
+
 Each phase has its plan, and what was done, in `docs/`: the cell simulation core
 (phase 1), the schematic editor and its simulation (phases 2 to 5, with the block
 library), and state machines drawn as states and transitions, analysed, set out in
