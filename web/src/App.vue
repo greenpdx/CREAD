@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { Project, Wave, version } from "../pkg/creda_web.js";
+import AwsFpga from "./AwsFpga.vue";
 import Flow from "./Flow.vue";
 import { type BenchRun, type SimInput, type SimState, Simulator } from "./sim";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
@@ -100,6 +101,27 @@ const verilogInput = ref<HTMLInputElement | null>(null);
 // opens it on that server.
 const flowServer = new URLSearchParams(location.search).get("flow") ?? "";
 const flowOpen = ref(flowServer !== "");
+// Which of the Transform view's two: LibreLane's or the AWS FPGA's, the
+// one last open. `?aws=URL` opens the AWS FPGA view on that agent.
+const awsAgent = new URLSearchParams(location.search).get("aws") ?? "";
+// `?awspoll=MS`: how often the AWS view looks again, if not every 15 s.
+const awsPoll = Number(new URLSearchParams(location.search).get("awspoll")) || undefined;
+const transformKind = ref<"librelane" | "aws">(awsAgent !== "" ? "aws" : (() => {
+  try {
+    return localStorage.getItem("creda.transform") === "aws" ? "aws" : "librelane";
+  } catch {
+    return "librelane";
+  }
+})());
+if (awsAgent !== "") flowOpen.value = true;
+function transformTo(kind: "librelane" | "aws") {
+  transformKind.value = kind;
+  try {
+    localStorage.setItem("creda.transform", kind);
+  } catch {
+    // Not kept: LibreLane's next time.
+  }
+}
 // The project's Verilog, sent from the Flow view as a run's files: the
 // Verilog blocks of its `verilog/` folder, named as their files are.
 const projectVerilog = (): Record<string, string> => {
@@ -1577,12 +1599,13 @@ onBeforeUnmount(() => {
     <button id="undo" type="button" title="Undo (Ctrl+Z)" :disabled="!status?.canUndo" @click="act('undo')">Undo</button>
     <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
     <button id="fit" type="button" title="Show everything (F)" @click="act('fit')">Fit</button>
-    <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="Transform the design into a chip on the LibreLane server: its runs, their logs, results and files" @click="flowOpen = !flowOpen">Transform</button>
+    <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="Transform the design: into a chip on the LibreLane server, or onto an AWS F2 FPGA" @click="flowOpen = !flowOpen">Transform</button>
     <button id="bench-toggle" type="button" :class="{ on: benchOpen }" title="A testbench in Verilog: written, run on the top module, what it printed and what failed" @click="benchOpen = !benchOpen">Testbench</button>
     <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
   </header>
   <main>
-    <Flow v-if="flowOpen" :server="flowServer" :project-verilog="projectVerilog" @close="flowOpen = false" />
+    <Flow v-if="flowOpen && transformKind === 'librelane'" :server="flowServer" :project-verilog="projectVerilog" @close="flowOpen = false" @aws="transformTo('aws')" />
+    <AwsFpga v-if="flowOpen && transformKind === 'aws'" :agent="awsAgent" :poll="awsPoll" :project-verilog="projectVerilog" @close="flowOpen = false" @librelane="transformTo('librelane')" />
     <aside id="left">
       <section id="modules">
         <h2>Modules</h2>

@@ -143,7 +143,10 @@ cd /home
 rm -rf creda-build && mkdir creda-build && cd creda-build
 git clone --quiet --depth 1 --branch {hdk} https://github.com/aws/aws-fpga.git
 cd aws-fpga
+set +e
 source hdk_setup.sh
+set -e
+[ -n "${{HDK_DIR:-}}" ] || finish failed "the HDK did not set up"
 cd hdk/cl/examples
 put $S3/cl.tar.gz cl.tar.gz
 mkdir creda && tar -xzf cl.tar.gz -C creda

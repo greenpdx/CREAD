@@ -753,6 +753,12 @@ fn web() -> Result<()> {
     run(Command::new("node").arg("tests/alu.mjs").current_dir(&app))?;
     println!("web: the Flow view against a stand-in LibreLane server, in a browser");
     run(Command::new("node").arg("tests/flow.mjs").current_dir(&app))?;
+    println!("web: the AWS FPGA view against the real agent, AWS and the F2 stood in for");
+    run(cargo().args(["build", "--quiet", "--release", "--package", "creda_cli"]))?;
+    run(Command::new("node")
+        .arg("tests/aws.mjs")
+        .env("CREDA_BIN", root.join("target/release/creda"))
+        .current_dir(&app))?;
     println!("web: a memory and its file in a browser");
     run(Command::new("node")
         .arg("tests/memory.mjs")

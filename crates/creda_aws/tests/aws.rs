@@ -9,113 +9,22 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use creda_aws::{Config, ROLE, build, doctor, follow, runs, setup, status};
+use creda_aws::{
+    Config, GROUP, ROLE, build, doctor, follow, runs, session_open, session_start, session_stop,
+    sessions, setup, status,
+};
+use creda_fpga::drive::{INSTANCE_PROGRAM, words_of};
+
+/// The agent's address, as setup is told it.
+const FROM: &str = "203.0.113.7/32";
 use serde_json::{Value, json};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-const STAND_IN: &str = r#"#!/usr/bin/env python3
-import json, os, shutil, sys
-W = os.environ["CREDA_AWS_WORLD"]
-args = sys.argv[1:]
-def take(option):
-    if option in args:
-        at = args.index(option)
-        value = args[at + 1]
-        del args[at:at + 2]
-        return value
-region, output, profile = take("--region"), take("--output"), take("--profile")
-open(os.path.join(W, "calls.log"), "a").write(json.dumps([region] + args) + "\n")
-world = json.load(open(os.path.join(W, "world.json")))
-def save():
-    json.dump(world, open(os.path.join(W, "world.json"), "w"))
-def arg(name):
-    return args[args.index(name) + 1] if name in args else None
-def no(message, code=254):
-    sys.stderr.write(message + "\n")
-    sys.exit(code)
-def say(value):
-    print(json.dumps(value))
-def s3(url):
-    bucket, _, key = url[5:].partition("/")
-    return bucket, key, os.path.join(W, "s3", bucket, key)
-service, op = args[0], (args[1] if len(args) > 1 else "")
-if service == "sts":
-    if world.get("no_credentials"):
-        no("Unable to locate credentials. You can configure credentials by running \"aws configure\".")
-    say({"Account": world["account"], "Arn": "arn:aws:iam::%s:user/creda" % world["account"]})
-elif op == "head-bucket":
-    say({}) if arg("--bucket") in world["buckets"] else no("An error occurred (404) when calling the HeadBucket operation: Not Found")
-elif op == "create-bucket":
-    world["buckets"].append(arg("--bucket"))
-    world.setdefault("constraints", {})[arg("--bucket")] = arg("--create-bucket-configuration")
-    save()
-    say({"Location": "/" + arg("--bucket")})
-elif op == "put-public-access-block":
-    world.setdefault("closed", []).append(arg("--bucket"))
-    save()
-elif op == "get-role":
-    say({"Role": {"RoleName": arg("--role-name")}}) if arg("--role-name") in world["roles"] else no("An error occurred (NoSuchEntity) when calling the GetRole operation")
-elif op == "create-role":
-    world["roles"].append(arg("--role-name"))
-    world.setdefault("trust", {})[arg("--role-name")] = json.loads(arg("--assume-role-policy-document"))
-    save()
-    say({"Role": {}})
-elif op == "put-role-policy":
-    world.setdefault("policies", {})[arg("--role-name")] = json.loads(arg("--policy-document"))
-    save()
-elif op == "get-instance-profile":
-    name = arg("--instance-profile-name")
-    if name in world["profiles"]:
-        say({"InstanceProfile": {"Roles": [{"RoleName": role} for role in world["profiles"][name]]}})
-    else:
-        no("An error occurred (NoSuchEntity) when calling the GetInstanceProfile operation")
-elif op == "create-instance-profile":
-    world["profiles"][arg("--instance-profile-name")] = []
-    save()
-    say({})
-elif op == "add-role-to-instance-profile":
-    world["profiles"][arg("--instance-profile-name")].append(arg("--role-name"))
-    save()
-elif op == "describe-images":
-    wanted = arg("--image-ids")
-    say({"Images": [image for image in world["images"] if wanted is None or image["ImageId"] == wanted]})
-elif op == "get-service-quota":
-    say({"Quota": {"Value": world["quota"]}})
-elif service == "s3" and op == "cp":
-    source, target = [each for each in args[2:] if not each.startswith("--")]
-    if source.startswith("s3://"):
-        bucket, key, path = s3(source)
-        if not os.path.exists(path):
-            no("fatal error: An error occurred (404) when calling the HeadObject operation: Key \"%s\" does not exist" % key, 1)
-        if target == "-":
-            sys.stdout.write(open(path).read())
-        else:
-            shutil.copy(path, target)
-    else:
-        bucket, key, path = s3(target)
-        if bucket not in world["buckets"]:
-            no("upload failed: An error occurred (NoSuchBucket)", 1)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        shutil.copy(source, path)
-elif service == "s3" and op == "ls":
-    bucket, key, path = s3(args[2])
-    if os.path.isdir(path):
-        for name in sorted(os.listdir(path)):
-            print("                           PRE %s/" % name)
-elif op == "run-instances":
-    data = arg("--user-data")
-    world.setdefault("started", []).append({"args": args, "user_data": open(data[len("file://"):]).read()})
-    save()
-    say({"Instances": [{"InstanceId": "i-0123456789abcdef0"}]})
-elif op == "describe-fpga-images":
-    afi = arg("--fpga-image-ids")
-    say({"FpgaImages": [{"FpgaImageId": afi, "State": world["fpga_images"].get(afi, {"Code": "pending"})}]})
-else:
-    no("the stand-in does not know: " + " ".join(args), 2)
-"#;
+/// The stand-in for `aws`, which the page's test uses too.
+const STAND_IN: &str = include_str!("stand-in/aws");
 
 struct World {
     dir: PathBuf,
@@ -128,6 +37,12 @@ impl World {
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join("aws");
         std::fs::write(&program, STAND_IN).unwrap();
+        // ssh: the instance's program on a file for its BAR, the command
+        // line it was given kept.
+        let ssh = dir.join("ssh");
+        std::fs::write(&ssh, format!("#!/bin/bash\nprintf '%s\\n' \"$@\" > {0}/ssh.args\nexec python3 -I {0}/creda_fpga.py --bar {0}/bar --timeout 0.5 --active {0}/active\n", dir.display())).unwrap();
+        std::fs::write(dir.join("creda_fpga.py"), INSTANCE_PROGRAM).unwrap();
+        Command::new("chmod").arg("+x").arg(&ssh).status().unwrap();
         Command::new("chmod")
             .arg("+x")
             .arg(&program)
@@ -203,6 +118,7 @@ fn an_account_made_ready_and_a_design_built_on_it() {
         .env("CREDA_AWS_CLI", dir.join("aws"))
         .env("CREDA_AWS_WORLD", &dir)
         .env("CREDA_AWS_CONFIG", dir.join("config/aws.json"))
+        .env("CREDA_SSH", dir.join("ssh"))
         .output()
         .unwrap();
     let said = format!(
@@ -226,7 +142,7 @@ fn in_the_stand_in() {
 
     // No credentials: said, and how to give them.
     world.edit(|world| world["no_credentials"] = json!(true));
-    let error = setup("us-west-2", None, None, &mut |_| {}).unwrap_err();
+    let error = setup("us-west-2", None, None, Some(FROM), &mut |_| {}).unwrap_err();
     assert!(
         error.contains("the AWS credentials do not work") && error.contains("aws configure"),
         "{error}"
@@ -235,7 +151,7 @@ fn in_the_stand_in() {
 
     // ---- Made from nothing ----
     let mut said = Vec::new();
-    let config = setup("us-west-2", None, None, &mut |line| {
+    let config = setup("us-west-2", None, None, Some(FROM), &mut |line| {
         said.push(line.to_owned())
     })
     .unwrap();
@@ -247,6 +163,12 @@ fn in_the_stand_in() {
             "role creda-fpga-build: made",
             "instance profile creda-fpga-build: made",
             "FPGA Developer AMI ami-rocky",
+            &format!(
+                "SSH key {}: made",
+                world.dir.join("config/aws_ssh").display()
+            ),
+            "security group creda-fpga-run: made",
+            "security group creda-fpga-run: SSH from 203.0.113.7/32 let in",
             &format!("kept in {}", world.dir.join("config/aws.json").display()),
         ]
     );
@@ -296,7 +218,7 @@ fn in_the_stand_in() {
     // ---- Found again: nothing made twice ----
     let before = world.calls().len();
     let mut said = Vec::new();
-    setup("us-west-2", None, None, &mut |line| {
+    setup("us-west-2", None, None, Some(FROM), &mut |line| {
         said.push(line.to_owned())
     })
     .unwrap();
@@ -315,7 +237,7 @@ fn in_the_stand_in() {
     // leaves it): given it again.
     world.edit(|world| world["profiles"][ROLE] = json!([]));
     let mut said = Vec::new();
-    setup("us-west-2", None, None, &mut |line| {
+    setup("us-west-2", None, None, Some(FROM), &mut |line| {
         said.push(line.to_owned())
     })
     .unwrap();
@@ -324,6 +246,36 @@ fn in_the_stand_in() {
         "{said:?}"
     );
     assert_eq!(world.get()["profiles"][ROLE], json!([ROLE]));
+    // From another address: the old one shut, the new let in.
+    let mut said = Vec::new();
+    setup(
+        "us-west-2",
+        None,
+        None,
+        Some("198.51.100.9/32"),
+        &mut |line| said.push(line.to_owned()),
+    )
+    .unwrap();
+    assert!(
+        said.contains(&format!(
+            "security group {GROUP}: SSH from 203.0.113.7/32 shut"
+        )),
+        "{said:?}"
+    );
+    assert!(
+        said.contains(&format!(
+            "security group {GROUP}: SSH from 198.51.100.9/32 let in"
+        )),
+        "{said:?}"
+    );
+    assert_eq!(
+        world.get()["groups"][GROUP]["ssh"],
+        json!(["198.51.100.9/32"])
+    );
+    assert!(said.contains(&format!(
+        "SSH key {}: there",
+        world.dir.join("config/aws_ssh").display()
+    )));
 
     // ---- What is ready ----
     let lines = doctor(&config).unwrap();
@@ -472,6 +424,313 @@ fn in_the_stand_in() {
         ]
     );
     assert_eq!(runs(&config).unwrap(), std::slice::from_ref(&id));
+    let run_map = std::fs::read_to_string(world.object(&format!("{base}/map.json"))).unwrap();
+    let map: Value = serde_json::from_str(&run_map).unwrap();
+    assert_eq!(map["top"], "counter");
+
+    // ---- A session: the AFI on an F2 ----
+    assert_eq!(
+        session_start(&config, "nope", &mut |_| {}).unwrap_err(),
+        "there is no run nope"
+    );
+    world.edit(|world| world["fpga_images"]["afi-0abc"] = json!({"Code": "pending"}));
+    let error = session_start(&config, &id, &mut |_| {}).unwrap_err();
+    assert_eq!(
+        error,
+        format!("run {id}'s AFI is not available yet: it is pending")
+    );
+    world.edit(|world| world["fpga_images"]["afi-0abc"] = json!({"Code": "available"}));
+    let mut said = Vec::new();
+    let session = session_start(&config, &id, &mut |line| said.push(line.to_owned())).unwrap();
+    assert!(
+        said[0].starts_with(&format!("session {session}: F2 i-"))
+            && said[0].ends_with("with agfi-0def: it ends itself after 30 idle minutes"),
+        "{said:?}"
+    );
+    let started = world.get()["started"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let args: Vec<&str> = started["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let after = |option: &str| args[args.iter().position(|arg| *arg == option).unwrap() + 1];
+    assert_eq!(after("--instance-type"), "f2.6xlarge");
+    assert_eq!(after("--security-group-ids"), "sg-0c4eda");
+    assert_eq!(after("--instance-initiated-shutdown-behavior"), "terminate");
+    assert!(after("--tag-specifications").contains(&format!("Key=creda-session,Value={session}")));
+    // What it runs: the agent's key let in, the program, the AFI, the watch.
+    let script = started["user_data"].as_str().unwrap();
+    let key = std::fs::read_to_string(format!("{}.pub", config.ssh_key)).unwrap();
+    for part in [
+        format!("echo '{}' > /home/creda/.ssh/authorized_keys", key.trim()),
+        format!(
+            "cat > /opt/creda/creda_fpga.py <<'CREDA_PROGRAM'\n{INSTANCE_PROGRAM}CREDA_PROGRAM\n"
+        ),
+        "fpga-load-local-image -S 0 -I agfi-0def -H".to_owned(),
+        // The agent's user may run the program as root, and nothing else.
+        "echo 'creda ALL=(root) NOPASSWD: /usr/bin/python3 /opt/creda/creda_fpga.py *' > /etc/sudoers.d/creda".to_owned(),
+        "status ready".to_owned(),
+        "end ended \"idle 30 minutes\"".to_owned(),
+        "end ended \"up 8 hours\"".to_owned(),
+    ] {
+        assert!(script.contains(&part), "{part}");
+    }
+    let path = world.dir.join("session.sh");
+    std::fs::write(&path, script).unwrap();
+    assert!(
+        Command::new("bash")
+            .arg("-n")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let kept = |file: &str| {
+        std::fs::read_to_string(
+            world.object(&format!("s3://{}/sessions/{session}/{file}", config.bucket)),
+        )
+        .unwrap()
+    };
+    assert_eq!(kept("map.json"), run_map);
+
+    let up = sessions(&config).unwrap();
+    assert_eq!(up.len(), 1);
+    assert_eq!(
+        (
+            up[0].id.as_str(),
+            up[0].run.as_str(),
+            up[0].state.as_str(),
+            up[0].status.as_str()
+        ),
+        (session.as_str(), id.as_str(), "running", "starting")
+    );
+    assert_eq!(up[0].address.as_deref(), Some("198.51.100.20"));
+    let error = session_open(&config, &session).err().unwrap();
+    assert_eq!(
+        error,
+        format!("session {session} is not ready: it is starting (an F2 asked for)")
+    );
+
+    // Ready: the design reached over SSH, through the program on its BAR.
+    world.put(
+        &format!("s3://{}/sessions/{session}/status.json", config.bucket),
+        r#"{"status": "ready", "detail": "the AFI loaded on slot 0"}"#,
+    );
+    let offset = |key: &str, name: &str| {
+        map[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|port| port["name"] == name)
+            .unwrap()["offset"]
+            .as_u64()
+            .unwrap() as usize
+    };
+    let mut bar = vec![0u8; 4096];
+    bar[0..4].copy_from_slice(&creda_fpga::ID.to_le_bytes());
+    bar[offset("outputs", "q")..offset("outputs", "q") + 4]
+        .copy_from_slice(&0x1a5_u32.to_le_bytes());
+    std::fs::write(world.dir.join("bar"), bar).unwrap();
+    let mut open = session_open(&config, &session).unwrap();
+    let reading = open
+        .device
+        .io(&[("en".into(), words_of(1, "1").unwrap())], 0)
+        .unwrap();
+    // q is 8 bits: what is above them is not q's.
+    assert_eq!(
+        reading
+            .outputs
+            .iter()
+            .find(|(name, _)| name == "q")
+            .unwrap()
+            .1,
+        [0xa5]
+    );
+    drop(open);
+    let bar = std::fs::read(world.dir.join("bar")).unwrap();
+    assert_eq!(bar[offset("inputs", "en")], 1);
+    let ssh: Vec<String> = std::fs::read_to_string(world.dir.join("ssh.args"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let line = ssh.join(" ");
+    assert!(
+        line.starts_with(&format!(
+            "-i {} -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
+            config.ssh_key
+        )),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!(
+            "UserKnownHostsFile={}",
+            world
+                .dir
+                .join("config/known_hosts")
+                .join(&session)
+                .display()
+        )),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(
+            "creda@198.51.100.20 sudo /usr/bin/python3 /opt/creda/creda_fpga.py --slot 0"
+        ),
+        "{line}"
+    );
+
+    // ---- The agent's calls, as the page makes them ----
+    let agent = creda_aws::serve::Agent::new(Some("secret".into()));
+    let call = |method: &str, path: &str, body: &str| {
+        let answer = agent.answer(method, path, Some("Bearer secret"), body.as_bytes());
+        let text = String::from_utf8(answer.body).unwrap();
+        (
+            answer.status,
+            serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)),
+        )
+    };
+    let health = agent.answer("GET", "/api/aws/health", None, b"");
+    assert_eq!(
+        (health.status, String::from_utf8(health.body).unwrap()),
+        (200, r#"{"agent":"creda-aws","token":true}"#.to_owned())
+    );
+    assert_eq!(agent.answer("GET", "/api/aws/runs", None, b"").status, 401);
+    assert_eq!(
+        agent
+            .answer("GET", "/api/aws/runs", Some("Bearer wrong"), b"")
+            .status,
+        401
+    );
+    let (code, listed) = call("GET", "/api/aws/runs", "");
+    assert_eq!(code, 200, "{listed}");
+    assert_eq!(
+        listed["runs"],
+        json!([{"id": id, "top": "counter", "build": "built", "detail": "the AFI is being made", "afi": "afi-0abc", "agfi": "agfi-0def", "image": "available"}])
+    );
+    let (_, run) = call("GET", &format!("/api/aws/runs/{id}"), "");
+    assert_eq!(
+        (run["image"].as_str(), run["over"].as_bool()),
+        (Some("available"), Some(true))
+    );
+    let (_, log) = call("GET", &format!("/api/aws/runs/{id}/log"), "");
+    assert_eq!(
+        log,
+        Value::String("HDK set up\nVivado: synthesis\nVivado: routed, timing met\n".into())
+    );
+    assert_eq!(call("GET", "/api/aws/runs/nope", "").0, 404);
+    let (_, up) = call("GET", "/api/aws/sessions", "");
+    assert_eq!(
+        (
+            up["sessions"][0]["id"].as_str(),
+            up["sessions"][0]["status"].as_str()
+        ),
+        (Some(session.as_str()), Some("ready"))
+    );
+    let (_, kept_map) = call("GET", &format!("/api/aws/sessions/{session}/map"), "");
+    assert_eq!(kept_map, map);
+    let (code, reading) = call(
+        "POST",
+        &format!("/api/aws/sessions/{session}/io"),
+        r#"{"set": {"en": 0}, "step": 0}"#,
+    );
+    assert_eq!(
+        (code, &reading["outputs"]["q"], &reading["outputs"]["wrap"]),
+        (200, &json!("0xa5"), &json!("0x0")),
+        "{reading}"
+    );
+    assert_eq!(
+        std::fs::read(world.dir.join("bar")).unwrap()[offset("inputs", "en")],
+        0
+    );
+    // The same SSH for the next call: one more line on it, none opened.
+    std::fs::remove_file(world.dir.join("ssh.args")).unwrap();
+    assert_eq!(
+        call(
+            "POST",
+            &format!("/api/aws/sessions/{session}/io"),
+            r#"{"set": {"en": "0x1"}}"#
+        )
+        .0,
+        200
+    );
+    assert!(!world.dir.join("ssh.args").exists());
+    // A call that fails ends that SSH: the next opens another.
+    let status_at = creda_fpga::REG_STATUS as usize;
+    let mut bar = std::fs::read(world.dir.join("bar")).unwrap();
+    bar[status_at] = 1;
+    std::fs::write(world.dir.join("bar"), &bar).unwrap();
+    let (code, said) = call("POST", &format!("/api/aws/sessions/{session}/io"), "{}");
+    assert_eq!(code, 502, "{said}");
+    assert!(
+        said["error"]
+            .as_str()
+            .unwrap()
+            .contains("waited 0.5s for 18"),
+        "{said}"
+    );
+    bar[status_at] = 0;
+    std::fs::write(world.dir.join("bar"), &bar).unwrap();
+    assert_eq!(
+        call("POST", &format!("/api/aws/sessions/{session}/io"), "{}").0,
+        200
+    );
+    assert!(world.dir.join("ssh.args").exists(), "a new SSH");
+    let (code, said) = call(
+        "POST",
+        &format!("/api/aws/sessions/{session}/io"),
+        r#"{"set": {"nope": 1}}"#,
+    );
+    assert_eq!(
+        (code, said["error"].as_str()),
+        (400, Some("`counter` has no input `nope`"))
+    );
+    let (code, said) = call(
+        "POST",
+        &format!("/api/aws/sessions/{session}/io"),
+        r#"{"set": {"en": "0x2"}}"#,
+    );
+    assert_eq!(
+        (code, said["error"].as_str()),
+        (400, Some("`en`: `0x2` is wider than 1 bits"))
+    );
+    assert_eq!(call("POST", "/api/aws/runs", "{}").0, 400);
+    assert_eq!(
+        call("POST", "/api/aws/sessions", r#"{"run": "nope"}"#).0,
+        404
+    );
+    assert_eq!(call("GET", "/api/aws/elsewhere", "").0, 404);
+    assert_eq!(call("POST", "/api/aws/runs", "not json").0, 400);
+
+    // Stopped by the agent: its F2 ended, and gone from the sessions.
+    let (code, _) = call("DELETE", &format!("/api/aws/sessions/{session}"), "");
+    assert_eq!(code, 200);
+    assert!(sessions(&config).unwrap().is_empty());
+    assert_eq!(
+        call("DELETE", &format!("/api/aws/sessions/{session}"), "").0,
+        404
+    );
+    // And as the library stops one.
+    world.edit(|world| {
+        world["instances"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["State"]["Name"] = json!("running")
+    });
+    session_stop(&config, &session).unwrap();
+    assert!(sessions(&config).unwrap().is_empty());
+    assert_eq!(
+        session_stop(&config, &session).unwrap_err(),
+        format!("there is no session {session} up")
+    );
+    assert!(session_open(&config, &session).is_err());
 
     // A build that failed is over, and says why.
     world.put(

@@ -10,7 +10,7 @@ import Layout from "./Layout.vue";
 import { download } from "./storage";
 
 const props = defineProps<{ server?: string; projectVerilog?: () => Record<string, string> }>();
-defineEmits<{ close: [] }>();
+defineEmits<{ close: []; aws: [] }>();
 
 const SERVER_KEY = "creda.flow.server";
 const TOKEN_KEY = "creda.flow.token";
@@ -570,6 +570,7 @@ onBeforeUnmount(() => {
         <span class="spacer" />
         <button id="flow-new" type="button" title="Send Verilog to the server to be hardened" @click="newRun">New run</button>
         <button id="flow-refresh" type="button" title="Ask the server again" @click="refresh">Refresh</button>
+        <button id="flow-aws" type="button" title="The design on an AWS F2 FPGA: built, and driven there" @click="$emit('aws')">AWS FPGA</button>
         <button id="flow-close" type="button" title="Back to the sheet" @click="$emit('close')">Close</button>
       </div>
       <label class="field">Server <input id="flow-server" v-model="serverUrl" spellcheck="false" @change="refresh" /></label>
@@ -611,7 +612,7 @@ onBeforeUnmount(() => {
       <fieldset id="flow-kind">
         <legend>Flow</legend>
         <label><input v-model="kind" type="radio" value="librelane" /> LibreLane: a chip, on the server's PDK</label>
-        <label class="dim" title="The server has no FPGA flow yet: its POST /api/runs needs a field to say which flow"><input v-model="kind" type="radio" value="fpga" disabled /> FPGA (not on the server yet)</label>
+        <label class="dim" title="An FPGA build is the AWS FPGA view's: the button at the top"><input v-model="kind" type="radio" value="fpga" disabled /> FPGA: in the AWS FPGA view</label>
       </fieldset>
       <h3>Files</h3>
       <div class="row">

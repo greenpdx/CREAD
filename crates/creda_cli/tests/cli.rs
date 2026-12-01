@@ -536,3 +536,50 @@ fn a_design_is_put_behind_axi4_lite() {
     ]);
     assert!(!ok && err.contains("broken.v:2:10"), "{err}");
 }
+
+#[test]
+fn a_design_stands_in_for_the_fpga() {
+    use std::io::BufReader;
+    use std::process::Stdio;
+    let (_, reference) = files("fpga-serve", &reference('0'));
+    let dir = reference.parent().unwrap().to_owned();
+    let design = dir.join("count.v");
+    let source = "module count (input clk, input rst, input [39:0] d, output reg [39:0] q);\n  always @(posedge clk) if (rst) q <= 0; else q <= q + d;\nendmodule\n";
+    fs::write(&design, source).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_creda"))
+        .args(["fpga", "serve", design.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let bus = creda_fpga::drive::LineBus {
+        to: child.stdin.take().unwrap(),
+        from: BufReader::new(child.stdout.take().unwrap()),
+    };
+    let map = creda_fpga::stand::Stand::new(&[("count.v".to_owned(), source.to_owned())], None)
+        .unwrap()
+        .map;
+    let mut device = creda_fpga::drive::Device::new(bus, &map).unwrap();
+    let words = |text: &str| creda_fpga::drive::words_of(40, text).unwrap();
+    device.io(&[("rst".into(), vec![1])], 1).unwrap();
+    let reading = device
+        .io(
+            &[
+                ("rst".into(), vec![0]),
+                ("d".into(), words("0x40_0000_0001")),
+            ],
+            3,
+        )
+        .unwrap();
+    assert_eq!(reading.outputs, [("q".to_owned(), words("0xc0_0000_0003"))]);
+    assert_eq!(reading.cycles, 4);
+    drop(device);
+    assert!(
+        child.wait().unwrap().success(),
+        "it ends when its input does"
+    );
+    // Verilog that does not read: said, nothing served.
+    fs::write(&design, "module count (;\n").unwrap();
+    let (ok, _, err) = creda(&["fpga", "serve", design.to_str().unwrap()]);
+    assert!(!ok && err.contains("count.v:1:"), "{err}");
+}

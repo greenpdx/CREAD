@@ -16,6 +16,8 @@
 //! and an AND, as such a gate is drawn.
 
 pub mod cl;
+pub mod drive;
+pub mod stand;
 
 use std::collections::{HashMap, HashSet};
 

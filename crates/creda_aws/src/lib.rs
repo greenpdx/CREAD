@@ -10,6 +10,8 @@
 //!   builds it, puts its checkpoint and reports in the bucket, asks for its
 //!   AFI and ends itself. [`status`] and [`follow`] say how it goes.
 
+pub mod serve;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -124,6 +126,16 @@ pub struct Config {
     /// The HDK's branch or tag, and the clock recipe of group A.
     pub hdk: String,
     pub recipe: String,
+    /// The F2 a design runs on.
+    pub run_instance: String,
+    /// The security group letting SSH in to it, from `ssh_from` alone.
+    pub security_group: String,
+    pub ssh_from: String,
+    /// The agent's own SSH key: its private half, on this machine only.
+    pub ssh_key: String,
+    /// An F2 ends itself after this long idle, and after this long at all.
+    pub idle_minutes: u32,
+    pub max_hours: u32,
 }
 
 impl Config {
@@ -132,6 +144,9 @@ impl Config {
             "region": self.region, "profile": self.profile, "account": self.account,
             "bucket": self.bucket, "role": self.role, "ami": self.ami,
             "build_instance": self.build_instance, "hdk": self.hdk, "recipe": self.recipe,
+            "run_instance": self.run_instance, "security_group": self.security_group,
+            "ssh_from": self.ssh_from, "ssh_key": self.ssh_key,
+            "idle_minutes": self.idle_minutes, "max_hours": self.max_hours,
         })
     }
 
@@ -156,6 +171,12 @@ impl Config {
             build_instance: text("build_instance")?,
             hdk: text("hdk")?,
             recipe: text("recipe")?,
+            run_instance: text("run_instance")?,
+            security_group: text("security_group")?,
+            ssh_from: text("ssh_from")?,
+            ssh_key: text("ssh_key")?,
+            idle_minutes: value["idle_minutes"].as_u64().unwrap_or(30) as u32,
+            max_hours: value["max_hours"].as_u64().unwrap_or(8) as u32,
         })
     }
 
@@ -250,6 +271,7 @@ pub fn setup(
     region: &str,
     profile: Option<String>,
     bucket: Option<&str>,
+    ssh_from: Option<&str>,
     say: &mut dyn FnMut(&str),
 ) -> Result<Config, String> {
     let aws = Aws::new(profile.clone(), region);
@@ -352,6 +374,13 @@ pub fn setup(
     })?;
     say(&format!("FPGA Developer AMI {ami}"));
 
+    let ssh_key = ssh_key(say)?;
+    let ssh_from = match ssh_from {
+        Some(cidr) => cidr.to_owned(),
+        None => my_address()?,
+    };
+    let security_group = security_group(&aws, &ssh_from, say)?;
+
     let config = Config {
         region: region.to_owned(),
         profile,
@@ -362,6 +391,12 @@ pub fn setup(
         build_instance: "r6i.2xlarge".to_owned(),
         hdk: "f2".to_owned(),
         recipe: "A1".to_owned(),
+        run_instance: "f2.6xlarge".to_owned(),
+        security_group,
+        ssh_from,
+        ssh_key: ssh_key.display().to_string(),
+        idle_minutes: 30,
+        max_hours: 8,
     };
     config.save()?;
     say(&format!("kept in {}", Config::path().display()));
@@ -521,6 +556,7 @@ pub fn build(
     let aws = config.aws();
     aws.put(&packed, &url("cl.tar.gz"))?;
     aws.put(&described, &url("run.json"))?;
+    aws.put(&work.join("cl/map.json"), &url("map.json"))?;
     aws.put(&script, &url("build.sh"))?;
     aws.put(&started, &url("status.json"))?;
     say(&format!("sent to s3://{}/runs/{id}/", config.bucket));
@@ -683,4 +719,563 @@ pub fn runs(config: &Config) -> Result<Vec<String>, String> {
     ids.sort();
     ids.reverse();
     Ok(ids)
+}
+
+/// The folder the setup is kept in, with the agent's SSH key.
+fn folder() -> PathBuf {
+    Config::path()
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+/// The agent's SSH key, made once: `aws_ssh` beside the setup.
+fn ssh_key(say: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
+    let key = folder().join("aws_ssh");
+    if key.is_file() {
+        say(&format!("SSH key {}: there", key.display()));
+        return Ok(key);
+    }
+    std::fs::create_dir_all(folder()).map_err(|error| error.to_string())?;
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "creda-fpga", "-f"])
+        .arg(&key)
+        .output()
+        .map_err(|error| format!("ssh-keygen: {error}"))?;
+    if !made.status.success() {
+        return Err(format!(
+            "ssh-keygen: {}",
+            String::from_utf8_lossy(&made.stderr)
+        ));
+    }
+    say(&format!("SSH key {}: made", key.display()));
+    Ok(key)
+}
+
+/// This machine's address as AWS sees it, as a CIDR of one.
+fn my_address() -> Result<String, String> {
+    let output = Command::new("curl")
+        .args(["-fsS", "--max-time", "10", "https://checkip.amazonaws.com"])
+        .output()
+        .map_err(|error| format!("curl: {error}"))?;
+    let address = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || address.parse::<std::net::Ipv4Addr>().is_err() {
+        return Err(
+            "cannot find this machine's address: give it, as `--ssh-from 203.0.113.7/32`"
+                .to_owned(),
+        );
+    }
+    Ok(format!("{address}/32"))
+}
+
+/// The group letting SSH in to the F2s from `from` alone: made, or found
+/// and set so.
+pub const GROUP: &str = "creda-fpga-run";
+
+fn security_group(aws: &Aws, from: &str, say: &mut dyn FnMut(&str)) -> Result<String, String> {
+    let filter = format!("Name=group-name,Values={GROUP}");
+    let found = aws.must(&["ec2", "describe-security-groups", "--filters", &filter])?;
+    let (id, rules) = match found["SecurityGroups"]
+        .as_array()
+        .and_then(|groups| groups.first())
+    {
+        Some(group) => {
+            say(&format!("security group {GROUP}: there"));
+            (
+                group["GroupId"].as_str().unwrap_or("").to_owned(),
+                group["IpPermissions"].clone(),
+            )
+        }
+        None => {
+            let made = aws.must(&[
+                "ec2",
+                "create-security-group",
+                "--group-name",
+                GROUP,
+                "--description",
+                "CReda: SSH to the F2s running designs, from the agent alone",
+            ])?;
+            say(&format!("security group {GROUP}: made"));
+            (
+                made["GroupId"]
+                    .as_str()
+                    .ok_or("`aws ec2 create-security-group` gave no id")?
+                    .to_owned(),
+                Value::Array(Vec::new()),
+            )
+        }
+    };
+    let mut open = false;
+    for rule in rules.as_array().into_iter().flatten() {
+        if rule["FromPort"].as_u64() != Some(22) {
+            continue;
+        }
+        for range in rule["IpRanges"].as_array().into_iter().flatten() {
+            let cidr = range["CidrIp"].as_str().unwrap_or("");
+            if cidr == from {
+                open = true;
+            } else {
+                aws.must(&[
+                    "ec2",
+                    "revoke-security-group-ingress",
+                    "--group-id",
+                    &id,
+                    "--protocol",
+                    "tcp",
+                    "--port",
+                    "22",
+                    "--cidr",
+                    cidr,
+                ])?;
+                say(&format!("security group {GROUP}: SSH from {cidr} shut"));
+            }
+        }
+    }
+    if !open {
+        aws.must(&[
+            "ec2",
+            "authorize-security-group-ingress",
+            "--group-id",
+            &id,
+            "--protocol",
+            "tcp",
+            "--port",
+            "22",
+            "--cidr",
+            from,
+        ])?;
+        say(&format!("security group {GROUP}: SSH from {from} let in"));
+    }
+    Ok(id)
+}
+
+/// The script an F2 runs at its start: a user for the agent's key, AWS's
+/// FPGA tools, the AFI loaded, CReda's program in place; then a watch that
+/// ends the machine when it has been idle too long, or up too long.
+pub fn session_script(config: &Config, id: &str, agfi: &str, public_key: &str) -> String {
+    let Config {
+        bucket,
+        region,
+        hdk,
+        idle_minutes,
+        max_hours,
+        ..
+    } = config;
+    let program = creda_fpga::drive::INSTANCE_PROGRAM;
+    let key = public_key.trim();
+    format!(
+        r#"#!/bin/bash
+# Written by CReda: session {id}, the AFI {agfi} on an F2.
+set -uo pipefail
+SESSION={id}
+REGION={region}
+S3=s3://{bucket}/sessions/$SESSION
+LOG=/var/log/creda-session.log
+exec > >(tee -a $LOG) 2>&1
+
+put() {{ aws s3 cp --region $REGION --only-show-errors "$@"; }}
+status() {{
+  printf '{{"status": "%s", "time": %s, "detail": "%s"}}\n' "$1" "$(date +%s)" "${{2:-}}" > /tmp/status.json
+  put /tmp/status.json $S3/status.json
+}}
+end() {{
+  status "$1" "${{2:-}}"
+  put $LOG $S3/session.log
+  shutdown -h now
+}}
+trap 'end failed "the start stopped at line $LINENO"' ERR
+set -e
+
+status preparing "the agent's user and AWS's FPGA tools"
+id creda >/dev/null 2>&1 || useradd -m -s /bin/bash creda
+install -d -m 700 -o creda -g creda /home/creda/.ssh
+echo '{key}' > /home/creda/.ssh/authorized_keys
+chown creda:creda /home/creda/.ssh/authorized_keys
+chmod 600 /home/creda/.ssh/authorized_keys
+echo 'creda ALL=(root) NOPASSWD: /usr/bin/python3 /opt/creda/creda_fpga.py *' > /etc/sudoers.d/creda
+chmod 440 /etc/sudoers.d/creda
+mkdir -p /opt/creda
+cat > /opt/creda/creda_fpga.py <<'CREDA_PROGRAM'
+{program}CREDA_PROGRAM
+cd /home
+rm -rf creda-sdk && mkdir creda-sdk && cd creda-sdk
+git clone --quiet --depth 1 --branch {hdk} https://github.com/aws/aws-fpga.git
+cd aws-fpga
+set +e
+source sdk_setup.sh
+set -e
+command -v fpga-load-local-image >/dev/null || end failed "AWS's FPGA tools did not install"
+
+status loading "the AFI {agfi}"
+fpga-clear-local-image -S 0 -H
+fpga-load-local-image -S 0 -I {agfi} -H
+fpga-describe-local-image -S 0 -R -H | tee /tmp/slot.txt
+grep -q 'loaded' /tmp/slot.txt || end failed "the AFI did not load"
+touch /run/creda-active
+status ready "the AFI loaded on slot 0"
+put $LOG $S3/session.log
+
+# Ended when idle {idle_minutes} minutes, or up {max_hours} hours.
+trap - ERR
+started=$(date +%s)
+while sleep 60; do
+  now=$(date +%s)
+  idle=$(( now - $(stat -c %Y /run/creda-active) ))
+  if [ $idle -gt $(( {idle_minutes} * 60 )) ]; then end ended "idle {idle_minutes} minutes"; fi
+  if [ $(( now - started )) -gt $(( {max_hours} * 3600 )) ]; then end ended "up {max_hours} hours"; fi
+done
+"#
+    )
+}
+
+/// A design on an F2: its session's id, and what it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Session {
+    pub id: String,
+    pub run: String,
+    pub instance: String,
+    /// `pending`, `running`, as EC2 says.
+    pub state: String,
+    pub address: Option<String>,
+    /// As the F2 says: `starting`, `preparing`, `loading`, `ready`,
+    /// `failed`, `ended`.
+    pub status: String,
+    pub detail: String,
+}
+
+/// An F2 started with the AFI of `run`: its session's id.
+pub fn session_start(
+    config: &Config,
+    run: &str,
+    say: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let built = status(config, run)?;
+    let agfi = match (&built.afi, built.image.as_deref()) {
+        (Some((_, agfi)), Some("available")) => agfi.clone(),
+        (Some(_), image) => {
+            return Err(format!(
+                "run {run}'s AFI is not available yet: it is {}",
+                image.unwrap_or("?")
+            ));
+        }
+        (None, _) => {
+            return Err(format!(
+                "run {run} has no AFI yet: it is {} ({})",
+                built.build, built.detail
+            ));
+        }
+    };
+    let aws = config.aws();
+    let map = aws
+        .read(&format!("s3://{}/runs/{run}/map.json", config.bucket))?
+        .ok_or_else(|| format!("run {run} has no map"))?;
+    let public_key = std::fs::read_to_string(format!("{}.pub", config.ssh_key))
+        .map_err(|error| format!("{}.pub: {error}: run `creda aws setup`", config.ssh_key))?;
+    let id = run_id();
+    let work = std::env::temp_dir().join(format!("creda-session-{id}"));
+    std::fs::create_dir_all(&work).map_err(|error| error.to_string())?;
+    let write = |name: &str, text: &str| -> Result<PathBuf, String> {
+        let path = work.join(name);
+        std::fs::write(&path, text).map_err(|error| error.to_string())?;
+        Ok(path)
+    };
+    let base = format!("s3://{}/sessions/{id}", config.bucket);
+    aws.put(&write("map.json", &map)?, &format!("{base}/map.json"))?;
+    aws.put(
+        &write(
+            "session.json",
+            &json!({"id": id, "run": run, "agfi": agfi}).to_string(),
+        )?,
+        &format!("{base}/session.json"),
+    )?;
+    aws.put(
+        &write(
+            "status.json",
+            &json!({"status": "starting", "detail": "an F2 asked for"}).to_string(),
+        )?,
+        &format!("{base}/status.json"),
+    )?;
+    let script = write(
+        "session.sh",
+        &session_script(config, &id, &agfi, &public_key),
+    )?;
+    let user_data = format!("file://{}", script.display());
+    let profile = format!("Name={}", config.role);
+    let tags = format!(
+        "ResourceType=instance,Tags=[{{Key=Name,Value=creda-session-{id}}},{{Key=creda-session,Value={id}}},{{Key=creda-run,Value={run}}}]"
+    );
+    let started = aws.must(&[
+        "ec2",
+        "run-instances",
+        "--image-id",
+        &config.ami,
+        "--instance-type",
+        &config.run_instance,
+        "--iam-instance-profile",
+        &profile,
+        "--security-group-ids",
+        &config.security_group,
+        "--instance-initiated-shutdown-behavior",
+        "terminate",
+        "--user-data",
+        &user_data,
+        "--tag-specifications",
+        &tags,
+        "--count",
+        "1",
+    ])?;
+    let instance = started["Instances"][0]["InstanceId"]
+        .as_str()
+        .ok_or("`aws ec2 run-instances` gave no instance")?
+        .to_owned();
+    say(&format!(
+        "session {id}: F2 {instance} ({}) started with {agfi}: it ends itself after {} idle minutes",
+        config.run_instance, config.idle_minutes
+    ));
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(id)
+}
+
+/// The sessions whose F2s are up, newest first.
+pub fn sessions(config: &Config) -> Result<Vec<Session>, String> {
+    let aws = config.aws();
+    let found = aws.must(&[
+        "ec2",
+        "describe-instances",
+        "--filters",
+        "Name=tag-key,Values=creda-session",
+        "Name=instance-state-name,Values=pending,running",
+    ])?;
+    let mut sessions = Vec::new();
+    for reservation in found["Reservations"].as_array().into_iter().flatten() {
+        for instance in reservation["Instances"].as_array().into_iter().flatten() {
+            let tag = |key: &str| {
+                instance["Tags"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|tag| tag["Key"] == key)
+                    .and_then(|tag| tag["Value"].as_str())
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let id = tag("creda-session");
+            let said = aws
+                .read(&format!("s3://{}/sessions/{id}/status.json", config.bucket))?
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .unwrap_or(Value::Null);
+            sessions.push(Session {
+                run: tag("creda-run"),
+                instance: instance["InstanceId"].as_str().unwrap_or("").to_owned(),
+                state: instance["State"]["Name"].as_str().unwrap_or("").to_owned(),
+                address: instance["PublicIpAddress"].as_str().map(str::to_owned),
+                status: said["status"].as_str().unwrap_or("starting").to_owned(),
+                detail: said["detail"].as_str().unwrap_or("").to_owned(),
+                id,
+            });
+        }
+    }
+    sessions.sort_by(|a, b| b.id.cmp(&a.id));
+    Ok(sessions)
+}
+
+fn session(config: &Config, id: &str) -> Result<Session, String> {
+    sessions(config)?
+        .into_iter()
+        .find(|session| session.id == id)
+        .ok_or_else(|| format!("there is no session {id} up"))
+}
+
+/// A session's F2, its program reached over SSH.
+pub type Link = creda_fpga::drive::LineBus<
+    std::process::ChildStdin,
+    std::io::BufReader<std::process::ChildStdout>,
+>;
+
+/// The design on a session's F2, driven through CReda's program there:
+/// the device, and the SSH that carries it (ended when dropped).
+pub struct Open {
+    pub device: creda_fpga::drive::Device<Link>,
+    pub ssh: std::process::Child,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let _ = self.ssh.kill();
+        let _ = self.ssh.wait();
+    }
+}
+
+/// The SSH command line to a session's F2, its program the command:
+/// `$CREDA_SSH`, or `ssh`.
+pub fn ssh_command(config: &Config, id: &str, address: &str) -> Command {
+    let program = std::env::var_os("CREDA_SSH").map_or_else(|| PathBuf::from("ssh"), PathBuf::from);
+    let known = folder().join("known_hosts");
+    let _ = std::fs::create_dir_all(&known);
+    let mut command = Command::new(program);
+    command
+        .args([
+            "-i",
+            &config.ssh_key,
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            "ConnectTimeout=20",
+            "-o",
+            "ServerAliveInterval=30",
+        ])
+        .arg("-o")
+        .arg(format!("UserKnownHostsFile={}", known.join(id).display()))
+        .arg(format!("creda@{address}"))
+        .args([
+            "sudo",
+            "/usr/bin/python3",
+            "/opt/creda/creda_fpga.py",
+            "--slot",
+            "0",
+        ]);
+    command
+}
+
+pub fn session_open(config: &Config, id: &str) -> Result<Open, String> {
+    let up = session(config, id)?;
+    if up.status != "ready" {
+        return Err(format!(
+            "session {id} is not ready: it is {} ({})",
+            up.status, up.detail
+        ));
+    }
+    let address = up
+        .address
+        .ok_or_else(|| format!("session {id}'s F2 has no public address"))?;
+    let map = config
+        .aws()
+        .read(&format!("s3://{}/sessions/{id}/map.json", config.bucket))?
+        .ok_or_else(|| format!("session {id} has no map"))?;
+    let map: Value =
+        serde_json::from_str(&map).map_err(|error| format!("session {id}'s map: {error}"))?;
+    let mut ssh = ssh_command(config, id, &address)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("ssh: {error}"))?;
+    let link = creda_fpga::drive::LineBus {
+        to: ssh.stdin.take().expect("ssh's input"),
+        from: std::io::BufReader::new(ssh.stdout.take().expect("ssh's output")),
+    };
+    match creda_fpga::drive::Device::new(link, &map) {
+        Ok(device) => Ok(Open { device, ssh }),
+        Err(why) => {
+            let _ = ssh.kill();
+            let _ = ssh.wait();
+            Err(format!("session {id}: {why}"))
+        }
+    }
+}
+
+/// A session's F2 ended.
+pub fn session_stop(config: &Config, id: &str) -> Result<(), String> {
+    let up = session(config, id)?;
+    config
+        .aws()
+        .must(&["ec2", "terminate-instances", "--instance-ids", &up.instance])?;
+    Ok(())
+}
+
+/// A run, as the list of runs shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunSummary {
+    pub id: String,
+    pub top: String,
+    pub build: String,
+    pub detail: String,
+    pub afi: Option<(String, String)>,
+    pub image: Option<String>,
+}
+
+/// The runs, newest first: their small files read in one copy, their
+/// AFIs' states in one question.
+pub fn runs_summary(config: &Config) -> Result<Vec<RunSummary>, String> {
+    let aws = config.aws();
+    let here = std::env::temp_dir().join(format!("creda-runs-{}", run_id()));
+    let target = here.display().to_string();
+    let source = format!("s3://{}/runs/", config.bucket);
+    aws.must(&[
+        "s3",
+        "cp",
+        &source,
+        &target,
+        "--recursive",
+        "--only-show-errors",
+        "--exclude",
+        "*",
+        "--include",
+        "*/status.json",
+        "--include",
+        "*/run.json",
+        "--include",
+        "*/afi.json",
+    ])?;
+    let read = |id: &str, file: &str| -> Value {
+        std::fs::read_to_string(here.join(id).join(file))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null)
+    };
+    let mut ids: Vec<String> = std::fs::read_dir(&here)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids.reverse();
+    let mut runs: Vec<RunSummary> = ids
+        .iter()
+        .map(|id| {
+            let (said, run, afi) = (
+                read(id, "status.json"),
+                read(id, "run.json"),
+                read(id, "afi.json"),
+            );
+            RunSummary {
+                id: id.clone(),
+                top: run["top"].as_str().unwrap_or("").to_owned(),
+                build: said["status"].as_str().unwrap_or("?").to_owned(),
+                detail: said["detail"].as_str().unwrap_or("").to_owned(),
+                afi: afi["FpgaImageId"].as_str().map(|local| {
+                    (
+                        local.to_owned(),
+                        afi["FpgaImageGlobalId"].as_str().unwrap_or("").to_owned(),
+                    )
+                }),
+                image: None,
+            }
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&here);
+    let afis: Vec<String> = runs
+        .iter()
+        .filter_map(|run| run.afi.as_ref().map(|(local, _)| local.clone()))
+        .collect();
+    if !afis.is_empty() {
+        let mut question = vec!["ec2", "describe-fpga-images", "--fpga-image-ids"];
+        question.extend(afis.iter().map(String::as_str));
+        let images = aws.must(&question)?;
+        for image in images["FpgaImages"].as_array().into_iter().flatten() {
+            let local = image["FpgaImageId"].as_str().unwrap_or("");
+            for run in runs
+                .iter_mut()
+                .filter(|run| run.afi.as_ref().is_some_and(|(id, _)| id == local))
+            {
+                run.image = image["State"]["Code"].as_str().map(str::to_owned);
+                if let Some(message) = image["State"]["Message"].as_str() {
+                    run.detail = message.to_owned();
+                }
+            }
+        }
+    }
+    Ok(runs)
 }

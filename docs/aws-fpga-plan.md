@@ -1,7 +1,8 @@
 # Plan: a design run on an AWS FPGA, from CReda
 
-Status: A1 done (the wrapper, checked in simulation); A2 done against a stand-in for AWS, a
-real build of the counter still to do by hand once the account is ready. Order: A3, A4, A5.
+Status: A1 done (the wrapper, checked in simulation); A2 and A3 done against stand-ins for
+AWS and the F2, a real build and run of the counter still to do by hand once the account is
+ready. Order: A4, A5.
 
 Asked for: a design made in CReda (drawn, or imported from Verilog, as `RV_CHIP_All.v`)
 built for and run on an AWS EC2 F2 FPGA, everything set up and joined up so that the person
@@ -168,6 +169,65 @@ done or idle.
 
 Checked by: the program against the wrapper in simulation (A1) standing in for the FPGA; one
 real run of the counter, by hand.
+
+### A3: done (but for the real run)
+
+- **The driver** (`creda_fpga::drive`): a `Bus` does reads, writes and waits (`p`: until a
+  register's masked bits are a value) on the wrapper's registers, a batch at a time; the
+  **line protocol** carries a batch as one line (`r A;w A V;p A M V`, hex) and its answers as
+  one line back, or `e WHY`. A `Device` drives a design by its map: in one batch, the inputs
+  written, the design waited for, cycles stepped and waited for, the outputs and cycles read.
+  So driving an F2 from far off costs one round trip for each thing done. Values as words, from
+  hex (`0x…`) or decimal, too wide said.
+- **The stand-in FPGA** (`creda_fpga::stand`, `creda fpga serve DESIGN.v`): the design wrapped
+  and simulated by CReda, served with the line protocol.
+- **CReda's program on the F2** (`creda_fpga.py`, Python, nothing to install): the line
+  protocol on slot 0's OCL BAR through AWS's own `libfpga_mgmt` (`fpga_pci_attach`, `peek`,
+  `poke`), or on a file with `--bar`, to be checked without an FPGA; a wait that does not end
+  is said; each line marks the machine busy.
+- **Sessions** (`creda_aws`): `setup` adds the agent's own SSH key (`~/.creda/aws_ssh`) and a
+  security group, `creda-fpga-run`, letting SSH in from the agent's address alone (found from
+  `checkip.amazonaws.com`, or given; an old address shut when it changes). `session_start`
+  takes a run whose AFI is available and starts an f2.6xlarge whose start makes a user `creda`
+  with the agent's key (allowed to run only the program as root), installs AWS's FPGA tools
+  (`sdk_setup.sh`), loads the AFI, puts the program in place, says `ready` in S3; then a watch
+  ends it after 30 minutes idle or 8 hours up, whatever the agent does. `session_open` runs the
+  program over SSH (a known-hosts file for each session) and drives it; `session_stop` ends it.
+- **The agent** (`creda aws serve`, port 8090): HTTP for the page, CORS and CORP as the
+  LibreLane server, a token (made once, kept in `~/.creda/aws_token`, printed at start) wanted
+  for all but `health`. Its calls: doctor; runs listed (their small files in one copy, their
+  AFIs in one question), one, its log, one started; sessions listed, one started, stopped, its
+  map, and `io` (inputs, a step, the outputs and cycles), the session's SSH held open between.
+- **The page**: Transform has two views, LibreLane's and **AWS FPGA** (a button in each; the last
+  one open kept; `?aws=URL` opens it on an agent). The AWS view: the agent and its token, what
+  is ready, the builds and the F2s up; a new build of the project's Verilog or files picked; a
+  build followed (its state and log, looked at again every 15 s until it is over) to its AFI;
+  **Run on an F2**; the design on it driven: its inputs set, cycles stepped, its outputs and
+  cycles read, what was done listed; the F2 stopped.
+- **`creda aws session start RUN [--wait] | list | io ID [--set I=V] [--step N] | stop ID`,
+  `creda aws serve [--listen A]`, `creda fpga serve DESIGN.v`.**
+
+| Check | Where |
+| --- | --- |
+| A design with wide and narrow ports and a counter driven on the stand-in, and over the line protocol to it served: wide values over words, cut to their widths, a step taking the inputs written with it, cycles counted; what is not an input and too many words said; a line not taken answered | `cargo test -p creda_fpga` |
+| The program for the F2 on a file for its BAR: reads, writes, a wait that holds and one that does not, the file written as the BAR would be, busy marked; a device whose id is not `CRDA` said | same |
+| `creda fpga serve`: a 40-bit counter reset and counted over the line protocol; it ends with its input; Verilog that does not read said | `cargo test -p creda_cli` |
+| Against the stand-ins for `aws` and SSH: the key and the group made, found again, an old address shut and the new let in; a session not started of a run with no AFI or one pending; started (the F2's type, group, ending, tags, and its start: the key, the program as sent, the AFI, the watch; read by `bash -n`); listed; not opened before it is ready; opened over SSH to the program (its command line), driven; the agent's calls (token, runs, one, its log, sessions, map, io twice on one SSH, a value too wide, calls that are not) ; stopped | `cargo test -p creda_aws` |
+| The page against the real agent, on the stand-ins, `creda fpga serve` the F2: a token wanted and a wrong one said; what is ready; a build sent from files picked, followed through its log to its AFI, run on an F2, started, ready; the counter reset, counted to 5 and to 255, `wrap` set; a value too wide said; the F2 stopped and ended; LibreLane's view and back; an agent away said | `node tests/aws.mjs`, in `ci` |
+
+Deliberate breaks: 16. Ten caught at once; four missed and caught now: the cycles' high word
+dropped (now a device answered from a script, past 2^32 cycles), an answer short of its batch
+taken (now said), the agent's user not let run the program as root (now its `sudo` line
+checked), a session's SSH kept after it failed (now a wait that times out, and the next call
+opening another). Two the same as what they broke: the page's two guards against a look left
+pending (when a build is shown, and when the next look is set), each covering for the other;
+the page then would have shown a build again over an F2, a bug met while writing this, which
+needs both gone and a look left pending past an F2's start, a race the browser test cannot pin.
+The page now follows a build and an F2's start by its own looks (`?awspoll=500` in the test),
+not only by Refresh, and the builds list follows them too.
+
+Not yet: the real run on an F2; the F2's address must be reachable from the agent (a public
+address, from the default VPC).
 
 ### A4: the FPGA beside the simulation
 

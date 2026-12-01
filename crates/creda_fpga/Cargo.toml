@@ -8,11 +8,9 @@ publish.workspace = true
 
 [dependencies]
 creda_core.workspace = true
-serde_json.workspace = true
-
-[dev-dependencies]
 creda_synth.workspace = true
 creda_sim.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

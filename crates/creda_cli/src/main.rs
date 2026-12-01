@@ -195,6 +195,11 @@ enum Command {
         #[command(subcommand)]
         what: FlowCommand,
     },
+    /// A design as on an FPGA, without one.
+    Fpga {
+        #[command(subcommand)]
+        what: FpgaCommand,
+    },
     /// A design built for an AWS F2 FPGA, through the AWS command line of
     /// this machine: its credentials stay its own (`aws configure`).
     Aws {
@@ -231,6 +236,10 @@ enum AwsCommand {
         /// The bucket, if not `creda-fpga-ACCOUNT-REGION`.
         #[arg(long)]
         bucket: Option<String>,
+        /// The address SSH to the F2s may come from, as `203.0.113.7/32`;
+        /// if not given, this machine's, as AWS sees it.
+        #[arg(long)]
+        ssh_from: Option<String>,
     },
     /// What is ready, and what is not and how to make it so.
     Doctor,
@@ -255,6 +264,58 @@ enum AwsCommand {
     },
     /// The runs, newest first.
     Runs,
+    /// The agent, for the page: `creda aws`'s calls over HTTP, its token
+    /// wanted (kept in `~/.creda/aws_token`, printed here).
+    Serve {
+        /// Where it listens.
+        #[arg(long, default_value = "0.0.0.0:8090")]
+        listen: String,
+    },
+    /// A built design on an F2: started, driven, stopped.
+    Session {
+        #[command(subcommand)]
+        what: SessionCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    /// An F2 started with a run's AFI, loaded and ready to drive; it ends
+    /// itself when idle.
+    Start {
+        run: String,
+        /// Wait until it is ready.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// The sessions whose F2s are up.
+    List,
+    /// Inputs set, cycles stepped, outputs and cycles read.
+    Io {
+        id: String,
+        /// An input's value, as `a=0x1f` or `a=31`.
+        #[arg(long = "set", value_name = "INPUT=VALUE")]
+        set: Vec<String>,
+        /// Cycles to step after setting.
+        #[arg(long, default_value_t = 0)]
+        step: u32,
+    },
+    /// The F2 ended.
+    Stop { id: String },
+}
+
+#[derive(Subcommand)]
+enum FpgaCommand {
+    /// The FPGA's stand-in: the design wrapped and simulated, its
+    /// registers served with the line protocol on standard input and
+    /// output, as CReda's program on an F2 serves the FPGA's.
+    Serve {
+        /// The design: Verilog files.
+        #[arg(required = true)]
+        sources: Vec<PathBuf>,
+        #[arg(long)]
+        top: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -444,6 +505,9 @@ fn main() -> ExitCode {
             powerup,
         } => bench(&design, &hex, loops, max_cycles, engine, powerup),
         Command::Aws { what } => aws(what),
+        Command::Fpga {
+            what: FpgaCommand::Serve { sources, top },
+        } => fpga_serve(&sources, top.as_deref()),
         Command::Flow { what } => {
             let server = creda_flow::Server::from_env();
             match what {
@@ -672,6 +736,108 @@ fn simulate(
     }
 }
 
+/// Verilog files read, by their paths.
+fn read_sources(paths: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
+    paths
+        .iter()
+        .map(|path| {
+            Ok((
+                path.display().to_string(),
+                fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?,
+            ))
+        })
+        .collect()
+}
+
+/// See [`FpgaCommand::Serve`].
+fn fpga_serve(sources: &[PathBuf], top: Option<&str>) -> Result<(), String> {
+    let mut stand = creda_fpga::stand::Stand::new(&read_sources(sources)?, top)?;
+    let stdin = std::io::stdin();
+    creda_fpga::drive::serve(&mut stand, &mut stdin.lock(), &mut std::io::stdout().lock())
+        .map_err(|e| e.to_string())
+}
+
+/// See [`AwsCommand::Session`].
+fn session(what: SessionCommand) -> Result<(), String> {
+    let config = creda_aws::Config::load()?;
+    match what {
+        SessionCommand::Start { run, wait } => {
+            let id = creda_aws::session_start(&config, &run, &mut |line| println!("{line}"))?;
+            if !wait {
+                println!("ready in some minutes: `creda aws session list`");
+                return Ok(());
+            }
+            let mut last = String::new();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                let up = creda_aws::sessions(&config)?
+                    .into_iter()
+                    .find(|session| session.id == id);
+                let Some(up) = up else {
+                    return Err(format!("session {id}: its F2 is gone"));
+                };
+                let said = format!("[{}] {}", up.status, up.detail);
+                if said != last {
+                    println!("{said}");
+                    last = said;
+                }
+                match up.status.as_str() {
+                    "ready" => {
+                        println!("drive it: `creda aws session io {id} --set NAME=VALUE --step N`");
+                        return Ok(());
+                    }
+                    "failed" | "ended" => return Err(format!("session {id}: {}", up.detail)),
+                    _ => {}
+                }
+            }
+        }
+        SessionCommand::List => {
+            for up in creda_aws::sessions(&config)? {
+                println!(
+                    "{}  run {}  {} {}  {}  {}",
+                    up.id,
+                    up.run,
+                    up.instance,
+                    up.state,
+                    up.status,
+                    up.address.unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        SessionCommand::Io { id, set, step } => {
+            let mut open = creda_aws::session_open(&config, &id)?;
+            let mut writes = Vec::new();
+            for each in &set {
+                let (name, value) = each
+                    .split_once('=')
+                    .ok_or_else(|| format!("`{each}` is not INPUT=VALUE"))?;
+                let place = open
+                    .device
+                    .inputs
+                    .iter()
+                    .find(|place| place.name == name)
+                    .ok_or_else(|| format!("`{}` has no input `{name}`", open.device.top))?;
+                writes.push((
+                    name.to_owned(),
+                    creda_fpga::drive::words_of(place.width, value)?,
+                ));
+            }
+            let reading = open.device.io(&writes, step)?;
+            for (name, words) in &reading.outputs {
+                println!("{name} = {}", creda_fpga::drive::hex_of(words));
+            }
+            println!("cycles = {}", reading.cycles);
+            Ok(())
+        }
+        SessionCommand::Stop { id } => {
+            creda_aws::session_stop(&config, &id)?;
+            println!("session {id}: its F2 ended");
+            Ok(())
+        }
+    }
+}
+
 /// See [`Command::Aws`].
 fn aws(what: AwsCommand) -> Result<(), String> {
     let every = std::time::Duration::from_secs(30);
@@ -690,10 +856,15 @@ fn aws(what: AwsCommand) -> Result<(), String> {
             region,
             profile,
             bucket,
+            ssh_from,
         } => {
-            creda_aws::setup(&region, profile, bucket.as_deref(), &mut |line| {
-                println!("{line}")
-            })?;
+            creda_aws::setup(
+                &region,
+                profile,
+                bucket.as_deref(),
+                ssh_from.as_deref(),
+                &mut |line| println!("{line}"),
+            )?;
             println!("now `creda aws doctor`");
             Ok(())
         }
@@ -744,6 +915,14 @@ fn aws(what: AwsCommand) -> Result<(), String> {
                 );
             }
             Ok(())
+        }
+        AwsCommand::Session { what } => session(what),
+        AwsCommand::Serve { listen } => {
+            let token = creda_aws::serve::token()?;
+            let agent = std::sync::Arc::new(creda_aws::serve::Agent::new(Some(token.clone())));
+            creda_aws::serve::serve(agent, &listen, &mut |address| {
+                println!("the agent at http://{address}/api/aws/, its token {token}");
+            })
         }
         AwsCommand::Runs => {
             for id in creda_aws::runs(&creda_aws::Config::load()?)? {
