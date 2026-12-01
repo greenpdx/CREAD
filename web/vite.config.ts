@@ -11,6 +11,8 @@ const isolation = {
 
 export default defineConfig({
   plugins: [vue()],
+  // One `.env`, at the repository's root, for the page and the command line.
+  envDir: "..",
   // The simulator's worker is a module, as the page is.
   worker: { format: "es" },
   server: { headers: isolation },

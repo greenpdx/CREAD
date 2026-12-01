@@ -1,4 +1,6 @@
 /target
+# Where the servers are: your own addresses. Start from .env.example.
+.env
 *.vvp
 *.vcd
 /web/node_modules

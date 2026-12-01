@@ -95,7 +95,8 @@ would leave its folder is refused. No other new dependency.
                    [--out DIR] [--quiet]
 
 The server is `CREDA_FLOW_SERVER` if set, with `CREDA_FLOW_TOKEN` for a server that asks
-for one (as a bearer token, and on the log's URL); else `http://192.0.2.10:8080`. `run`
+for one (as a bearer token, and on the log's URL), from the environment or `.env`; else
+`http://localhost:8080`. `run`
 sends the job, prints the log (with `--quiet` only the flow's steps, `Running '...'`, and
 errors), unpacks the results into `DIR/<id>`, prints the metrics a run is judged by, and
 fails unless the run is clean: no DRC, LVS or antenna errors, and setup and hold met.
@@ -178,7 +179,7 @@ and `/api/jobs` becomes `/api/runs`. The archive code (gzip, tar) is dropped, an
 
 Auth, when on: `Authorization: Bearer <token>` on `fetch`; `?token=` on the log's
 `EventSource`, which cannot send headers. The server's address and token are settings of
-the page (default `http://192.0.2.10:8080`; `http://198.51.100.7:8080` from the LAN).
+the page (default `VITE_FLOW_SERVER` from `.env`, else `http://localhost:8080`).
 The server already sends CORS and `Cross-Origin-Resource-Policy: cross-origin`, so the
 page, under COOP and COEP, can call it directly.
 

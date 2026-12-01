@@ -17,9 +17,22 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-/// The server, from the container, unless `CREDA_FLOW_SERVER` says
-/// otherwise.
-pub const DEFAULT_SERVER: &str = "http://192.0.2.10:8080";
+/// The server when neither the environment nor `.env` names one: one on
+/// this machine.
+pub const DEFAULT_SERVER: &str = "http://localhost:8080";
+
+/// A setting from the environment, or else from `.env` in the current
+/// folder (`KEY=value` lines, as `.env.example` shows), if it is set.
+fn setting(key: &str) -> Option<String> {
+    let value = std::env::var(key).ok().or_else(|| {
+        let text = std::fs::read_to_string(".env").ok()?;
+        text.lines().find_map(|line| {
+            let (name, value) = line.trim().split_once('=')?;
+            (name.trim() == key).then(|| value.trim().trim_matches('"').to_owned())
+        })
+    })?;
+    (!value.is_empty()).then_some(value)
+}
 
 /// A server, and the token for it if it asks for one.
 #[derive(Clone, Debug)]
@@ -167,14 +180,12 @@ pub fn escape(text: &str, slashes: bool) -> String {
 }
 
 impl Server {
-    /// The server `CREDA_FLOW_SERVER` names, with `CREDA_FLOW_TOKEN`, or
-    /// the one from the container.
+    /// The server `CREDA_FLOW_SERVER` names, with `CREDA_FLOW_TOKEN`, from
+    /// the environment or `.env`; or [`DEFAULT_SERVER`].
     pub fn from_env() -> Server {
         Server {
-            url: std::env::var("CREDA_FLOW_SERVER").unwrap_or_else(|_| DEFAULT_SERVER.to_owned()),
-            token: std::env::var("CREDA_FLOW_TOKEN")
-                .ok()
-                .filter(|token| !token.is_empty()),
+            url: setting("CREDA_FLOW_SERVER").unwrap_or_else(|| DEFAULT_SERVER.to_owned()),
+            token: setting("CREDA_FLOW_TOKEN"),
         }
     }
 

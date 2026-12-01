@@ -190,7 +190,8 @@ enum Command {
     },
     /// The LibreLane server: designs sent to it, hardened, and what came
     /// of them brought back. The server is `CREDA_FLOW_SERVER`, if set,
-    /// with `CREDA_FLOW_TOKEN`; else the one the container reaches.
+    /// with `CREDA_FLOW_TOKEN`, from the environment or `.env`; else one on
+    /// this machine (`http://localhost:8080`).
     Flow {
         #[command(subcommand)]
         what: FlowCommand,

@@ -4,7 +4,9 @@
 // cross-origin with CORS and `Cross-Origin-Resource-Policy`, as the page,
 // cross-origin isolated, needs.
 
-export const DEFAULT_AGENT = "http://192.0.2.10:8090";
+/// `VITE_AWS_AGENT` in the `.env` at the repository's root (see
+/// `.env.example`), or an agent on this machine.
+export const DEFAULT_AGENT: string = import.meta.env.VITE_AWS_AGENT || "http://localhost:8090";
 
 export interface AwsRun {
   id: string;

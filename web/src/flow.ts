@@ -4,7 +4,9 @@
 // `Cross-Origin-Resource-Policy: cross-origin`, so the page, cross-origin
 // isolated as it is, may call it directly.
 
-export const DEFAULT_SERVER = "http://192.0.2.10:8080";
+/// `VITE_FLOW_SERVER` in the `.env` at the repository's root (see
+/// `.env.example`), or a server on this machine.
+export const DEFAULT_SERVER: string = import.meta.env.VITE_FLOW_SERVER || "http://localhost:8080";
 
 export interface RunStatus {
   id: string;

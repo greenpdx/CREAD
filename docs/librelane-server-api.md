@@ -4,6 +4,8 @@ How a client (CReda, scripts, curl) talks to the LibreLane server.
 
 ## Connecting
 
+The addresses here are examples. CReda takes the real one from `.env` at its repository's root (see `.env.example`).
+
 | From | Base URL |
 |---|---|
 | Incus containers (e.g. `rustvue`) | `http://192.0.2.10:8080` |
