@@ -593,13 +593,19 @@ pub fn fmt(dir: &Path, check: bool) -> Result<(), String> {
 
 /// Draws every module of the project that has no drawing, and writes
 /// it back.
-pub fn lay_out(dir: &Path) -> Result<(), String> {
+pub fn lay_out(dir: &Path, again: &[String]) -> Result<(), String> {
     let (_, project) = read(dir)?;
+    if let Some(name) = again
+        .iter()
+        .find(|name| !project.modules.contains_key(*name))
+    {
+        return Err(format!("there is no module `{name}` to draw again"));
+    }
     let mut drawn = 0;
     for (name, module) in &project.modules {
         let empty = module.geometry.places.is_empty() && module.geometry.wires.is_empty();
         // A Verilog block and a state machine are not drawings of blocks.
-        if !empty || module.verilog.is_some() || module.fsm.is_some() {
+        if !(empty || again.contains(name)) || module.verilog.is_some() || module.fsm.is_some() {
             continue;
         }
         let mut module = module.clone();

@@ -1337,25 +1337,33 @@ impl Editor {
     /// puts them, as when a block's pins are put anew. Nothing if no pin
     /// of a placed instance moves.
     pub fn follow_parts(&self, parts: &Parts) -> Vec<Command> {
-        let module = self.document.module();
-        let (old, new) = (pin_points(module, &self.parts), pin_points(module, parts));
-        // Each pin by its instance and name: the order of a symbol's pins
-        // may be what changed.
-        let moves: Vec<(Point, Point, &str)> = old
-            .iter()
-            .filter(|pin| pin.pin.is_some())
-            .filter_map(|pin| {
-                let now = new.iter().find(|now| now.label == pin.label)?;
-                (now.at != pin.at).then_some((pin.at, now.at, pin.signal?))
-            })
-            .collect();
-        let mut group = Vec::new();
-        if !moves.is_empty() {
-            follow_wires(module, &moves, &new, &|_| false, &mut group);
-        }
-        group
+        follow_symbols(self.document.module(), &self.parts, parts)
     }
+}
 
+/// What takes the ends of `module`'s wires that are on pins of its
+/// instances from where `old` puts the pins to where `new` puts them.
+/// Nothing if no pin of a placed instance moves.
+pub fn follow_symbols(module: &Module, old: &dyn Symbols, new: &dyn Symbols) -> Vec<Command> {
+    let (old, new) = (pin_points(module, old), pin_points(module, new));
+    // Each pin by its instance and name: the order of a symbol's pins may
+    // be what changed.
+    let moves: Vec<(Point, Point, &str)> = old
+        .iter()
+        .filter(|pin| pin.pin.is_some())
+        .filter_map(|pin| {
+            let now = new.iter().find(|now| now.label == pin.label)?;
+            (now.at != pin.at).then_some((pin.at, now.at, pin.signal?))
+        })
+        .collect();
+    let mut group = Vec::new();
+    if !moves.is_empty() {
+        follow_wires(module, &moves, &new, &|_| false, &mut group);
+    }
+    group
+}
+
+impl Editor {
     /// Adds the commands that move each selected wire by `by`.
     fn shift_wires(&self, by: Point, group: &mut Vec<Command>) {
         if by == (0, 0) {

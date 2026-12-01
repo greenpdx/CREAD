@@ -153,8 +153,10 @@ try {
   await wire([[8, 6], [8, 14], [10, 14]]);
   await wire([[2, 8], [20, 8]]);
   await wire([[14, 13], [17, 13], [17, 7], [20, 7]]);
+  // The traffic light's outputs: its symbol is 5 wide, for the names of
+  // its pins.
   for (const [place] of lights.entries()) {
-    await wire([[24, 5 + place], [32, 5 + place]]);
+    await wire([[25, 5 + place], [32, 5 + place]]);
   }
   await page.click("#fit");
   await settled();

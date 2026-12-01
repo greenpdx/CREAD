@@ -492,7 +492,31 @@ pub fn read_project_with(
             "the module `{name}` has the name of a block of the library, and would be taken for it: rename it, its file and where it is placed, to open the project"
         ));
     }
+    widen(&mut project);
     Ok(project)
+}
+
+/// Drawings made when every symbol was 4 units wide, brought up to now,
+/// when a module's symbol is as wide as its pins' names need: in each
+/// drawing that agrees with the old widths, the wire ends on pins that
+/// moved go to where the pins are now. (A pin moved out along the wire
+/// leaving it still touches it, but the wire would start inside the
+/// body.) Done once: then no wire ends where a pin was, and a drawing
+/// made for the new widths does not agree with the old.
+fn widen(project: &mut Project) {
+    let symbols = project.clone();
+    let before = crate::symbol::AtFixedWidth(&symbols);
+    for module in project.modules.values_mut() {
+        if module.geometry.wires.is_empty()
+            || !crate::geometry::disagreements(module, &before).is_empty()
+        {
+            continue;
+        }
+        for command in crate::editor::follow_symbols(module, &before, &symbols) {
+            // A wire this cannot move is left, and said where it is drawn.
+            let _ = module.apply(&command);
+        }
+    }
 }
 
 fn read_drawn(project_file: &str, modules: &[(String, String)]) -> Result<Project, String> {

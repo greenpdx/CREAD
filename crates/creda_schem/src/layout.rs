@@ -143,7 +143,13 @@ pub fn lay_out(module: &mut Module, symbols: &dyn Symbols) -> Result<(), String>
     let mut x = 4;
     for c in 0..=last {
         left[c] = x;
-        let right = if c == 0 || c == last { x } else { x + WIDTH };
+        // As wide as the widest symbol in it.
+        let widest = (0..instances.len())
+            .filter(|index| column[*index] == c)
+            .map(|index| shapes[index].width)
+            .max()
+            .unwrap_or(WIDTH);
+        let right = if c == 0 || c == last { x } else { x + widest };
         let mut at = right + MARGIN;
         for signal in &sources[c] {
             track.insert((c, signal.clone(), false), at);

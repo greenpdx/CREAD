@@ -3,7 +3,8 @@
 //! Symbols are small and sized by their pins. Inputs are down the left
 //! side and outputs down the right, one grid unit apart, in the order the
 //! block or module declares them. A symbol with N pins on its busier side
-//! is N + 1 units tall.
+//! is N + 1 units tall. A block of the library is 4 units wide; a module
+//! is as wide as the names of its pins need, row by row, and 4 at least.
 //!
 //! How a symbol is drawn is not decided here, only where things are.
 
@@ -13,8 +14,42 @@ use crate::expr::Expr;
 use crate::library;
 use crate::model::{Dir, Instance, Module, Place, Project};
 
-/// How wide every symbol is, in grid units.
+/// How wide every block's symbol is, in grid units, and every module's
+/// at least.
 pub const WIDTH: i32 = 4;
+
+/// How wide a character of a pin's name is drawn, in grid units, with a
+/// little to spare: the names are written 0.45 of a unit high (`draw`),
+/// and measured on the sheet a character of them takes about 0.25.
+const CHAR: f64 = 0.27;
+/// From the edge of the body to where a name starts: the pin's stub and
+/// a little more (`draw`).
+const INSET: f64 = 0.65;
+/// Between the names of the two sides on one row.
+const GAP: f64 = 0.4;
+
+/// How wide a module's symbol is for its pins: on each row, the names on
+/// the left and on the right side by side, with room between, or the one
+/// name there.
+pub fn width_for<'a>(pins: impl Iterator<Item = (&'a str, bool)>) -> i32 {
+    let (mut left, mut right): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    for (name, on_left) in pins {
+        let side = if on_left { &mut left } else { &mut right };
+        side.push(name.chars().count());
+    }
+    let rows = left.len().max(right.len());
+    let need = (0..rows)
+        .map(|row| {
+            let (a, b) = (
+                left.get(row).copied().unwrap_or(0),
+                right.get(row).copied().unwrap_or(0),
+            );
+            let gap = if a > 0 && b > 0 { GAP } else { 0.0 };
+            (a + b) as f64 * CHAR + 2.0 * INSET + gap
+        })
+        .fold(0.0, f64::max);
+    WIDTH.max(need.ceil() as i32)
+}
 
 /// A pin, by where it is on an unturned symbol whose top left corner is
 /// at the origin.
@@ -40,13 +75,26 @@ impl Symbol {
     /// the right: for each its name, direction, whether it may be left
     /// unconnected, and whether it is on the left.
     fn from_pins<'a>(pins: impl Iterator<Item = (&'a str, Dir, bool, bool)>) -> Symbol {
+        Symbol::from_pins_at(pins, WIDTH)
+    }
+
+    /// A module's symbol: the same, as wide as its pins' names need.
+    fn sized<'a>(pins: impl Iterator<Item = (&'a str, Dir, bool, bool)> + Clone) -> Symbol {
+        let width = width_for(pins.clone().map(|(name, _, _, left)| (name, left)));
+        Symbol::from_pins_at(pins, width)
+    }
+
+    fn from_pins_at<'a>(
+        pins: impl Iterator<Item = (&'a str, Dir, bool, bool)>,
+        width: i32,
+    ) -> Symbol {
         let (mut left, mut right) = (0, 0);
         let pins: Vec<Pin> = pins
             .map(|(name, dir, optional, on_left)| {
                 let (side, dx) = if on_left {
                     (&mut left, 0)
                 } else {
-                    (&mut right, WIDTH)
+                    (&mut right, width)
                 };
                 *side += 1;
                 Pin {
@@ -59,10 +107,31 @@ impl Symbol {
             })
             .collect();
         Symbol {
-            width: WIDTH,
+            width,
             height: left.max(right) + 1,
             pins,
         }
+    }
+
+    /// The same symbol made `width` wide: its right side's pins with it.
+    pub fn at_width(mut self, width: i32) -> Symbol {
+        for pin in &mut self.pins {
+            if pin.dx == self.width {
+                pin.dx = width;
+            }
+        }
+        self.width = width;
+        self
+    }
+}
+
+/// Symbols as every symbol was before modules were sized by their pins'
+/// names: all 4 units wide. What a drawing made then was drawn against.
+pub struct AtFixedWidth<'a>(pub &'a dyn Symbols);
+
+impl Symbols for AtFixedWidth<'_> {
+    fn symbol(&self, of: &str) -> Option<Symbol> {
+        self.0.symbol(of).map(|symbol| symbol.at_width(WIDTH))
     }
 }
 
@@ -121,7 +190,7 @@ impl Symbols for Project {
     fn symbol(&self, of: &str) -> Option<Symbol> {
         LibrarySymbols.symbol(of).or_else(|| {
             let module = self.modules.get(of)?;
-            Some(Symbol::from_pins(module.ports.iter().map(|port| {
+            Some(Symbol::sized(module.ports.iter().map(|port| {
                 (
                     port.name.as_str(),
                     port.dir,
@@ -144,6 +213,8 @@ pub struct Part {
     pub pins: Vec<(String, Dir, Expr, bool)>,
     /// For each pin, whether it is on the left of the symbol.
     pub left: Vec<bool>,
+    /// A module's, as wide as its pins' names need; else a block's.
+    pub sized: bool,
 }
 
 impl Part {
@@ -172,6 +243,7 @@ impl Part {
                 })
                 .collect(),
             left: pins.iter().map(|pin| pin.dir == Dir::In).collect(),
+            sized: false,
         }
     }
 
@@ -192,16 +264,20 @@ impl Part {
                 .iter()
                 .map(|port| port.side.is_left(port.dir))
                 .collect(),
+            sized: true,
         }
     }
 
     pub fn symbol(&self) -> Symbol {
-        Symbol::from_pins(
-            self.pins
-                .iter()
-                .zip(&self.left)
-                .map(|((name, dir, _, optional), left)| (name.as_str(), *dir, *optional, *left)),
-        )
+        let pins = self
+            .pins
+            .iter()
+            .zip(&self.left)
+            .map(|((name, dir, _, optional), left)| (name.as_str(), *dir, *optional, *left));
+        match self.sized {
+            true => Symbol::sized(pins),
+            false => Symbol::from_pins(pins),
+        }
     }
 }
 
