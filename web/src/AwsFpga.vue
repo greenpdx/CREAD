@@ -431,6 +431,7 @@ onBeforeUnmount(stopTimer);
         <button id="aws-refresh" type="button" title="Ask the agent again" @click="refresh">Refresh</button>
         <button id="aws-close" type="button" title="Back to the sheet" @click="$emit('close')">Close</button>
       </div>
+      <p class="transform-what">Transform the design: into a chip using LibreLane or FPGA development</p>
       <label class="field">Agent <input id="aws-agent" v-model="agentUrl" spellcheck="false" @change="refresh" /></label>
       <label class="field">Token <input id="aws-token" v-model="token" type="password" placeholder="as `creda aws serve` printed it" @change="refresh" /></label>
       <p v-if="problem" id="aws-problem" class="bad"><Said :text="problem" /></p>
@@ -847,5 +848,10 @@ td.value {
   font-family: monospace;
   margin: 0;
   padding-left: 1.5rem;
+}
+.transform-what {
+  margin: 2px 0 8px;
+  color: #8b949e;
+  font-size: 0.85rem;
 }
 </style>

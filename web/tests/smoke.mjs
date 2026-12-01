@@ -549,7 +549,8 @@ try {
 
   // Run, flat out, and move the sheet about while it runs: a pointer
   // event before every frame for two seconds. No frame is late, and the
-  // run has gone on meanwhile.
+  // run has gone on meanwhile. Run goes 10 cycles a second unless told.
+  await page.selectOption("#sim-speed", "0");
   await page.click("#sim-run");
   await page.waitForSelector("#sim-pause", { timeout: 5000 });
   const frames = await page.evaluate(async () => {

@@ -978,8 +978,8 @@ async function toggleSim() {
 // controls are set to.
 const running = ref(false);
 const simRate = ref(0);
-const runSpeed = ref(0);
-const manyCycles = ref(10);
+const runSpeed = ref(10);
+const manyCycles = ref(100);
 
 /// Asks the worker for something that ends a run in hand, and shows
 /// what came of it.
@@ -1644,7 +1644,7 @@ onBeforeUnmount(() => {
     <button id="undo" type="button" title="Undo (Ctrl+Z)" :disabled="!status?.canUndo" @click="act('undo')">Undo</button>
     <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
     <button id="fit" type="button" title="The schematic, all of it in view (F): the Transform view, the Testbench and the Verilog closed" @click="fit">Fit</button>
-    <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="Transform the design: into a chip on the LibreLane server, or onto an AWS F2 FPGA" @click="flowOpen = !flowOpen">Transform</button>
+    <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="Transform the design: into a chip using LibreLane or FPGA development" @click="flowOpen = !flowOpen">Transform</button>
     <button id="bench-toggle" type="button" :class="{ on: benchOpen }" title="A testbench in Verilog: written, run on the top module, what it printed and what failed" @click="benchOpen = !benchOpen">Testbench</button>
     <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
   </header>
@@ -1861,12 +1861,9 @@ onBeforeUnmount(() => {
           <span v-if="running" id="sim-rate" class="count"> · {{ Math.round(simRate).toLocaleString("en") }} cycles/s</span>
         </h2>
         <div v-if="sim && !simError" id="sim-controls">
-          <button id="sim-edge" type="button" title="To the next edge of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'edges', count: 1 }))">Edge</button>
-          <button id="sim-cycle" type="button" title="One cycle of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: 1 }))">Cycle</button>
-          <input id="sim-many" v-model.number="manyCycles" type="number" min="1" title="How many cycles the next button runs" />
-          <button id="sim-n" type="button" title="That many cycles" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: Math.max(1, Math.floor(manyCycles) || 1) }))">Cycles</button>
-          <button v-if="!running" id="sim-run" type="button" title="Run until paused" :disabled="sim.cycle === null" @click="attempt(() => control({ kind: 'run', rate: runSpeed }))">Run</button>
-          <button v-else id="sim-pause" type="button" class="on" title="Stop where it is" @click="attempt(() => control({ kind: 'pause' }))">Pause</button>
+          <!-- Running or not, first and in colour: red stopped, green running. -->
+          <button v-if="!running" id="sim-run" type="button" class="stopped" title="Stopped: run until paused" :disabled="sim.cycle === null" @click="attempt(() => control({ kind: 'run', rate: runSpeed }))">Run</button>
+          <button v-else id="sim-pause" type="button" class="on running" title="Running: stop where it is" @click="attempt(() => control({ kind: 'pause' }))">Pause</button>
           <select id="sim-speed" v-model.number="runSpeed" title="How fast Run goes, in cycles a second" :disabled="running">
             <option :value="1">1/s</option>
             <option :value="10">10/s</option>
@@ -1874,6 +1871,13 @@ onBeforeUnmount(() => {
             <option :value="0">flat out</option>
           </select>
           <button id="sim-reset" type="button" title="Back to time zero, the inputs as they are" @click="attempt(() => control({ kind: 'reset', zero: sim?.zero ?? false }))">Reset</button>
+          <!-- Each a line of its own: running; stepping; what is kept. -->
+          <span class="break" />
+          <button id="sim-edge" type="button" title="To the next edge of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'edges', count: 1 }))">Edge</button>
+          <button id="sim-cycle" type="button" title="One cycle of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: 1 }))">Cycle</button>
+          <input id="sim-many" v-model.number="manyCycles" type="number" min="1" title="How many cycles the next button runs" />
+          <button id="sim-n" type="button" title="That many cycles" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: Math.max(1, Math.floor(manyCycles) || 1) }))">Cycles</button>
+          <span class="break" />
           <select id="sim-powerup" :value="sim.zero ? 'zero' : 'x'" title="What registers hold before anything is stored; changing it resets" @change="attempt(() => control({ kind: 'reset', zero: ($event.target as HTMLSelectElement).value === 'zero' }))">
             <option value="x">power up X</option>
             <option value="zero">power up 0</option>
@@ -2521,6 +2525,10 @@ footer {
 #sim-many {
   width: 3.5rem;
 }
+#sim-controls .break {
+  flex-basis: 100%;
+  height: 0;
+}
 #sim-controls .note {
   flex-basis: 100%;
   margin: 0.2rem 0 0;
@@ -2555,5 +2563,20 @@ footer {
 }
 #hint.refused {
   color: #f85149;
+}
+#sim-run.stopped {
+  background: #b62324;
+  border-color: #f85149;
+  color: #fff;
+}
+#sim-run.stopped:disabled {
+  background: #3d1d1f;
+  border-color: #6e3630;
+  color: #8b949e;
+}
+#sim-pause.running {
+  background: #1a7f37;
+  border-color: #3fb950;
+  color: #fff;
 }
 </style>

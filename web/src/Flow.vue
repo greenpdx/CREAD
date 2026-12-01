@@ -573,6 +573,7 @@ onBeforeUnmount(() => {
         <button id="flow-aws" type="button" title="The design on an AWS F2 FPGA: built, and driven there" @click="$emit('aws')">AWS FPGA</button>
         <button id="flow-close" type="button" title="Back to the sheet" @click="$emit('close')">Close</button>
       </div>
+      <p class="transform-what">Transform the design: into a chip using LibreLane or FPGA development</p>
       <label class="field">Server <input id="flow-server" v-model="serverUrl" spellcheck="false" @change="refresh" /></label>
       <label class="field">Token <input id="flow-token" v-model="token" type="password" placeholder="none" @change="refresh" /></label>
       <div class="filters">
@@ -1180,5 +1181,10 @@ pre {
   max-width: 100%;
   background: #fff;
   margin-top: 0.4rem;
+}
+.transform-what {
+  margin: 2px 0 8px;
+  color: #8b949e;
+  font-size: 0.85rem;
 }
 </style>

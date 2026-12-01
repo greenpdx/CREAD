@@ -158,6 +158,8 @@ try {
   /// Runs flat out and watches the page for `count` frames, the sheet
   /// dragged round a circle the while.
   const running = async ({ page, sim }, what, count) => {
+    // Run goes 10 cycles a second unless told.
+    await page.selectOption("#sim-speed", "0");
     await page.click("#sim-run");
     await page.waitForSelector("#sim-pause", { timeout: 5000 });
     const before = await sim("time");
