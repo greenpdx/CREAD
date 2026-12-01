@@ -6,7 +6,7 @@
 
 /// `VITE_FLOW_SERVER` in the `.env` at the repository's root (see
 /// `.env.example`), or a server on this machine.
-export const DEFAULT_SERVER: string = import.meta.env.VITE_FLOW_SERVER || "http://localhost:8080";
+export const DEFAULT_SERVER: string = import.meta.env.VITE_FLOW_SERVER || "https://localhost:8080";
 
 export interface RunStatus {
   id: string;

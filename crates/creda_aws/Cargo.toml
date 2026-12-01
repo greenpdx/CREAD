@@ -10,6 +10,14 @@ publish.workspace = true
 creda_fpga.workspace = true
 creda_synth.workspace = true
 serde_json.workspace = true
+axum.workspace = true
+axum-server.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+time.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
 
 [lints]
 workspace = true

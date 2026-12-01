@@ -10,19 +10,23 @@
 //! a corner by its parts, not by a folder name made up here. Everything
 //! else a run made is a file of the run, read the one way.
 
+#[cfg(feature = "client")]
 pub mod http;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(feature = "client")]
+use serde_json::json;
 
 /// The server when neither the environment nor `.env` names one: one on
 /// this machine.
-pub const DEFAULT_SERVER: &str = "http://localhost:8080";
+pub const DEFAULT_SERVER: &str = "https://localhost:8080";
 
 /// A setting from the environment, or else from `.env` in the current
 /// folder (`KEY=value` lines, as `.env.example` shows), if it is set.
+#[cfg(feature = "client")]
 fn setting(key: &str) -> Option<String> {
     let value = std::env::var(key).ok().or_else(|| {
         let text = std::fs::read_to_string(".env").ok()?;
@@ -39,6 +43,9 @@ fn setting(key: &str) -> Option<String> {
 pub struct Server {
     pub url: String,
     pub token: Option<String>,
+    /// A certificate to trust (PEM): the server's own, when it is
+    /// self-signed.
+    pub ca: Option<PathBuf>,
 }
 
 /// A run to send: the top module, its files by flat name, LibreLane's
@@ -179,13 +186,16 @@ pub fn escape(text: &str, slashes: bool) -> String {
     out
 }
 
+#[cfg(feature = "client")]
 impl Server {
-    /// The server `CREDA_FLOW_SERVER` names, with `CREDA_FLOW_TOKEN`, from
-    /// the environment or `.env`; or [`DEFAULT_SERVER`].
+    /// The server `CREDA_FLOW_SERVER` names, with `CREDA_FLOW_TOKEN` and
+    /// the certificate `CREDA_FLOW_CA` names, from the environment or
+    /// `.env`; or [`DEFAULT_SERVER`].
     pub fn from_env() -> Server {
         Server {
             url: setting("CREDA_FLOW_SERVER").unwrap_or_else(|| DEFAULT_SERVER.to_owned()),
             token: setting("CREDA_FLOW_TOKEN"),
+            ca: setting("CREDA_FLOW_CA").map(PathBuf::from),
         }
     }
 
@@ -205,7 +215,7 @@ impl Server {
         if !body.is_empty() {
             headers.push(("Content-Type", "application/json".to_owned()));
         }
-        let response = http::request(&self.url(path), method, &headers, body)?;
+        let response = http::request(&self.url(path), method, &headers, body, self.ca.as_deref())?;
         let value: Value = serde_json::from_slice(&response.body).map_err(|_| {
             format!(
                 "{path}: the server answered {}: {}",
@@ -286,20 +296,25 @@ impl Server {
             path.push_str(&format!("?token={}", escape(token, false)));
         }
         let mut ending = false;
-        let status = http::lines(&self.url(&path), &self.headers(), |line| {
-            if line == "event: end" {
-                ending = true;
-            } else if let Some(data) = line
-                .strip_prefix("data: ")
-                .or_else(|| line.strip_prefix("data:"))
-            {
-                if ending {
-                    return false;
+        let status = http::lines(
+            &self.url(&path),
+            &self.headers(),
+            self.ca.as_deref(),
+            |line| {
+                if line == "event: end" {
+                    ending = true;
+                } else if let Some(data) = line
+                    .strip_prefix("data: ")
+                    .or_else(|| line.strip_prefix("data:"))
+                {
+                    if ending {
+                        return false;
+                    }
+                    each(data);
                 }
-                each(data);
-            }
-            true
-        })?;
+                true
+            },
+        )?;
         if status != 200 {
             return Err(format!("the log of {id}: the server answered {status}"));
         }
@@ -378,7 +393,13 @@ impl Server {
     }
 
     fn bytes(&self, path: &str, id: &str) -> Result<Vec<u8>, String> {
-        let response = http::request(&self.url(path), "GET", &self.headers(), &[])?;
+        let response = http::request(
+            &self.url(path),
+            "GET",
+            &self.headers(),
+            &[],
+            self.ca.as_deref(),
+        )?;
         if response.status != 200 {
             let error = serde_json::from_slice(&response.body)
                 .map(|value: Value| said(response.status, &value))
@@ -537,6 +558,7 @@ pub fn base64(text: &str) -> Option<Vec<u8>> {
 
 /// An error as the server says it: its status and its `error`, or the
 /// whole answer.
+#[cfg(feature = "client")]
 fn said(status: u16, value: &Value) -> String {
     let error = value
         .get("error")
@@ -545,6 +567,7 @@ fn said(status: u16, value: &Value) -> String {
     format!("{status} {error}")
 }
 
+#[cfg(feature = "client")]
 fn status_of(value: &Value) -> Status {
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     Status {

@@ -36,6 +36,8 @@ const keep = (key: string, value: string) => {
 };
 
 const agentUrl = ref(props.agent || kept(AGENT_KEY) || DEFAULT_AGENT);
+/// Where a browser that does not trust the agent's certificate yet is sent to accept it.
+const healthUrl = computed(() => `${agentUrl.value.replace(/\/+$/, "")}/api/aws/health`);
 const token = ref(kept(TOKEN_KEY));
 const agent = computed(() => new AwsAgent(agentUrl.value.trim(), token.value.trim()));
 const answers = ref<boolean | null>(null);
@@ -434,6 +436,7 @@ onBeforeUnmount(stopTimer);
       <p v-if="problem" id="aws-problem" class="bad"><Said :text="problem" /></p>
       <div v-if="answers === false" id="aws-no-agent" class="dim">
         The agent runs on the server that holds the AWS credentials: <code>creda aws serve</code> there, or <code>creda aws service</code> once to keep it running. It prints its token, for the field above.
+        If it runs and still does not answer, this browser may not trust its certificate yet: open <a :href="healthUrl" target="_blank" rel="noopener noreferrer">{{ healthUrl }}</a> once and accept it.
       </div>
       <ul v-if="checks.length" id="aws-doctor" :class="{ ready }">
         <li v-for="check in checks" :key="check.key" :data-key="check.key" :class="check.ok ? 'ok' : 'bad'">

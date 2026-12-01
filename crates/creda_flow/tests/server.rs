@@ -51,8 +51,85 @@ fn stand_in(answer: fn(&str, &str) -> Vec<u8>) -> (Server, Seen) {
     let server = Server {
         url: format!("http://127.0.0.1:{port}"),
         token: None,
+        ca: None,
     };
     (server, seen)
+}
+
+/// The same over TLS, with a certificate made for `localhost` alone: the
+/// client and that certificate's file.
+fn stand_in_tls(answer: fn(&str, &str) -> Vec<u8>) -> (Server, std::path::PathBuf) {
+    let pair = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let cert = std::env::temp_dir().join(format!("creda-flow-test-{}.pem", std::process::id()));
+    std::fs::write(&cert, pair.cert.pem()).unwrap();
+    let config = Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![pair.cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(pair.signing_key.serialize_der().into()),
+        )
+        .unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+            let mut tls = rustls::StreamOwned::new(connection, stream.unwrap());
+            let mut reader = BufReader::new(&mut tls);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                continue; // a client that did not trust the certificate
+            }
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut words = line.split_whitespace();
+            let (method, path) = (
+                words.next().unwrap().to_owned(),
+                words.next().unwrap().to_owned(),
+            );
+            tls.write_all(&answer(&method, &path)).unwrap();
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        }
+    });
+    let server = Server {
+        url: format!("https://localhost:{port}"),
+        token: None,
+        ca: Some(cert.clone()),
+    };
+    (server, cert)
+}
+
+#[test]
+fn over_https_with_the_servers_own_certificate() {
+    let (client, cert) = stand_in_tls(adder);
+    // A status (chunked), its log followed as it comes, and files listed.
+    assert_eq!(client.status("0123456789ab").unwrap().id, "0123456789ab");
+    let mut lines = Vec::new();
+    client
+        .follow("0123456789ab", |line| lines.push(line.to_owned()))
+        .unwrap();
+    assert!(!lines.is_empty());
+    assert!(!client.files("0123456789ab", "").unwrap().is_empty());
+    // Not trusting it: refused, with what to do.
+    let doubtful = Server { ca: None, ..client };
+    let error = doubtful.status("0123456789ab").unwrap_err();
+    assert!(
+        error.contains("not trusted") && error.contains("CREDA_FLOW_CA"),
+        "{error}"
+    );
+    let _ = std::fs::remove_file(cert);
 }
 
 fn json(status: &str, body: &str) -> Vec<u8> {

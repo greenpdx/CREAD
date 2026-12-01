@@ -193,7 +193,8 @@ real run of the counter, by hand.
   (`sdk_setup.sh`), loads the AFI, puts the program in place, says `ready` in S3; then a watch
   ends it after 30 minutes idle or 8 hours up, whatever the agent does. `session_open` runs the
   program over SSH (a known-hosts file for each session) and drives it; `session_stop` ends it.
-- **The agent** (`creda aws serve`, port 8090): HTTP for the page, CORS and CORP as the
+- **The agent** (`creda aws serve`, port 8090): HTTPS for the page (axum; a self-signed
+  certificate made beside the token, `--cert`/`--key` for one of your own), CORS and CORP as the
   LibreLane server, a token (made once, kept in `~/.creda/aws_token`, printed at start) wanted
   for all but `health`. Its calls: doctor; runs listed (their small files in one copy, their
   AFIs in one question), one, its log, one started; sessions listed, one started, stopped, its

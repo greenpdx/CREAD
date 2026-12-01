@@ -6,8 +6,19 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# The client of the server, over HTTP or HTTPS: not for WebAssembly, where
+# the page's own fetch is the client and only the summaries are wanted.
+default = ["client"]
+client = ["dep:rustls", "dep:webpki-roots"]
+
 [dependencies]
+rustls = { workspace = true, optional = true }
 serde_json.workspace = true
+webpki-roots = { workspace = true, optional = true }
+
+[dev-dependencies]
+rcgen = { workspace = true, features = ["crypto", "pem", "ring"] }
 
 [lints]
 workspace = true

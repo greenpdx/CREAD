@@ -26,36 +26,64 @@
 //! | `POST /api/aws/sessions/ID/replay` `{"inputs": [name], "cycles": [[value]]}` | `{"outputs": [name], "cycles": [[value]]}`: each cycle's inputs written, its outputs read, a cycle stepped |
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
 use serde_json::{Value, json};
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::{Config, Open, session_open};
 
 /// The largest body taken: a design's files.
 const MOST: usize = 32 << 20;
 
-/// The agent: the sessions it holds open, by id.
-#[derive(Default)]
+/// The agent: its token, and the sessions it holds open, by id. Cloned for
+/// each request; the clones share the sessions.
+#[derive(Clone, Default)]
 pub struct Agent {
     pub token: Option<String>,
-    open: Mutex<HashMap<String, Arc<Mutex<Open>>>>,
+    open: Arc<Mutex<HashMap<String, Arc<Mutex<Open>>>>>,
 }
 
 /// An answer: its status, its type, its body.
 pub struct Answer {
     pub status: u16,
-    pub kind: &'static str,
+    pub kind: String,
     pub body: Vec<u8>,
+}
+
+impl IntoResponse for Answer {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let kind =
+            HeaderValue::from_str(&self.kind).unwrap_or(HeaderValue::from_static("text/plain"));
+        (status, [(header::CONTENT_TYPE, kind)], self.body).into_response()
+    }
 }
 
 fn json_answer(status: u16, value: &Value) -> Answer {
     Answer {
         status,
-        kind: "application/json",
+        kind: "application/json".into(),
         body: value.to_string().into_bytes(),
+    }
+}
+
+fn text_answer(text: String) -> Answer {
+    Answer {
+        status: 200,
+        kind: "text/plain; charset=utf-8".into(),
+        body: text.into_bytes(),
     }
 }
 
@@ -73,19 +101,246 @@ fn failed(why: String) -> Answer {
     refused(status, &why)
 }
 
+/// What is not there a 404, else a conflict: a session that cannot be.
+fn conflict(why: String) -> Answer {
+    if why.starts_with("there is no") {
+        refused(404, &why)
+    } else {
+        refused(409, &why)
+    }
+}
+
 fn config() -> Result<Config, Answer> {
     Config::load().map_err(|why| refused(503, &why))
+}
+
+/// A request's body as JSON: none is `null`.
+fn body_of(body: Result<Bytes, BytesRejection>) -> Result<Value, Answer> {
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return Err(refused(413, "more than 32 MB"));
+        }
+        Err(rejection) => return Err(refused(400, &rejection.body_text())),
+    };
+    if body.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&body)
+        .map_err(|error| refused(400, &format!("the body is not JSON: {error}")))
+}
+
+/// Work that calls `aws` or SSH, on a thread that may wait.
+async fn blocking(work: impl FnOnce() -> Result<Answer, Answer> + Send + 'static) -> Answer {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|error| Err(refused(500, &error.to_string())))
+        .unwrap_or_else(|answer| answer)
+}
+
+type Agent_ = State<Agent>;
+type Sent = Result<Bytes, BytesRejection>;
+
+async fn health(State(agent): Agent_) -> Answer {
+    json_answer(
+        200,
+        &json!({"agent": "creda-aws", "token": agent.token.is_some()}),
+    )
+}
+
+async fn doctor(State(agent): Agent_) -> Answer {
+    blocking(move || agent.doctor()).await
+}
+
+async fn setup(sent: Sent) -> Answer {
+    blocking(move || Agent::setup(&body_of(sent)?)).await
+}
+
+async fn limit(sent: Sent) -> Answer {
+    blocking(move || {
+        let limit = body_of(sent)?["limit"]
+            .as_f64()
+            .ok_or_else(|| refused(400, "a limit wants `limit`: dollars an hour"))?;
+        let config = crate::ready::set_limit(limit).map_err(|why| refused(400, &why))?;
+        Ok(json_answer(200, &json!({"limit": config.limit_per_hour})))
+    })
+    .await
+}
+
+async fn costs() -> Answer {
+    blocking(|| {
+        let config = config()?;
+        let running = crate::ready::running(&config).map_err(failed)?;
+        Ok(json_answer(
+            200,
+            &crate::ready::costs_json(&config, &running),
+        ))
+    })
+    .await
+}
+
+async fn runs() -> Answer {
+    blocking(Agent::runs).await
+}
+
+async fn build(sent: Sent) -> Answer {
+    blocking(move || Agent::build(&body_of(sent)?)).await
+}
+
+async fn run(Path(id): Path<String>) -> Answer {
+    blocking(move || Agent::run(&id)).await
+}
+
+async fn build_stop(Path(id): Path<String>) -> Answer {
+    blocking(move || {
+        crate::build_stop(&config()?, &id).map_err(failed)?;
+        Ok(json_answer(200, &json!({"id": id, "stopped": true})))
+    })
+    .await
+}
+
+async fn log(Path(id): Path<String>) -> Answer {
+    blocking(move || crate::log(&config()?, &id).map(text_answer).map_err(failed)).await
+}
+
+async fn reports(Path(id): Path<String>) -> Answer {
+    blocking(move || {
+        let names = crate::reports(&config()?, &id).map_err(failed)?;
+        Ok(json_answer(200, &json!({"reports": names})))
+    })
+    .await
+}
+
+async fn report(Path((id, name)): Path<(String, String)>) -> Answer {
+    blocking(move || {
+        let text = crate::report(&config()?, &id, &name).map_err(|why| refused(400, &why))?;
+        let text =
+            text.ok_or_else(|| refused(404, &format!("there is no report {name} of run {id}")))?;
+        Ok(text_answer(text))
+    })
+    .await
+}
+
+async fn sessions() -> Answer {
+    blocking(Agent::sessions).await
+}
+
+async fn start(sent: Sent) -> Answer {
+    blocking(move || Agent::start(&body_of(sent)?)).await
+}
+
+async fn stop(State(agent): Agent_, Path(id): Path<String>) -> Answer {
+    blocking(move || agent.stop(&id)).await
+}
+
+async fn map(Path(id): Path<String>) -> Answer {
+    blocking(move || {
+        let config = config()?;
+        let map = config
+            .aws()
+            .read(&format!("s3://{}/sessions/{id}/map.json", config.bucket))
+            .map_err(failed)?;
+        let map = map.ok_or_else(|| refused(404, &format!("there is no session {id}")))?;
+        Ok(Answer {
+            status: 200,
+            kind: "application/json".into(),
+            body: map.into_bytes(),
+        })
+    })
+    .await
+}
+
+async fn io(State(agent): Agent_, Path(id): Path<String>, sent: Sent) -> Answer {
+    blocking(move || agent.io(&id, &body_of(sent)?)).await
+}
+
+async fn replay(State(agent): Agent_, Path(id): Path<String>, sent: Sent) -> Answer {
+    blocking(move || agent.replay(&id, &body_of(sent)?)).await
+}
+
+async fn no_call(method: Method, uri: axum::http::Uri) -> Answer {
+    let path = uri.path();
+    if path == "/api/aws" || path.starts_with("/api/aws/") {
+        refused(404, &format!("no call {method} {path}"))
+    } else {
+        refused(404, "not a call of the agent's: /api/aws/...")
+    }
+}
+
+/// Every call but `health` wants the agent's token.
+async fn guard(State(agent): Agent_, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let open = path.trim_end_matches('/') == "/api/aws/health" || !path.starts_with("/api/aws/");
+    if let Some(token) = &agent.token
+        && !open
+    {
+        let said = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|said| said.strip_prefix("Bearer "));
+        if said != Some(token.as_str()) {
+            return refused(
+                401,
+                "the agent's token is wanted: `creda aws serve` printed it",
+            )
+            .into_response();
+        }
+    }
+    next.run(request).await
+}
+
+/// The agent's calls, its token wanted, answered cross-origin as the page
+/// (cross-origin isolated) needs.
+pub fn router(agent: Agent) -> Router {
+    Router::new()
+        .route("/api/aws/health", get(health))
+        .route("/api/aws/doctor", get(doctor))
+        .route("/api/aws/setup", post(setup))
+        .route("/api/aws/limit", post(limit))
+        .route("/api/aws/costs", get(costs))
+        .route("/api/aws/runs", get(runs).post(build))
+        .route("/api/aws/runs/{id}", get(run).delete(build_stop))
+        .route("/api/aws/runs/{id}/log", get(log))
+        .route("/api/aws/runs/{id}/reports", get(reports))
+        .route("/api/aws/runs/{id}/reports/{name}", get(report))
+        .route("/api/aws/sessions", get(sessions).post(start))
+        .route("/api/aws/sessions/{id}", delete(stop))
+        .route("/api/aws/sessions/{id}/map", get(map))
+        .route("/api/aws/sessions/{id}/io", post(io))
+        .route("/api/aws/sessions/{id}/replay", post(replay))
+        .fallback(no_call)
+        .method_not_allowed_fallback(no_call)
+        .layer(DefaultBodyLimit::max(MOST))
+        .layer(middleware::from_fn_with_state(agent.clone(), guard))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("cross-origin"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+                .max_age(Duration::from_secs(600)),
+        )
+        .with_state(agent)
 }
 
 impl Agent {
     pub fn new(token: Option<String>) -> Agent {
         Agent {
             token,
-            open: Mutex::new(HashMap::new()),
+            open: Arc::default(),
         }
     }
 
-    /// Answers a request: its method, its path, its `Authorization`, its body.
+    /// Answers a request as served: its method, its path, its
+    /// `Authorization`, its body. For tests and the command line.
     pub fn answer(
         &self,
         method: &str,
@@ -93,105 +348,34 @@ impl Agent {
         authorization: Option<&str>,
         body: &[u8],
     ) -> Answer {
-        let path = path.split('?').next().unwrap_or(path);
-        let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-        if parts.len() < 2 || parts[0] != "api" || parts[1] != "aws" {
-            return refused(404, "not a call of the agent's: /api/aws/...");
-        }
-        let parts = &parts[2..];
-        if parts == ["health"] {
-            return json_answer(
-                200,
-                &json!({"agent": "creda-aws", "token": self.token.is_some()}),
-            );
-        }
-        if let Some(token) = &self.token
-            && authorization.and_then(|said| said.strip_prefix("Bearer ")) != Some(token.as_str())
-        {
-            return refused(
-                401,
-                "the agent's token is wanted: `creda aws serve` printed it",
-            );
-        }
-        let body: Value = if body.is_empty() {
-            Value::Null
-        } else {
-            match serde_json::from_slice(body) {
-                Ok(value) => value,
-                Err(error) => return refused(400, &format!("the body is not JSON: {error}")),
+        use tower::ServiceExt;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let mut request = Request::builder().method(method).uri(path);
+            if let Some(authorization) = authorization {
+                request = request.header(header::AUTHORIZATION, authorization);
             }
-        };
-        let result = match (method, parts) {
-            ("GET", ["doctor"]) => self.doctor(),
-            ("POST", ["setup"]) => Self::setup(&body),
-            ("POST", ["limit"]) => {
-                let limit = body["limit"]
-                    .as_f64()
-                    .ok_or_else(|| refused(400, "a limit wants `limit`: dollars an hour"));
-                limit
-                    .and_then(|limit| {
-                        crate::ready::set_limit(limit).map_err(|why| refused(400, &why))
-                    })
-                    .map(|config| json_answer(200, &json!({"limit": config.limit_per_hour})))
-            }
-            ("GET", ["costs"]) => config().and_then(|config| {
-                let running = crate::ready::running(&config).map_err(failed)?;
-                Ok(json_answer(
-                    200,
-                    &crate::ready::costs_json(&config, &running),
-                ))
-            }),
-            ("DELETE", ["runs", id]) => config().and_then(|config| {
-                crate::build_stop(&config, id).map_err(failed)?;
-                Ok(json_answer(200, &json!({"id": id, "stopped": true})))
-            }),
-            ("GET", ["runs", id, "reports"]) => config().and_then(|config| {
-                let names = crate::reports(&config, id).map_err(failed)?;
-                Ok(json_answer(200, &json!({"reports": names})))
-            }),
-            ("GET", ["runs", id, "reports", name]) => config().and_then(|config| {
-                let text = crate::report(&config, id, name).map_err(|why| refused(400, &why))?;
-                let text = text.ok_or_else(|| {
-                    refused(404, &format!("there is no report {name} of run {id}"))
-                })?;
-                Ok(Answer {
-                    status: 200,
-                    kind: "text/plain; charset=utf-8",
-                    body: text.into_bytes(),
-                })
-            }),
-            ("GET", ["runs"]) => Self::runs(),
-            ("POST", ["runs"]) => Self::build(&body),
-            ("GET", ["runs", id]) => Self::run(id),
-            ("GET", ["runs", id, "log"]) => config().and_then(|config| {
-                crate::log(&config, id)
-                    .map(|text| Answer {
-                        status: 200,
-                        kind: "text/plain; charset=utf-8",
-                        body: text.into_bytes(),
-                    })
-                    .map_err(failed)
-            }),
-            ("GET", ["sessions"]) => Self::sessions(),
-            ("POST", ["sessions"]) => Self::start(&body),
-            ("DELETE", ["sessions", id]) => self.stop(id),
-            ("GET", ["sessions", id, "map"]) => config().and_then(|config| {
-                let map = config
-                    .aws()
-                    .read(&format!("s3://{}/sessions/{id}/map.json", config.bucket))
-                    .map_err(failed)?;
-                let map = map.ok_or_else(|| refused(404, &format!("there is no session {id}")))?;
-                Ok(Answer {
-                    status: 200,
-                    kind: "application/json",
-                    body: map.into_bytes(),
-                })
-            }),
-            ("POST", ["sessions", id, "io"]) => self.io(id, &body),
-            ("POST", ["sessions", id, "replay"]) => self.replay(id, &body),
-            _ => Err(refused(404, &format!("no call {method} {path}"))),
-        };
-        result.unwrap_or_else(|answer| answer)
+            let request = request.body(Body::from(body.to_vec())).expect("a request");
+            let response = router(self.clone())
+                .oneshot(request)
+                .await
+                .expect("an answer");
+            let status = response.status().as_u16();
+            let kind = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|kind| kind.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("a body")
+                .to_vec();
+            Answer { status, kind, body }
+        })
     }
 
     fn doctor(&self) -> Result<Answer, Answer> {
@@ -305,13 +489,7 @@ impl Agent {
             .ok_or_else(|| refused(400, "a session wants a `run`, built"))?;
         let mut said = Vec::new();
         let id = crate::session_start(&config, run, &mut |line| said.push(line.to_owned()))
-            .map_err(|why| {
-                if why.starts_with("there is no") {
-                    refused(404, &why)
-                } else {
-                    refused(409, &why)
-                }
-            })?;
+            .map_err(conflict)?;
         Ok(json_answer(200, &json!({"id": id, "said": said})))
     }
 
@@ -350,13 +528,7 @@ impl Agent {
         match held {
             Some(open) => Ok(open),
             None => {
-                let open = Arc::new(Mutex::new(session_open(&config, id).map_err(|why| {
-                    if why.starts_with("there is no") {
-                        refused(404, &why)
-                    } else {
-                        refused(409, &why)
-                    }
-                })?));
+                let open = Arc::new(Mutex::new(session_open(&config, id).map_err(conflict)?));
                 self.open
                     .lock()
                     .expect("the sessions")
@@ -420,83 +592,112 @@ impl Agent {
         }
     }
 }
-
-/// Serves the agent on `listen`, a thread for each connection, until the
-/// process ends. `ready` is told the address it took.
-pub fn serve(agent: Arc<Agent>, listen: &str, ready: &mut dyn FnMut(&str)) -> Result<(), String> {
-    let listener = TcpListener::bind(listen).map_err(|error| format!("{listen}: {error}"))?;
-    let address = listener.local_addr().map_err(|error| error.to_string())?;
-    ready(&address.to_string());
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
-        let agent = agent.clone();
-        std::thread::spawn(move || {
-            let _ = connection(&agent, stream);
-        });
-    }
-    Ok(())
+/// Where the agent's HTTPS certificate is, and the names a certificate
+/// made here is for.
+pub struct Tls {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+    pub names: Vec<String>,
 }
 
-fn connection(agent: &Agent, stream: TcpStream) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
-    let mut words = line.split_whitespace();
-    let (method, path) = (
-        words.next().unwrap_or("").to_owned(),
-        words.next().unwrap_or("/").to_owned(),
-    );
-    let mut length = 0usize;
-    let mut authorization = None;
-    loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
-            break;
+impl Tls {
+    /// `aws_cert.pem` and `aws_key.pem` beside the setup, made if not there
+    /// for this machine's names, the address it listens on, and `more`.
+    pub fn beside_setup(listen: &str, more: &[String]) -> Tls {
+        let mut names: Vec<String> = vec!["localhost".into(), "127.0.0.1".into()];
+        if let Ok(host) = std::fs::read_to_string("/etc/hostname")
+            && !host.trim().is_empty()
+        {
+            names.push(host.trim().to_owned());
         }
-        if let Some((name, value)) = header.split_once(':') {
-            let value = value.trim().to_owned();
-            match name.trim().to_ascii_lowercase().as_str() {
-                "content-length" => length = value.parse().unwrap_or(0),
-                "authorization" => authorization = Some(value),
-                _ => {}
+        if let Some((host, _)) = listen.rsplit_once(':') {
+            let host = host.trim_matches(['[', ']']);
+            if !host.is_empty() && host != "0.0.0.0" && host != "::" {
+                names.push(host.to_owned());
             }
         }
-    }
-    let answer = if method == "OPTIONS" {
-        Answer {
-            status: 204,
-            kind: "text/plain",
-            body: Vec::new(),
+        names.extend(more.iter().cloned());
+        let mut seen = std::collections::HashSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+        Tls {
+            cert: crate::folder().join("aws_cert.pem"),
+            key: crate::folder().join("aws_key.pem"),
+            names,
         }
-    } else if length > MOST {
-        refused(413, "more than 32 MB")
-    } else {
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body)?;
-        agent.answer(&method, &path, authorization.as_deref(), &body)
-    };
-    let reason = match answer.status {
-        200 => "OK",
-        204 => "No Content",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        409 => "Conflict",
-        413 => "Payload Too Large",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        _ => "Internal Server Error",
-    };
-    write!(
-        writer,
-        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nCross-Origin-Resource-Policy: cross-origin\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        answer.status,
-        answer.kind,
-        answer.body.len()
-    )?;
-    writer.write_all(&answer.body)?;
-    writer.flush()
+    }
+
+    /// The certificate and key, a self-signed pair made if there are none.
+    /// Says whether it made them.
+    pub fn ensure(&self) -> Result<bool, String> {
+        if self.cert.exists() && self.key.exists() {
+            return Ok(false);
+        }
+        let mut params = rcgen::CertificateParams::new(self.names.clone())
+            .map_err(|why| format!("a certificate for {:?}: {why}", self.names))?;
+        let mut name = rcgen::DistinguishedName::new();
+        name.push(rcgen::DnType::CommonName, "creda aws serve");
+        params.distinguished_name = name;
+        let now = time::OffsetDateTime::now_utc();
+        params.not_before = now - time::Duration::minutes(5);
+        // At most 825 days: some systems refuse longer.
+        params.not_after = now + time::Duration::days(825);
+        params.is_ca = rcgen::IsCa::ExplicitNoCa;
+        let pair = rcgen::KeyPair::generate().map_err(|why| format!("a key: {why}"))?;
+        let made = params
+            .self_signed(&pair)
+            .map_err(|why| format!("a certificate: {why}"))?;
+        for path in [&self.cert, &self.key] {
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder)
+                    .map_err(|why| format!("{}: {why}", folder.display()))?;
+            }
+        }
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&self.key)
+            .and_then(|mut file| file.write_all(pair.serialize_pem().as_bytes()))
+            .map_err(|why| format!("{}: {why}", self.key.display()))?;
+        std::fs::write(&self.cert, made.pem())
+            .map_err(|why| format!("{}: {why}", self.cert.display()))?;
+        Ok(true)
+    }
+}
+
+/// Serves the agent over HTTPS on `listen` until the process ends. `ready`
+/// is told the address it took.
+pub fn serve(
+    agent: Agent,
+    listen: &str,
+    tls: &Tls,
+    ready: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let listener =
+        std::net::TcpListener::bind(listen).map_err(|error| format!("{listen}: {error}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
+    runtime.block_on(async {
+        // One provider for the process; a second install is refused, harmlessly.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
+            .await
+            .map_err(|error| {
+                format!("{} and {}: {error}", tls.cert.display(), tls.key.display())
+            })?;
+        ready(&address.to_string());
+        axum_server::from_tcp_rustls(listener, config)
+            .map_err(|error| error.to_string())?
+            .serve(router(agent).into_make_service())
+            .await
+            .map_err(|error| error.to_string())
+    })
 }
 
 /// The agent's token, made once: `aws_token` beside the setup, readable by
@@ -510,7 +711,7 @@ pub fn token() -> Result<String, String> {
     }
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")
-        .and_then(|mut random| random.read_exact(&mut bytes))
+        .and_then(|mut random| std::io::Read::read_exact(&mut random, &mut bytes))
         .map_err(|error| format!("/dev/urandom: {error}"))?;
     let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     std::fs::create_dir_all(crate::folder()).map_err(|error| error.to_string())?;

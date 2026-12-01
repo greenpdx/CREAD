@@ -8,10 +8,10 @@ The addresses here are examples. CReda takes the real one from `.env` at its rep
 
 | From | Base URL |
 |---|---|
-| Incus containers (e.g. `rustvue`) | `http://192.0.2.10:8080` |
-| LAN | `http://198.51.100.7:8080` |
+| Incus containers (e.g. `rustvue`) | `https://192.0.2.10:8080` |
+| LAN | `https://198.51.100.7:8080` |
 
-The current testing setup is plain HTTP with no auth, and CORS allows any origin. All of this is set in `.env` (see [Server settings](#server-settings)).
+The server speaks HTTPS, with a self-signed certificate unless given its own: `creda flow` trusts it when `CREDA_FLOW_CA` names a copy of it, and a browser once it is accepted. All of this is set in `.env` (see [Server settings](#server-settings)).
 
 ## Endpoints
 
@@ -211,7 +211,7 @@ The server sends CORS headers and `Cross-Origin-Resource-Policy: cross-origin`, 
 From the `rustvue` container (copy `adder4_job.json` in first):
 
 ```sh
-S=http://192.0.2.10:8080
+S=https://192.0.2.10:8080
 curl -s -X POST -H 'Content-Type: application/json' --data @adder4_job.json $S/api/runs
 curl -s "$S/api/runs?status=succeeded&limit=5"
 curl -s "$S/api/runs/<id>/files?prefix=reports/"
@@ -221,7 +221,7 @@ curl -s -X POST -H 'Content-Type: application/json' \
   $S/api/runs/<id>/files
 ```
 
-Or from the host: `~/run_adder4.sh http://198.51.100.7:8080 [token]`.
+Or from the host: `~/run_adder4.sh https://198.51.100.7:8080 [token]`.
 
 ## Server settings
 

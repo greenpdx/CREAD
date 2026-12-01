@@ -278,12 +278,24 @@ enum AwsCommand {
         #[arg(long, default_value = "0.0.0.0:8090")]
         listen: String,
     },
-    /// The agent, for the page: `creda aws`'s calls over HTTP, its token
-    /// wanted (kept in `~/.creda/aws_token`, printed here).
+    /// The agent, for the page: `creda aws`'s calls over HTTPS, its token
+    /// wanted (kept in `~/.creda/aws_token`, printed here). Its certificate
+    /// is `~/.creda/aws_cert.pem`, made self-signed if not there (delete it
+    /// and its key to have it made again), or `--cert` and `--key`.
     Serve {
         /// Where it listens.
         #[arg(long, default_value = "0.0.0.0:8090")]
         listen: String,
+        /// A name or address the page reaches it by, for the certificate
+        /// made: this machine's name and `localhost` are in it already.
+        #[arg(long = "name")]
+        names: Vec<String>,
+        /// A certificate of your own (PEM), with `--key`.
+        #[arg(long, requires = "key")]
+        cert: Option<PathBuf>,
+        /// Its private key (PEM).
+        #[arg(long, requires = "cert")]
+        key: Option<PathBuf>,
     },
     /// A built design on an F2: started, driven, stopped.
     Session {
@@ -1114,11 +1126,30 @@ fn aws(what: AwsCommand) -> Result<(), String> {
             );
             Ok(())
         }
-        AwsCommand::Serve { listen } => {
+        AwsCommand::Serve {
+            listen,
+            names,
+            cert,
+            key,
+        } => {
             let token = creda_aws::serve::token()?;
-            let agent = std::sync::Arc::new(creda_aws::serve::Agent::new(Some(token.clone())));
-            creda_aws::serve::serve(agent, &listen, &mut |address| {
-                println!("the agent at http://{address}/api/aws/, its token {token}");
+            let agent = creda_aws::serve::Agent::new(Some(token.clone()));
+            let mut tls = creda_aws::serve::Tls::beside_setup(&listen, &names);
+            if let (Some(cert), Some(key)) = (cert, key) {
+                (tls.cert, tls.key) = (cert, key);
+            } else if tls.ensure()? {
+                println!(
+                    "made a self-signed certificate, {}, for {}",
+                    tls.cert.display(),
+                    tls.names.join(", ")
+                );
+            }
+            creda_aws::serve::serve(agent, &listen, &tls, &mut |address| {
+                println!("the agent at https://{address}/api/aws/, its token {token}");
+                println!(
+                    "its certificate is {}: a browser must trust it once (open https://{address}/api/aws/health and accept it)",
+                    tls.cert.display()
+                );
             })
         }
         AwsCommand::Runs => {

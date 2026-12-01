@@ -82,7 +82,7 @@ const agentUrl = await new Promise((resolve, reject) => {
   let said = "";
   agent.stdout.on("data", (chunk) => {
     said += chunk;
-    const found = /the agent at (http:\/\/[^/]+)\/api\/aws\/, its token (\w+)/.exec(said);
+    const found = /the agent at (https:\/\/[^/]+)\/api\/aws\/, its token (\w+)/.exec(said);
     if (found) resolve(found[1]);
   });
   agent.on("exit", (code) => reject(new Error(`the agent ended: ${code}`)));
@@ -94,7 +94,9 @@ const server = await preview({ preview: { port: 0, host: "127.0.0.1" }, logLevel
 const url = `http://127.0.0.1:${server.httpServer.address().port}/?aws=${encodeURIComponent(agentUrl)}&awspoll=500`;
 const browser = await chromium.launch({ executablePath });
 try {
-  const page = await browser.newPage({ viewport: { width: 1400, height: 800 }, acceptDownloads: true });
+  // The agent's certificate is self-signed, made for this run: trusted here
+  // as a person trusts it once, by accepting it.
+  const page = await browser.newPage({ viewport: { width: 1400, height: 800 }, acceptDownloads: true, ignoreHTTPSErrors: true });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => message.type() === "error" && !/Failed to load resource/.test(message.text()) && errors.push(message.text()));
@@ -317,10 +319,11 @@ try {
   await until(() => document.querySelector("#aws")?.dataset.runs === "2", "back, the builds listed");
 
   // An agent that does not answer: said so.
-  await page.fill("#aws-agent", "http://127.0.0.1:9");
+  await page.fill("#aws-agent", "https://127.0.0.1:9");
   await page.locator("#aws-agent").blur();
   await until(() => document.querySelector("#aws")?.dataset.answers === "false", "the light off");
   expect("said so", (await page.textContent("#aws-problem")).includes("does not answer"), true);
+  expect("and the certificate's part", (await page.textContent("#aws-no-agent")).includes("https://127.0.0.1:9/api/aws/health"), true);
   await page.click("#aws-close");
   expect("closed", await page.locator("#aws").count(), 0);
   expect("errors in the page", errors, []);
