@@ -286,6 +286,11 @@ impl Flat {
                 stack,
             )?;
             for conn in conns {
+                // No bits: the port left unconnected, as `.port()` is in
+                // Verilog. An output so goes nowhere; an input floats.
+                if conn.bits.is_empty() {
+                    continue;
+                }
                 let port = child
                     .ports
                     .iter()

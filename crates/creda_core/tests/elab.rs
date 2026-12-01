@@ -400,6 +400,16 @@ fn elaboration_errors_name_the_problem() {
         }
     );
 
+    // No bits at all is a port left unconnected, as `.i()` is: not an
+    // error.
+    let top = Module {
+        name: "top".into(),
+        wire_count: 8,
+        instances: vec![instance("u", "child", vec![("i", w(0..0))])],
+        ..Module::default()
+    };
+    assert!(elaborate(&design(vec![top, child()])).is_ok());
+
     let mut no_dir = cell("c", "$not", vec![("A", Dir::In, w(0..1))]);
     no_dir.conns[0].dir = None;
     let error = with(vec![no_dir], vec![]);

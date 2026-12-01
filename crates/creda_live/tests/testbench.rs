@@ -233,6 +233,85 @@ fn problems(name: &str, text: &str) -> Vec<String> {
 }
 
 #[test]
+fn what_wakes_on_an_edge_sees_the_design_before_it() {
+    // As Icarus has it: a register's output read by what the edge wakes
+    // is the value it had before the edge, so a model of a memory takes
+    // a store the design ends on that edge. Icarus printed these lines.
+    let text = "module testbench();\n\
+                reg clk = 0, rst = 1, en = 1;\n\
+                wire [7:0] q;\n\
+                wire wrap;\n\
+                reg [7:0] seen = 0;\n\
+                reg [7:0] read_at_edge;\n\
+                always #5 clk = ~clk;\n\
+                counter dut (.clk(clk), .rst(rst), .en(en), .q(q), .wrap(wrap));\n\
+                always @(posedge clk) seen <= q;\n\
+                always @(posedge clk) begin\n\
+                \x20 read_at_edge = q;\n\
+                \x20 if (!rst) $display(\"%0t: q before the edge %0d\", $time, read_at_edge);\n\
+                end\n\
+                initial begin\n\
+                \x20 #12 rst = 0;\n\
+                \x20 repeat (4) @(posedge clk);\n\
+                \x20 #1 $display(\"%0t: q %0d, seen %0d\", $time, q, seen);\n\
+                \x20 $finish;\n\
+                end\n\
+                endmodule\n";
+    let played = run("counter", text);
+    assert_eq!(
+        played.log(),
+        "15: q before the edge 0\n25: q before the edge 1\n35: q before the edge 2\n45: q before the edge 3\n46: q 4, seen 3\n"
+    );
+    assert!(
+        played.failures.is_empty() && played.finished,
+        "{:?}",
+        played.failures
+    );
+}
+
+#[test]
+fn bits_of_a_word_of_an_array_are_given_values() {
+    // As a model of a byte-wide memory writes them; Icarus printed these.
+    let text = "module testbench();\n\
+                reg clk = 0, rst = 1, en = 0;\n\
+                wire [7:0] q;\n\
+                wire wrap;\n\
+                counter dut (.clk(clk), .rst(rst), .en(en), .q(q), .wrap(wrap));\n\
+                reg [31:0] mem [0:3];\n\
+                integer i;\n\
+                initial begin\n\
+                \x20 mem[1] = 32'h11223344;\n\
+                \x20 mem[1][15:8] = 8'hab;\n\
+                \x20 mem[1][31:24] <= 8'hcd;\n\
+                \x20 #1 $display(\"%h\", mem[1]);\n\
+                \x20 mem[2] = 0;\n\
+                \x20 i = 2;\n\
+                \x20 mem[i][7 -: 4] = 4'hf;\n\
+                \x20 mem[i][0 +: 2] = 2'b11;\n\
+                \x20 $display(\"%h\", mem[2]);\n\
+                \x20 $finish;\n\
+                end\n\
+                endmodule\n";
+    let played = run("counter", text);
+    assert_eq!(played.log(), "cd22ab44\n000000f3\n");
+    assert!(
+        played.failures.is_empty() && played.finished,
+        "{:?}",
+        played.failures
+    );
+    // Bits of what is not an array are selected once.
+    let said = problems(
+        "counter",
+        &text.replace("reg [31:0] mem [0:3];", "reg [31:0] mem;"),
+    );
+    assert!(
+        said.iter()
+            .any(|said| said.contains("`mem` is not an array")),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn a_testbench_as_people_write_them() {
     // The shape of one written for Icarus: the top placed by name, the
     // run's end by `$finish`, the waveform asked for.

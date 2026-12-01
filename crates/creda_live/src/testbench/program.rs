@@ -58,6 +58,9 @@ pub enum LVal {
     Part(usize, String, Node, Node),
     Elem(usize, Node),
     ElemBit(usize, Node, Node),
+    /// Bits of one word of an array, `mem[a][7:0]`: the word, the kind
+    /// of select, and its two bounds.
+    ElemPart(usize, Box<(Node, String, Node, Node)>),
     Concat(Vec<LVal>),
 }
 
@@ -1635,6 +1638,26 @@ impl Compiler<'_> {
                 }
             }
             ExprKind::Range(base, op, first, second) => {
+                // Bits of one word of an array.
+                if let ExprKind::Index(inner, word) = &base.kind
+                    && let ExprKind::Name(name) = &inner.kind
+                {
+                    let slot = self.var_for(name, span)?;
+                    let slot = checked(self, slot)?;
+                    if self.program.vars[slot].array.is_none() {
+                        return problem(
+                            span,
+                            format!("`{name}` is not an array: select its bits once"),
+                        );
+                    }
+                    let word = self.expr(word)?;
+                    let first = self.expr(first)?;
+                    let second = self.expr(second)?;
+                    return Ok(LVal::ElemPart(
+                        slot,
+                        Box::new((word, op.clone(), first, second)),
+                    ));
+                }
                 let ExprKind::Name(name) = &base.kind else {
                     return problem(span, "a part select is of a variable by its name");
                 };

@@ -4,6 +4,11 @@
 //! settles; nonblocking assignments land; and any process whose event
 //! came, or whose `wait` is now true, goes again, until none can. Then
 //! time moves to the next delay's end or clock edge.
+//!
+//! At a clock's edge the testbench goes first, as Verilog has it: what
+//! wakes on the edge reads the design as it was before it (a register's
+//! output has not yet taken its new value), and only then does the design
+//! take the edge, and after it what the testbench gave its inputs then.
 
 use std::rc::Rc;
 
@@ -77,6 +82,9 @@ pub struct Machine {
     pending: String,
     /// How many steps a process may take in one instant.
     most: u64,
+    /// At a clock's edge the design has not yet taken: each clock as the
+    /// testbench sees it, after the edge.
+    clocks_after: Vec<(String, Value)>,
 }
 
 /// How many times the processes may wake each other in one instant.
@@ -161,6 +169,7 @@ impl Machine {
             monitor: None,
             strobes: Vec::new(),
             pushed: vec![None; inputs],
+            clocks_after: Vec::new(),
             plusargs,
             running: 0,
             pending: String::new(),
@@ -256,7 +265,23 @@ impl Machine {
                 });
                 break;
             }
-            self.session.wait(next - self.time)?;
+            // A clock's edge: the design brought to just before it, the
+            // testbench to see the clocks after it.
+            let edges: Vec<(String, Value)> = self
+                .program
+                .clocks
+                .iter()
+                .filter(|(_, half)| *half > 0 && next.is_multiple_of(*half))
+                .map(|(port, half)| (port.clone(), Value::from_u64(1, (next / half) % 2)))
+                .collect();
+            if !edges.is_empty() && self.session.next_edge() == Some(next) {
+                if next - self.time > 1 {
+                    self.session.wait(next - self.time - 1)?;
+                }
+                self.clocks_after = edges;
+            } else {
+                self.session.wait(next - self.time)?;
+            }
             self.time = next;
             for proc in &mut self.procs {
                 if matches!(proc.wait, Wait::Until(time) if time <= next) {
@@ -298,6 +323,7 @@ impl Machine {
                     if self.finished {
                         // What was given in the instant `$finish` came
                         // in is given to the design, as Icarus has it.
+                        self.take_edge()?;
                         self.push_inputs()?;
                         return Ok(());
                     }
@@ -306,7 +332,11 @@ impl Machine {
             // Verilog's order in an instant: what is active goes until it
             // waits, the design settling and events waking as it does;
             // then what waited `#0`; then nonblocking assignments land.
-            self.push_inputs()?;
+            // Before a clock's edge is taken, what is given to the design
+            // waits for it.
+            if self.clocks_after.is_empty() {
+                self.push_inputs()?;
+            }
             let woke = self.wake()?;
             if ran || woke {
                 continue;
@@ -322,6 +352,12 @@ impl Machine {
             if resumed {
                 continue;
             }
+            // What woke on the edge has gone as far as it goes: the
+            // design takes the edge, and what it gives wakes what waits.
+            if !self.clocks_after.is_empty() {
+                self.take_edge()?;
+                continue;
+            }
             if !self.nba.is_empty() {
                 for (places, value) in std::mem::take(&mut self.nba) {
                     self.write_places(&places, &value);
@@ -335,6 +371,17 @@ impl Machine {
             "at time {}, the processes go on waking each other without end",
             self.time
         ))
+    }
+
+    /// The clock's edge the testbench has seen, taken by the design; then
+    /// what the testbench gave its inputs meanwhile.
+    fn take_edge(&mut self) -> Result<(), String> {
+        if self.clocks_after.is_empty() {
+            return Ok(());
+        }
+        self.clocks_after.clear();
+        self.session.wait(1)?;
+        self.push_inputs()
     }
 
     fn end_of_instant(&mut self) -> Result<(), String> {
@@ -732,42 +779,15 @@ impl Machine {
                 }]
             }
             LVal::Part(slot, op, first, second) => {
-                let var = &program.vars[*slot];
-                let (msb, lsb) = (var.msb, var.lsb);
-                let a = self.index_of(first)?;
-                let b = self.index_of(second)?;
-                let (Some(a), Some(b)) = (a, b) else {
-                    return Ok(vec![Place {
-                        slot: *slot,
-                        word: 0,
-                        low: -1_000_000,
-                        width: 1,
-                    }]);
-                };
-                let (top, bottom) = match op.as_str() {
-                    ":" => (a, b),
-                    "+:" => {
-                        if msb >= lsb {
-                            (a + b - 1, a)
-                        } else {
-                            (a, a + b - 1)
-                        }
-                    }
-                    _ => {
-                        if msb >= lsb {
-                            (a, a - b + 1)
-                        } else {
-                            (a - b + 1, a)
-                        }
-                    }
-                };
-                let (high, low) = (place(top, msb, lsb), place(bottom, msb, lsb));
-                vec![Place {
-                    slot: *slot,
-                    word: 0,
-                    low: high.min(low),
-                    width: (high - low).unsigned_abs() as u32 + 1,
-                }]
+                vec![self.part_place(*slot, 0, op, first, second)?]
+            }
+            LVal::ElemPart(slot, select) => {
+                let (index, op, first, second) = select.as_ref();
+                let at = self.index_of(index)?;
+                let word = at
+                    .and_then(|at| program.vars[*slot].word(at))
+                    .unwrap_or(usize::MAX);
+                vec![self.part_place(*slot, word, op, first, second)?]
             }
             LVal::Elem(slot, index) => {
                 let at = self.index_of(index)?;
@@ -802,6 +822,53 @@ impl Machine {
                 }
                 all
             }
+        })
+    }
+
+    /// Where bits `first` to `second` of a variable's `word` are, as
+    /// `op` (`:`, `+:` or `-:`) gives them; nowhere if they are unknown.
+    fn part_place(
+        &mut self,
+        slot: usize,
+        word: usize,
+        op: &str,
+        first: &Node,
+        second: &Node,
+    ) -> Result<Place, String> {
+        let (msb, lsb) = (self.program.vars[slot].msb, self.program.vars[slot].lsb);
+        let a = self.index_of(first)?;
+        let b = self.index_of(second)?;
+        let (Some(a), Some(b)) = (a, b) else {
+            return Ok(Place {
+                slot,
+                word,
+                low: -1_000_000,
+                width: 1,
+            });
+        };
+        let (top, bottom) = match op {
+            ":" => (a, b),
+            "+:" => {
+                if msb >= lsb {
+                    (a + b - 1, a)
+                } else {
+                    (a, a + b - 1)
+                }
+            }
+            _ => {
+                if msb >= lsb {
+                    (a, a - b + 1)
+                } else {
+                    (a - b + 1, a)
+                }
+            }
+        };
+        let (high, low) = (place(top, msb, lsb), place(bottom, msb, lsb));
+        Ok(Place {
+            slot,
+            word,
+            low: high.min(low),
+            width: (high - low).unsigned_abs() as u32 + 1,
         })
     }
 
@@ -895,6 +962,12 @@ impl Leaves for Machine {
                         bits::resize(&value, var.width, drive.signed)
                     }
                     VarKind::Wire(None) => Value::filled(var.width, Bit::Z),
+                    VarKind::Clock(port)
+                        if let Some((_, level)) =
+                            self.clocks_after.iter().find(|(each, _)| each == port) =>
+                    {
+                        bits::resize(level, var.width, false)
+                    }
                     VarKind::Output(port) | VarKind::Clock(port) => {
                         let value = self
                             .session
