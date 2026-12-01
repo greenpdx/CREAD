@@ -1,8 +1,8 @@
 # Plan: a design run on an AWS FPGA, from CReda
 
-Status: A1 done (the wrapper, checked in simulation); A2, A3 and A4 done against stand-ins
-for AWS and the F2, a real build and run of the counter still to do by hand once the account
-is ready. Next: A5.
+Status: A1 to A5 done: A1 checked in simulation, A2 to A5 against stand-ins for AWS and the
+F2. Left: the real account made ready (credentials on the agent's machine, the AMI subscribed,
+F instances granted) and the counter built and run on it, by hand.
 
 Asked for: a design made in CReda (drawn, or imported from Verilog, as `RV_CHIP_All.v`)
 built for and run on an AWS EC2 F2 FPGA, everything set up and joined up so that the person
@@ -283,6 +283,46 @@ The page from nothing to a run: setup said and done from the page (what the agen
 the account lacks), a build started from the Transform view, followed, the AFI loaded and run,
 the cost shown and the instances stopped; errors (no quota, timing not met, a build failed)
 said in words with what to do.
+
+### A5: done
+
+- **Made ready from the page.** The agent's checks (`creda_aws::ready`), each with how to fix
+  it: the credentials (by hand on the agent's machine: `aws configure`, said with what the user
+  needs); the setup, when there is none, or its bucket or role gone (the page does it: a region,
+  a spending limit, **Set up**); the FPGA Developer AMI not subscribed (a link to it in AWS
+  Marketplace); too few F instances (a link to the very quota in Service Quotas, in the region,
+  and what to ask for); the limit. **Check again** after. Builds wait until all is ready.
+- **What it costs.** On-demand prices from AWS's own price list (Linux, the region; looked up
+  once); what runs now, builds and F2s, from EC2: each with its price an hour, how long it has
+  run and what it has cost so far; the total an hour against the limit; what a build and an F2
+  cost, said before starting either. A build's machine can be stopped from the list or its pane.
+- **A limit.** Dollars an hour for all that runs at once ($10 at first; set in the setup, the
+  page, or `creda aws limit`): a build or an F2 that would go over it is not started, and that
+  is said with what runs and what it costs.
+- **Errors in words.** AWS's refusals to start a machine said with what to do and where: no
+  vCPUs of the kind (the quota, linked), the AMI not subscribed (Marketplace, linked), none free
+  in the region, the build role just made and not known yet, the agent's user without a
+  permission. A build that never started says why in its status. A build that missed timing
+  says so, what to do, and shows its timing report at once (every report of a build can be
+  opened); a build that stopped, or an AFI AWS could not make, says where to look. Links in what
+  the agent says open in AWS's console.
+- **The agent kept running**: `creda aws service` writes a systemd user unit (restarted if it
+  ends) and says how to enable it; the page, when the agent does not answer, says how to start
+  it.
+- An F2's pane, opened, now only looks (what the design gives), its inputs left as they are.
+- `creda aws doctor` prints each fix; `creda aws costs`, `stop ID`, `limit N`, `service`.
+- Deliberate breaks: 15. Twelve caught at once; three missed and caught now: the limit judged
+  on the new machine alone, not with what runs (the limit tried was under an F2's own price: now
+  $2.20, an F2 alone under it, not with the build that runs), the price asked of us-east-1
+  whatever the setup's region (the stand-in answered any region: now its prices are a region's),
+  the agent saying ready whatever its checks said (only ever asked when all was: now asked with
+  no F instances too).
+
+| Check | Where |
+| --- | --- |
+| Against the stand-in for `aws`: the checks and their fixes (quota linked to its region's console, the AMI to Marketplace, no credentials by hand, no setup by the page); prices from the price list (asked in us-east-1, of the setup's region); what runs, its type, price and start; the limit refusing an F2 with what runs, though alone it fits; set and refused at 0; AWS refusing (no vCPUs, not subscribed) said with links, the run not started saying why; none free said; reports listed and read, a name that is not one refused; the agent's calls (doctor, not ready and ready, costs, limit, reports, setup with a limit); a build stopped by hand, its machine ended, its status said | `cargo test -p creda_aws` |
+| The page from nothing, against the real agent: the setup asked for and done from the page (region, limit), the bucket and role made; F instances lacking, how to have them and where; granted, checked again, ready; the prices and the limit before anything runs; a build's cost while it runs; an F2 refused over a lowered limit, and by AWS with the quota linked; a build missing timing said, its timing report shown, another opened; a build machine stopped from what runs; an F2's pane opened again only looking | `node tests/aws.mjs` |
+| The service's unit: the agent run, started again if it ends | `cargo test -p creda_aws` |
 
 ## To be decided
 

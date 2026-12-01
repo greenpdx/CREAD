@@ -10,6 +10,7 @@
 //!   builds it, puts its checkpoint and reports in the bucket, asks for its
 //!   AFI and ends itself. [`status`] and [`follow`] say how it goes.
 
+pub mod ready;
 pub mod serve;
 
 use std::path::{Path, PathBuf};
@@ -136,6 +137,8 @@ pub struct Config {
     /// An F2 ends itself after this long idle, and after this long at all.
     pub idle_minutes: u32,
     pub max_hours: u32,
+    /// Dollars an hour, at most, for all that runs at once.
+    pub limit_per_hour: f64,
 }
 
 impl Config {
@@ -147,6 +150,7 @@ impl Config {
             "run_instance": self.run_instance, "security_group": self.security_group,
             "ssh_from": self.ssh_from, "ssh_key": self.ssh_key,
             "idle_minutes": self.idle_minutes, "max_hours": self.max_hours,
+            "limit_per_hour": self.limit_per_hour,
         })
     }
 
@@ -177,6 +181,7 @@ impl Config {
             ssh_key: text("ssh_key")?,
             idle_minutes: value["idle_minutes"].as_u64().unwrap_or(30) as u32,
             max_hours: value["max_hours"].as_u64().unwrap_or(8) as u32,
+            limit_per_hour: value["limit_per_hour"].as_f64().unwrap_or(10.0),
         })
     }
 
@@ -397,94 +402,18 @@ pub fn setup(
         ssh_key: ssh_key.display().to_string(),
         idle_minutes: 30,
         max_hours: 8,
+        // Kept if set before; else $10 an hour: a build and an F2 at once,
+        // with room.
+        limit_per_hour: Config::load().map_or(10.0, |before| before.limit_per_hour),
     };
     config.save()?;
     say(&format!("kept in {}", Config::path().display()));
     Ok(config)
 }
 
-/// What is ready, each a line: true if it is.
-pub fn doctor(config: &Config) -> Result<Vec<(bool, String)>, String> {
-    let aws = config.aws();
-    let mut lines = Vec::new();
-    let me = aws.ask(&["sts", "get-caller-identity"])?;
-    lines.push(match &me {
-        Said::Json(me) => (
-            true,
-            format!(
-                "credentials: account {}",
-                me["Account"].as_str().unwrap_or("?")
-            ),
-        ),
-        Said::No(why) => (false, format!("credentials: {why}: run `aws configure`")),
-    });
-    if matches!(me, Said::No(_)) {
-        return Ok(lines);
-    }
-    lines.push(
-        match aws.ask(&["s3api", "head-bucket", "--bucket", &config.bucket])? {
-            Said::Json(_) => (true, format!("bucket {}", config.bucket)),
-            Said::No(why) => (
-                false,
-                format!("bucket {}: {why}: run `creda aws setup`", config.bucket),
-            ),
-        },
-    );
-    lines.push(
-        match aws.ask(&[
-            "iam",
-            "get-instance-profile",
-            "--instance-profile-name",
-            &config.role,
-        ])? {
-            Said::Json(_) => (true, format!("build role {}", config.role)),
-            Said::No(_) => (
-                false,
-                format!(
-                    "build role {}: not there: run `creda aws setup`",
-                    config.role
-                ),
-            ),
-        },
-    );
-    let ami = aws.must(&["ec2", "describe-images", "--image-ids", &config.ami])?;
-    lines.push(
-        match ami["Images"].as_array().and_then(|images| images.first()) {
-            Some(image) => (
-                true,
-                format!(
-                    "FPGA Developer AMI {} ({})",
-                    config.ami,
-                    image["Name"].as_str().unwrap_or("")
-                ),
-            ),
-            None => (
-                false,
-                format!(
-                    "FPGA Developer AMI {}: not to be had: subscribe to it in AWS Marketplace",
-                    config.ami
-                ),
-            ),
-        },
-    );
-    let quota = aws.ask(&[
-        "service-quotas",
-        "get-service-quota",
-        "--service-code",
-        "ec2",
-        "--quota-code",
-        F_QUOTA,
-    ])?;
-    let vcpus = match &quota {
-        Said::Json(quota) => quota["Quota"]["Value"].as_f64().unwrap_or(0.0),
-        Said::No(_) => 0.0,
-    };
-    lines.push(if vcpus >= 24.0 {
-        (true, format!("F instances: {vcpus} vCPUs, enough for an f2.6xlarge to run on"))
-    } else {
-        (false, format!("F instances: {vcpus} vCPUs, and an f2.6xlarge takes 24: ask for more in Service Quotas, \"Running On-Demand F instances\", in {}", config.region))
-    });
-    Ok(lines)
+/// What is ready, and how to make ready what is not.
+pub fn doctor(config: &Config) -> Result<Vec<ready::Check>, String> {
+    ready::checks(Ok(config))
 }
 
 /// A run's name: the time, and a little more.
@@ -567,26 +496,50 @@ pub fn build(
     let tags = format!(
         "ResourceType=instance,Tags=[{{Key=Name,Value=creda-build-{id}}},{{Key=creda-run,Value={id}}}]"
     );
-    let started = aws.must(&[
-        "ec2",
-        "run-instances",
-        "--image-id",
-        &config.ami,
-        "--instance-type",
-        &config.build_instance,
-        "--iam-instance-profile",
-        &profile,
-        "--instance-initiated-shutdown-behavior",
-        "terminate",
-        "--block-device-mappings",
-        "DeviceName=/dev/sda1,Ebs={VolumeSize=150,VolumeType=gp3,DeleteOnTermination=true}",
-        "--user-data",
-        &user_data,
-        "--tag-specifications",
-        &tags,
-        "--count",
-        "1",
-    ])?;
+    if let Err(why) = ready::afford(config, &config.build_instance) {
+        let _ = std::fs::write(
+            &started,
+            json!({"status": "failed", "detail": format!("not started: {why}")}).to_string(),
+        );
+        let _ = aws.put(&started, &url("status.json"));
+        return Err(why);
+    }
+    let refused = |raw: String| {
+        let (why, link) = ready::explain(
+            &raw,
+            config,
+            &format!("starting an {} to build", config.build_instance),
+        );
+        let why = link.map_or(why.clone(), |link| format!("{why} {link}"));
+        let _ = std::fs::write(
+            &started,
+            json!({"status": "failed", "detail": format!("not started: {why}")}).to_string(),
+        );
+        let _ = aws.put(&started, &url("status.json"));
+        why
+    };
+    let started = aws
+        .must(&[
+            "ec2",
+            "run-instances",
+            "--image-id",
+            &config.ami,
+            "--instance-type",
+            &config.build_instance,
+            "--iam-instance-profile",
+            &profile,
+            "--instance-initiated-shutdown-behavior",
+            "terminate",
+            "--block-device-mappings",
+            "DeviceName=/dev/sda1,Ebs={VolumeSize=150,VolumeType=gp3,DeleteOnTermination=true}",
+            "--user-data",
+            &user_data,
+            "--tag-specifications",
+            &tags,
+            "--count",
+            "1",
+        ])
+        .map_err(refused)?;
     let instance = started["Instances"][0]["InstanceId"]
         .as_str()
         .ok_or("`aws ec2 run-instances` gave no instance")?
@@ -753,6 +706,9 @@ fn ssh_key(say: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
 
 /// This machine's address as AWS sees it, as a CIDR of one.
 fn my_address() -> Result<String, String> {
+    if let Ok(given) = std::env::var("CREDA_SSH_FROM") {
+        return Ok(given);
+    }
     let output = Command::new("curl")
         .args(["-fsS", "--max-time", "10", "https://checkip.amazonaws.com"])
         .output()
@@ -1003,26 +959,36 @@ pub fn session_start(
     let tags = format!(
         "ResourceType=instance,Tags=[{{Key=Name,Value=creda-session-{id}}},{{Key=creda-session,Value={id}}},{{Key=creda-run,Value={run}}}]"
     );
-    let started = aws.must(&[
-        "ec2",
-        "run-instances",
-        "--image-id",
-        &config.ami,
-        "--instance-type",
-        &config.run_instance,
-        "--iam-instance-profile",
-        &profile,
-        "--security-group-ids",
-        &config.security_group,
-        "--instance-initiated-shutdown-behavior",
-        "terminate",
-        "--user-data",
-        &user_data,
-        "--tag-specifications",
-        &tags,
-        "--count",
-        "1",
-    ])?;
+    ready::afford(config, &config.run_instance)?;
+    let started = aws
+        .must(&[
+            "ec2",
+            "run-instances",
+            "--image-id",
+            &config.ami,
+            "--instance-type",
+            &config.run_instance,
+            "--iam-instance-profile",
+            &profile,
+            "--security-group-ids",
+            &config.security_group,
+            "--instance-initiated-shutdown-behavior",
+            "terminate",
+            "--user-data",
+            &user_data,
+            "--tag-specifications",
+            &tags,
+            "--count",
+            "1",
+        ])
+        .map_err(|raw| {
+            let (why, link) = ready::explain(
+                &raw,
+                config,
+                &format!("starting an {} to run on", config.run_instance),
+            );
+            link.map_or(why.clone(), |link| format!("{why} {link}"))
+        })?;
     let instance = started["Instances"][0]["InstanceId"]
         .as_str()
         .ok_or("`aws ec2 run-instances` gave no instance")?
@@ -1278,4 +1244,61 @@ pub fn runs_summary(config: &Config) -> Result<Vec<RunSummary>, String> {
         }
     }
     Ok(runs)
+}
+
+/// A build ended by hand: its machine, and its status said so.
+pub fn build_stop(config: &Config, id: &str) -> Result<(), String> {
+    let machine = ready::running(config)?
+        .into_iter()
+        .find(|each| each.kind == "build" && each.id == id)
+        .ok_or_else(|| format!("there is no build {id} running"))?;
+    let aws = config.aws();
+    aws.must(&[
+        "ec2",
+        "terminate-instances",
+        "--instance-ids",
+        &machine.instance,
+    ])?;
+    let said = std::env::temp_dir().join(format!("creda-stop-{id}.json"));
+    std::fs::write(
+        &said,
+        json!({"status": "failed", "detail": "stopped by hand"}).to_string(),
+    )
+    .map_err(|error| error.to_string())?;
+    let put = aws.put(
+        &said,
+        &format!("s3://{}/runs/{id}/status.json", config.bucket),
+    );
+    let _ = std::fs::remove_file(&said);
+    put
+}
+
+/// The reports a build kept, by name.
+pub fn reports(config: &Config, id: &str) -> Result<Vec<String>, String> {
+    let output = config
+        .aws()
+        .command(&[
+            "s3",
+            "ls",
+            &format!("s3://{}/runs/{id}/reports/", config.bucket),
+        ])
+        .output()
+        .map_err(|error| error.to_string())?;
+    let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("PRE "))
+        .filter_map(|line| line.split_whitespace().nth(3).map(str::to_owned))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// One report of a build, if it is there.
+pub fn report(config: &Config, id: &str, name: &str) -> Result<Option<String>, String> {
+    if name.contains('/') || name.starts_with('.') {
+        return Err(format!("`{name}` is not a report's name"));
+    }
+    config
+        .aws()
+        .read(&format!("s3://{}/runs/{id}/reports/{name}", config.bucket))
 }

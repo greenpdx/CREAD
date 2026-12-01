@@ -7,7 +7,13 @@
 //! | Call | What |
 //! | --- | --- |
 //! | `GET /api/aws/health` | `{"agent": "creda-aws"}` |
-//! | `GET /api/aws/doctor` | `{"lines": [{"ok", "text"}]}` |
+//! | `GET /api/aws/doctor` | `{"ready", "checks": [{"key", "ok", "text", "fix": {"how", "text", "link"}}]}` |
+//! | `POST /api/aws/setup` `{"region", "bucket"?, "limit"?}` | `{"said"}`: made ready, or found so |
+//! | `POST /api/aws/limit` `{"limit"}` | dollars an hour, at most, for all that runs at once |
+//! | `GET /api/aws/costs` | `{"running": [{"kind", "id", "instance", "type", "since", "hourly", "so_far"}], "hourly", "limit", "region", "prices"}` |
+//! | `DELETE /api/aws/runs/ID` | its build stopped |
+//! | `GET /api/aws/runs/ID/reports` | `{"reports": [name]}` |
+//! | `GET /api/aws/runs/ID/reports/NAME` | one, as text |
 //! | `GET /api/aws/runs` | `{"runs": [{"id", "top", "build", "detail", "afi", "agfi", "image"}]}` |
 //! | `POST /api/aws/runs` `{"files": {name: text}, "top"?}` | `{"id", "said"}`: a build started |
 //! | `GET /api/aws/runs/ID` | the run, as listed, and `over` |
@@ -117,6 +123,43 @@ impl Agent {
         };
         let result = match (method, parts) {
             ("GET", ["doctor"]) => self.doctor(),
+            ("POST", ["setup"]) => Self::setup(&body),
+            ("POST", ["limit"]) => {
+                let limit = body["limit"]
+                    .as_f64()
+                    .ok_or_else(|| refused(400, "a limit wants `limit`: dollars an hour"));
+                limit
+                    .and_then(|limit| {
+                        crate::ready::set_limit(limit).map_err(|why| refused(400, &why))
+                    })
+                    .map(|config| json_answer(200, &json!({"limit": config.limit_per_hour})))
+            }
+            ("GET", ["costs"]) => config().and_then(|config| {
+                let running = crate::ready::running(&config).map_err(failed)?;
+                Ok(json_answer(
+                    200,
+                    &crate::ready::costs_json(&config, &running),
+                ))
+            }),
+            ("DELETE", ["runs", id]) => config().and_then(|config| {
+                crate::build_stop(&config, id).map_err(failed)?;
+                Ok(json_answer(200, &json!({"id": id, "stopped": true})))
+            }),
+            ("GET", ["runs", id, "reports"]) => config().and_then(|config| {
+                let names = crate::reports(&config, id).map_err(failed)?;
+                Ok(json_answer(200, &json!({"reports": names})))
+            }),
+            ("GET", ["runs", id, "reports", name]) => config().and_then(|config| {
+                let text = crate::report(&config, id, name).map_err(|why| refused(400, &why))?;
+                let text = text.ok_or_else(|| {
+                    refused(404, &format!("there is no report {name} of run {id}"))
+                })?;
+                Ok(Answer {
+                    status: 200,
+                    kind: "text/plain; charset=utf-8",
+                    body: text.into_bytes(),
+                })
+            }),
             ("GET", ["runs"]) => Self::runs(),
             ("POST", ["runs"]) => Self::build(&body),
             ("GET", ["runs", id]) => Self::run(id),
@@ -152,15 +195,39 @@ impl Agent {
     }
 
     fn doctor(&self) -> Result<Answer, Answer> {
-        let lines = match Config::load() {
-            Ok(config) => crate::doctor(&config).map_err(failed)?,
-            Err(why) => vec![(false, why)],
-        };
-        let lines: Vec<Value> = lines
-            .iter()
-            .map(|(ok, text)| json!({"ok": ok, "text": text}))
-            .collect();
-        Ok(json_answer(200, &json!({"lines": lines})))
+        let config = Config::load();
+        let checks =
+            crate::ready::checks(config.as_ref().map_err(String::as_str)).map_err(failed)?;
+        let ready = checks.iter().all(|check| check.ok);
+        Ok(json_answer(
+            200,
+            &json!({"ready": ready, "checks": checks.iter().map(crate::ready::Check::to_json).collect::<Vec<_>>()}),
+        ))
+    }
+
+    fn setup(body: &Value) -> Result<Answer, Answer> {
+        let region = body["region"]
+            .as_str()
+            .filter(|region| !region.is_empty())
+            .ok_or_else(|| refused(400, "a setup wants a `region` with F2 FPGAs, as us-east-1"))?;
+        let profile = Config::load().ok().and_then(|config| config.profile);
+        let mut said = Vec::new();
+        crate::setup(
+            region,
+            profile,
+            body["bucket"].as_str().filter(|bucket| !bucket.is_empty()),
+            None,
+            &mut |line| said.push(line.to_owned()),
+        )
+        .map_err(|why| refused(409, &why))?;
+        if let Some(limit) = body["limit"].as_f64() {
+            let config = crate::ready::set_limit(limit).map_err(|why| refused(400, &why))?;
+            said.push(format!(
+                "spending limit: ${:.2} an hour",
+                config.limit_per_hour
+            ));
+        }
+        Ok(json_answer(200, &json!({"said": said})))
     }
 
     fn runs() -> Result<Answer, Answer> {
@@ -452,4 +519,32 @@ pub fn token() -> Result<String, String> {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .map_err(|error| error.to_string())?;
     Ok(token)
+}
+
+/// A systemd user unit that runs the agent, `creda` at `program`, and
+/// starts it again if it ends.
+pub fn unit(program: &std::path::Path, listen: &str) -> String {
+    format!(
+        "[Unit]\nDescription=CReda's AWS agent: builds and runs on F2 FPGAs, for the page\nAfter=network-online.target\n\n[Service]\nExecStart={} aws serve --listen {listen}\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
+        program.display()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_unit_runs_the_agent_and_starts_it_again() {
+        let unit = super::unit(
+            std::path::Path::new("/home/me/.cargo/bin/creda"),
+            "0.0.0.0:8090",
+        );
+        assert!(
+            unit.contains(
+                "\nExecStart=/home/me/.cargo/bin/creda aws serve --listen 0.0.0.0:8090\n"
+            )
+        );
+        assert!(
+            unit.contains("\nRestart=on-failure\n") && unit.contains("\nWantedBy=default.target\n")
+        );
+    }
 }

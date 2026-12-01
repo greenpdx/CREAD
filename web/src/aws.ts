@@ -49,10 +49,36 @@ export interface Reading {
   cycles: number;
 }
 
-export interface DoctorLine {
+/// One thing the builds and runs need, and how to make it ready.
+export interface Check {
+  key: string;
   ok: boolean;
   text: string;
+  /// `setup`: the page does it; `hand`: on the agent's machine; `link`:
+  /// in AWS's console.
+  fix?: { how: "setup" | "hand" | "link"; text: string; link?: string | null } | null;
 }
+
+export interface Running {
+  kind: "build" | "session";
+  id: string;
+  instance: string;
+  type: string;
+  since: number;
+  hourly: number | null;
+  so_far: number | null;
+}
+
+export interface Costs {
+  running: Running[];
+  hourly: number;
+  limit: number;
+  region: string;
+  prices: { build: number | null; build_type: string; run: number | null; run_type: string };
+}
+
+/// Dollars, as `$1.98`; or what is not known.
+export const dollars = (value: number | null | undefined): string => (value === null || value === undefined ? "price not known" : `$${value.toFixed(2)}`);
 
 /// Whether nothing more will happen to a run.
 export const runOver = (run: AwsRun): boolean => run.build === "failed" || ["available", "failed", "unavailable"].includes(run.image ?? "");
@@ -97,8 +123,32 @@ export class AwsAgent {
     return this.json("/health");
   }
 
-  async doctor(): Promise<DoctorLine[]> {
-    return (await this.json<{ lines: DoctorLine[] }>("/doctor")).lines;
+  doctor(): Promise<{ ready: boolean; checks: Check[] }> {
+    return this.json("/doctor");
+  }
+
+  setup(region: string, limit: number | null): Promise<{ said: string[] }> {
+    return this.json("/setup", { method: "POST", body: JSON.stringify(limit === null ? { region } : { region, limit }) });
+  }
+
+  limit(limit: number): Promise<{ limit: number }> {
+    return this.json("/limit", { method: "POST", body: JSON.stringify({ limit }) });
+  }
+
+  costs(): Promise<Costs> {
+    return this.json("/costs");
+  }
+
+  async stopBuild(id: string): Promise<void> {
+    await this.call(`/runs/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  async reports(id: string): Promise<string[]> {
+    return (await this.json<{ reports: string[] }>(`/runs/${encodeURIComponent(id)}/reports`)).reports;
+  }
+
+  async report(id: string, name: string): Promise<string> {
+    return (await this.call(`/runs/${encodeURIComponent(id)}/reports/${encodeURIComponent(name)}`)).text();
   }
 
   async runs(): Promise<AwsRun[]> {

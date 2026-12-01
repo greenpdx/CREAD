@@ -264,6 +264,19 @@ enum AwsCommand {
     },
     /// The runs, newest first.
     Runs,
+    /// A build stopped: its machine ended.
+    Stop { id: String },
+    /// What runs now, and what it costs.
+    Costs,
+    /// The spending limit: dollars an hour, at most, for all that runs at
+    /// once.
+    Limit { dollars_an_hour: f64 },
+    /// A systemd user unit that keeps the agent running, written to
+    /// `~/.config/systemd/user/creda-aws.service`; how to start it said.
+    Service {
+        #[arg(long, default_value = "0.0.0.0:8090")]
+        listen: String,
+    },
     /// The agent, for the page: `creda aws`'s calls over HTTP, its token
     /// wanted (kept in `~/.creda/aws_token`, printed here).
     Serve {
@@ -982,11 +995,27 @@ fn aws(what: AwsCommand) -> Result<(), String> {
             Ok(())
         }
         AwsCommand::Doctor => {
-            let lines = creda_aws::doctor(&creda_aws::Config::load()?)?;
-            for (ok, line) in &lines {
-                println!("{} {line}", if *ok { "ok " } else { "NO " });
+            let config = creda_aws::Config::load();
+            let checks = creda_aws::ready::checks(config.as_ref().map_err(String::as_str))?;
+            for check in &checks {
+                println!("{} {}", if check.ok { "ok " } else { "NO " }, check.text);
+                if let Some(fix) = &check.fix {
+                    let how = if fix.how == "setup" {
+                        "`creda aws setup --region REGION`: ".to_owned()
+                    } else {
+                        String::new()
+                    };
+                    println!(
+                        "    {how}{}{}",
+                        fix.text,
+                        fix.link
+                            .as_ref()
+                            .map(|link| format!(" {link}"))
+                            .unwrap_or_default()
+                    );
+                }
             }
-            if lines.iter().all(|(ok, _)| *ok) {
+            if checks.iter().all(|check| check.ok) {
                 Ok(())
             } else {
                 Err("not ready yet".to_owned())
@@ -1030,6 +1059,60 @@ fn aws(what: AwsCommand) -> Result<(), String> {
             Ok(())
         }
         AwsCommand::Session { what } => session(what),
+        AwsCommand::Stop { id } => {
+            creda_aws::build_stop(&creda_aws::Config::load()?, &id)?;
+            println!("build {id}: its machine ended");
+            Ok(())
+        }
+        AwsCommand::Costs => {
+            let config = creda_aws::Config::load()?;
+            let running = creda_aws::ready::running(&config)?;
+            let now = creda_aws::ready::now();
+            let dollars = |value: Option<f64>| {
+                value.map_or("price not known".to_owned(), |value| format!("${value:.2}"))
+            };
+            for each in &running {
+                println!(
+                    "{} {}  {} {}  {} an hour, {} so far",
+                    each.kind,
+                    each.id,
+                    each.instance,
+                    each.instance_type,
+                    dollars(each.hourly),
+                    dollars(each.so_far(now))
+                );
+            }
+            let hourly: f64 = running.iter().filter_map(|each| each.hourly).sum();
+            println!(
+                "{} running, ${hourly:.2} an hour of a limit of ${:.2}",
+                running.len(),
+                config.limit_per_hour
+            );
+            Ok(())
+        }
+        AwsCommand::Limit { dollars_an_hour } => {
+            let config = creda_aws::ready::set_limit(dollars_an_hour)?;
+            println!("spending limit: ${:.2} an hour", config.limit_per_hour);
+            Ok(())
+        }
+        AwsCommand::Service { listen } => {
+            let unit = creda_aws::serve::unit(
+                &std::env::current_exe().map_err(|e| e.to_string())?,
+                &listen,
+            );
+            let home = std::env::var_os("HOME").ok_or("no HOME")?;
+            let path = PathBuf::from(home).join(".config/systemd/user/creda-aws.service");
+            fs::create_dir_all(path.parent().expect("a folder")).map_err(|e| e.to_string())?;
+            fs::write(&path, unit).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!("written: {}", path.display());
+            println!(
+                "start it, and at each boot:  systemctl --user daemon-reload && systemctl --user enable --now creda-aws"
+            );
+            println!(
+                "and so that it runs when you are not logged in:  loginctl enable-linger $USER"
+            );
+            Ok(())
+        }
         AwsCommand::Serve { listen } => {
             let token = creda_aws::serve::token()?;
             let agent = std::sync::Arc::new(creda_aws::serve::Agent::new(Some(token.clone())));

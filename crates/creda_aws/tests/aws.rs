@@ -60,7 +60,8 @@ impl World {
                 {"ImageId": "ami-rocky-old", "Name": "FPGA Developer AMI(Rocky Linux)-1.18.2", "CreationDate": "2025-08-01"}
             ],
             "quota": 0,
-            "fpga_images": {}
+            "fpga_images": {},
+            "prices": {"us-west-2": {"r6i.2xlarge": 0.504, "f2.6xlarge": 1.98}, "us-east-1": {"r6i.2xlarge": 9.0, "f2.6xlarge": 9.0}}
         }));
         world
     }
@@ -119,6 +120,7 @@ fn an_account_made_ready_and_a_design_built_on_it() {
         .env("CREDA_AWS_WORLD", &dir)
         .env("CREDA_AWS_CONFIG", dir.join("config/aws.json"))
         .env("CREDA_SSH", dir.join("ssh"))
+        .env("CREDA_SSH_FROM", "203.0.113.7/32")
         .output()
         .unwrap();
     let said = format!(
@@ -277,21 +279,84 @@ fn in_the_stand_in() {
         world.dir.join("config/aws_ssh").display()
     )));
 
-    // ---- What is ready ----
-    let lines = doctor(&config).unwrap();
-    let ready: Vec<bool> = lines.iter().map(|(ok, _)| *ok).collect();
-    assert_eq!(ready, [true, true, true, true, false], "{lines:?}");
+    // ---- What is ready, and how to make ready what is not ----
+    let checks = doctor(&config).unwrap();
+    let keys: Vec<(&str, bool)> = checks.iter().map(|check| (check.key, check.ok)).collect();
+    assert_eq!(
+        keys,
+        [
+            ("credentials", true),
+            ("bucket", true),
+            ("role", true),
+            ("ami", true),
+            ("quota", false),
+            ("limit", true)
+        ],
+        "{checks:?}"
+    );
+    let quota = checks[4].fix.as_ref().unwrap();
+    assert_eq!(quota.how, "link");
     assert!(
-        lines[4].1.contains("ask for more in Service Quotas") && lines[4].1.contains("us-west-2")
+        quota.text.contains("Running On-Demand F instances") && quota.text.contains("us-west-2"),
+        "{quota:?}"
+    );
+    assert_eq!(
+        quota.link.as_deref(),
+        Some(
+            "https://us-west-2.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-74FC7D96"
+        )
+    );
+    assert!(
+        checks
+            .iter()
+            .filter(|check| check.ok)
+            .all(|check| check.fix.is_none())
+    );
+    assert_eq!(
+        checks[5].text,
+        "spending limit: $10.00 an hour for all that runs at once"
     );
     world.edit(|world| world["quota"] = json!(96));
-    assert!(doctor(&config).unwrap().iter().all(|(ok, _)| *ok));
+    assert!(doctor(&config).unwrap().iter().all(|check| check.ok));
+    let images = world.get()["images"].clone();
     world.edit(|world| world["images"] = json!([]));
-    let lines = doctor(&config).unwrap();
+    let checks = doctor(&config).unwrap();
+    let ami = &checks[3];
     assert!(
-        !lines[3].0 && lines[3].1.contains("subscribe to it in AWS Marketplace"),
-        "{lines:?}"
+        !ami.ok && ami.fix.as_ref().unwrap().link.as_deref() == Some(creda_aws::ready::MARKETPLACE),
+        "{ami:?}"
     );
+    world.edit(|world| world["images"] = images);
+    // No credentials: on the agent's machine, by hand.
+    world.edit(|world| world["no_credentials"] = json!(true));
+    let checks = doctor(&config).unwrap();
+    assert_eq!(
+        (
+            checks.len(),
+            checks[0].ok,
+            checks[0].fix.as_ref().unwrap().how
+        ),
+        (1, false, "hand")
+    );
+    assert!(
+        checks[0]
+            .fix
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("aws configure")
+    );
+    world.edit(|world| world["no_credentials"] = json!(false));
+    // No setup: asked for, the page may do it.
+    let checks = creda_aws::ready::checks(Err("there is no setup")).unwrap();
+    assert_eq!(
+        checks
+            .iter()
+            .map(|check| (check.key, check.ok))
+            .collect::<Vec<_>>(),
+        [("credentials", true), ("setup", false)]
+    );
+    assert_eq!(checks[1].fix.as_ref().unwrap().how, "setup");
 
     // ---- A design built ----
     let source = std::fs::read_to_string(root().join("tests/designs/counter/counter.v")).unwrap();
@@ -797,6 +862,206 @@ fn in_the_stand_in() {
         format!("there is no session {session} up")
     );
     assert!(session_open(&config, &session).is_err());
+
+    // ---- What runs and what it costs; the limit ----
+    let running = creda_aws::ready::running(&config).unwrap();
+    assert_eq!(
+        running
+            .iter()
+            .map(|each| (
+                each.kind,
+                each.id.as_str(),
+                each.instance_type.as_str(),
+                each.hourly
+            ))
+            .collect::<Vec<_>>(),
+        [("build", id.as_str(), "r6i.2xlarge", Some(0.504))]
+    );
+    let now = creda_aws::ready::now();
+    assert!(
+        running[0].since <= now && now - running[0].since < 600,
+        "it started just now"
+    );
+    let tight = creda_aws::ready::set_limit(1.0).unwrap();
+    assert_eq!(Config::load().unwrap().limit_per_hour, 1.0);
+    let error = session_start(&tight, &id, &mut |_| {}).unwrap_err();
+    assert_eq!(
+        error,
+        "an f2.6xlarge costs $1.98 an hour, and with what runs now ($0.50 an hour) that is over the limit of $1.00 an hour: stop something, or raise the limit"
+    );
+    let tight = creda_aws::ready::set_limit(2.2).unwrap();
+    assert_eq!(
+        session_start(&tight, &id, &mut |_| {}).unwrap_err(),
+        "an f2.6xlarge costs $1.98 an hour, and with what runs now ($0.50 an hour) that is over the limit of $2.20 an hour: stop something, or raise the limit",
+        "alone it fits; with what runs it does not"
+    );
+    assert!(creda_aws::ready::set_limit(0.0).is_err());
+    let config = creda_aws::ready::set_limit(10.0).unwrap();
+    // AWS's refusals, in words with what to do.
+    world.edit(|world| world["refuse"] = json!("An error occurred (VcpuLimitExceeded) when calling the RunInstances operation: You have requested more vCPU capacity than your current vCPU limit of 0 allows for the instance bucket that the specified instance type belongs to."));
+    let error = session_start(&config, &id, &mut |_| {}).unwrap_err();
+    assert!(error.starts_with("AWS refused starting an f2.6xlarge to run on: the account may not run that many vCPUs of that kind in us-west-2."), "{error}");
+    assert!(
+        error.ends_with(&creda_aws::ready::quota_link("us-west-2")),
+        "{error}"
+    );
+    world.edit(|world| world["refuse"] = json!("An error occurred (OptInRequired) when calling the RunInstances operation: In order to use this AWS Marketplace product you need to accept terms and subscribe."));
+    let source = std::fs::read_to_string(root().join("tests/designs/counter/counter.v")).unwrap();
+    let error = build(
+        &config,
+        &[("counter.v".into(), source.clone())],
+        None,
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("not subscribed to the FPGA Developer AMI")
+            && error.ends_with(creda_aws::ready::MARKETPLACE),
+        "{error}"
+    );
+    // That run says why it never started.
+    let refused_run = runs(&config).unwrap()[0].clone();
+    assert_ne!(refused_run, id);
+    let said = status(&config, &refused_run).unwrap();
+    assert!(
+        said.build == "failed"
+            && said
+                .detail
+                .starts_with("not started: AWS refused starting an r6i.2xlarge to build"),
+        "{said:?}"
+    );
+    world.edit(|world| world["refuse"] = json!(null));
+    let (text, link) = creda_aws::ready::explain(
+        "An error occurred (InsufficientInstanceCapacity)",
+        &config,
+        "starting an f2.6xlarge",
+    );
+    assert_eq!(
+        (text.as_str(), link),
+        (
+            "AWS has none free for starting an f2.6xlarge in us-west-2 just now: try again in a while, or set up in another region with F2.",
+            None
+        )
+    );
+    // Its reports.
+    world.put(
+        &format!("{base}/reports/cl_creda.T.post_route_timing.rpt"),
+        "Timing constraints are met.\n",
+    );
+    world.put(
+        &format!("{base}/reports/cl_creda.T.post_route_util.rpt"),
+        "LUTs 1%\n",
+    );
+    assert_eq!(
+        creda_aws::reports(&config, &id).unwrap(),
+        [
+            "cl_creda.T.post_route_timing.rpt",
+            "cl_creda.T.post_route_util.rpt"
+        ]
+    );
+    assert_eq!(
+        creda_aws::report(&config, &id, "cl_creda.T.post_route_timing.rpt")
+            .unwrap()
+            .as_deref(),
+        Some("Timing constraints are met.\n")
+    );
+    assert_eq!(
+        creda_aws::report(&config, &id, "nothing.rpt").unwrap(),
+        None
+    );
+    assert!(creda_aws::report(&config, &id, "../status.json").is_err());
+
+    // ---- The agent's calls for these ----
+    let agent = creda_aws::serve::Agent::new(None);
+    let call = |method: &str, path: &str, body: &str| {
+        let answer = agent.answer(method, path, None, body.as_bytes());
+        let text = String::from_utf8(answer.body).unwrap();
+        (
+            answer.status,
+            serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)),
+        )
+    };
+    world.edit(|world| world["quota"] = json!(0));
+    let (code, ready) = call("GET", "/api/aws/doctor", "");
+    assert_eq!(
+        (code, ready["ready"].as_bool()),
+        (200, Some(false)),
+        "{ready}"
+    );
+    world.edit(|world| world["quota"] = json!(96));
+    let (code, ready) = call("GET", "/api/aws/doctor", "");
+    assert_eq!(
+        (
+            code,
+            ready["ready"].as_bool(),
+            ready["checks"].as_array().unwrap().len()
+        ),
+        (200, Some(true), 6),
+        "{ready}"
+    );
+    let (_, costs) = call("GET", "/api/aws/costs", "");
+    assert_eq!(
+        (
+            costs["running"][0]["kind"].as_str(),
+            costs["running"][0]["hourly"].as_f64(),
+            costs["hourly"].as_f64(),
+            costs["limit"].as_f64()
+        ),
+        (Some("build"), Some(0.504), Some(0.504), Some(10.0)),
+        "{costs}"
+    );
+    assert_eq!(
+        (
+            costs["prices"]["build"].as_f64(),
+            costs["prices"]["run"].as_f64()
+        ),
+        (Some(0.504), Some(1.98))
+    );
+    assert_eq!(
+        call("POST", "/api/aws/limit", r#"{"limit": 4.5}"#),
+        (200, json!({"limit": 4.5}))
+    );
+    assert_eq!(call("POST", "/api/aws/limit", r#"{"limit": -1}"#).0, 400);
+    let (_, names) = call("GET", &format!("/api/aws/runs/{id}/reports"), "");
+    assert_eq!(names["reports"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        call(
+            "GET",
+            &format!("/api/aws/runs/{id}/reports/cl_creda.T.post_route_util.rpt"),
+            ""
+        ),
+        (200, Value::String("LUTs 1%\n".into()))
+    );
+    assert_eq!(
+        call("GET", &format!("/api/aws/runs/{id}/reports/none.rpt"), "").0,
+        404
+    );
+    assert_eq!(call("POST", "/api/aws/setup", "{}").0, 400);
+    let (code, set) = call(
+        "POST",
+        "/api/aws/setup",
+        r#"{"region": "us-west-2", "limit": 6}"#,
+    );
+    assert_eq!(code, 200, "{set}");
+    let said: Vec<&str> = set["said"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        said.contains(&"bucket creda-fpga-123456789012-us-west-2: there")
+            && said.last() == Some(&"spending limit: $6.00 an hour"),
+        "{said:?}"
+    );
+    // Stopped by hand: its machine ended, it says so; nothing runs.
+    assert_eq!(call("DELETE", &format!("/api/aws/runs/{id}"), "").0, 200);
+    assert!(creda_aws::ready::running(&config).unwrap().is_empty());
+    assert_eq!(status(&config, &id).unwrap().detail, "stopped by hand");
+    assert_eq!(
+        creda_aws::build_stop(&config, &id).unwrap_err(),
+        format!("there is no build {id} running")
+    );
 
     // A build that failed is over, and says why.
     world.put(

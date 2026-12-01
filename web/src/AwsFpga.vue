@@ -5,8 +5,9 @@
 // cycles stepped, outputs read. The agent holds AWS; the page its token.
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { fpga_compare, fpga_cycles } from "../pkg/creda_web.js";
-import { type AwsRun, type AwsSession, AwsAgent, DEFAULT_AGENT, type DesignMap, type DoctorLine, runOver, runState } from "./aws";
+import { type AwsRun, type AwsSession, AwsAgent, type Check, type Costs, DEFAULT_AGENT, type DesignMap, dollars, runOver, runState } from "./aws";
 import { modulesIn, sizeOf, topOf } from "./flow";
+import Said from "./Said.vue";
 import { download } from "./storage";
 
 const props = defineProps<{
@@ -39,8 +40,10 @@ const token = ref(kept(TOKEN_KEY));
 const agent = computed(() => new AwsAgent(agentUrl.value.trim(), token.value.trim()));
 const answers = ref<boolean | null>(null);
 const problem = ref("");
-const doctor = ref<DoctorLine[]>([]);
-const ready = computed(() => doctor.value.length > 0 && doctor.value.every((line) => line.ok));
+const checks = ref<Check[]>([]);
+const ready = computed(() => checks.value.length > 0 && checks.value.every((check) => check.ok));
+const setupWanted = computed(() => checks.value.some((check) => !check.ok && check.fix?.how === "setup"));
+const costs = ref<Costs | null>(null);
 const runs = ref<AwsRun[]>([]);
 const sessions = ref<AwsSession[]>([]);
 
@@ -60,14 +63,67 @@ async function refresh() {
     return;
   }
   try {
-    doctor.value = await agent.value.doctor();
-    [runs.value, sessions.value] = await Promise.all([agent.value.runs(), agent.value.sessions()]);
+    checks.value = (await agent.value.doctor()).checks;
+    // Builds, F2s and costs once there is a setup to have them of.
+    if (!checks.value.some((check) => check.key === "setup" || check.key === "credentials" && !check.ok)) {
+      [runs.value, sessions.value, costs.value] = await Promise.all([agent.value.runs(), agent.value.sessions(), agent.value.costs()]);
+      limitText.value = String(costs.value.limit);
+    }
   } catch (error) {
     problem.value = error instanceof Error ? error.message : String(error);
   }
   if (pane.value.kind === "run") await showRun(pane.value.id);
   if (pane.value.kind === "session") await showSession(pane.value.id);
 }
+
+// ---- made ready: the setup, the limit ----
+
+const region = ref("us-east-1");
+const limitText = ref("10");
+const settingUp = ref(false);
+const setupSaid = ref<string[]>([]);
+const setupProblem = ref("");
+
+async function setUp() {
+  settingUp.value = true;
+  setupProblem.value = "";
+  setupSaid.value = [];
+  try {
+    const limit = Number(limitText.value);
+    setupSaid.value = (await agent.value.setup(region.value.trim(), Number.isFinite(limit) && limit > 0 ? limit : null)).said;
+    await refresh();
+  } catch (error) {
+    setupProblem.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    settingUp.value = false;
+  }
+}
+
+async function setLimit() {
+  problem.value = "";
+  try {
+    await agent.value.limit(Number(limitText.value));
+    costs.value = await agent.value.costs();
+  } catch (error) {
+    problem.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function stopBuild(id: string) {
+  problem.value = "";
+  try {
+    await agent.value.stopBuild(id);
+    await refresh();
+  } catch (error) {
+    problem.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+/// How long since, as `1 h 5 min`.
+const since = (seconds: number): string => {
+  const minutes = Math.max(0, Math.round((Date.now() / 1000 - seconds) / 60));
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+};
 
 // ---- a new build ----
 
@@ -124,6 +180,40 @@ async function send() {
 const run = ref<AwsRun | null>(null);
 const log = ref("");
 const runProblem = ref("");
+const reports = ref<string[]>([]);
+const reportName = ref("");
+const reportText = ref("");
+/// What went wrong with a build, in words, and what to do.
+const trouble = computed((): { key: string; text: string } | null => {
+  const now = run.value;
+  if (!now) return null;
+  if (now.build === "failed" && now.detail.startsWith("timing not met")) {
+    return {
+      key: "timing",
+      text: "The design does not meet timing on the FPGA, even with its clock paced (8 of the shell's 250 MHz cycles for every path through it): some path is too long. The timing report below names the worst; shorten the longest path (a register in its middle), then build again.",
+    };
+  }
+  if (now.build === "failed" && now.detail.startsWith("not started:")) return { key: "start", text: now.detail.slice("not started: ".length) };
+  if (now.build === "failed" && now.detail === "stopped by hand") return { key: "stopped", text: "Stopped by hand: build again to have an AFI." };
+  if (now.build === "failed") return { key: "build", text: `The build stopped: ${now.detail}. The end of its log, below, says why.` };
+  if (now.image === "failed" || now.image === "unavailable") {
+    return { key: "afi", text: `AWS could not make an AFI of the build: ${now.detail}. AWS's logs of it are in the bucket, under runs/${now.id}/afi-logs/.` };
+  }
+  return null;
+});
+/// Whether the build's machine may still be running.
+const building = computed(() => !!run.value && ["starting", "preparing", "building", "imaging"].includes(run.value.build));
+
+async function openReport(name: string) {
+  if (!run.value) return;
+  reportName.value = name;
+  reportText.value = "…";
+  try {
+    reportText.value = await agent.value.report(run.value.id, name);
+  } catch (error) {
+    reportText.value = error instanceof Error ? error.message : String(error);
+  }
+}
 let timer: ReturnType<typeof setTimeout> | undefined;
 const stopTimer = () => {
   if (timer !== undefined) clearTimeout(timer);
@@ -143,8 +233,21 @@ async function showRun(id: string) {
   try {
     const [now, text] = await Promise.all([agent.value.run(id), agent.value.log(id)]);
     if (pane.value.kind !== "run" || pane.value.id !== id) return;
+    const fresh = run.value?.id !== id;
     run.value = now;
     log.value = text;
+    if (fresh) {
+      reportName.value = "";
+      reportText.value = "";
+    }
+    if (runOver(now)) {
+      reports.value = await agent.value.reports(id);
+      // Timing not met: its report shown at once.
+      const timing = reports.value.find((name) => name.endsWith("post_route_timing.rpt"));
+      if (now.build === "failed" && now.detail.startsWith("timing not met") && timing && reportName.value === "") await openReport(timing);
+    } else {
+      reports.value = [];
+    }
     // The list says what the build says now.
     runs.value = runs.value.map((each) => (each.id === id ? { ...each, ...now, top: each.top || now.top } : each));
     if (!runOver(now)) later(() => showRun(id));
@@ -198,7 +301,8 @@ async function showSession(id: string) {
     if (now.status === "ready" && !map.value) {
       map.value = await agent.value.map(id);
       values.value = Object.fromEntries(map.value.inputs.map((port) => [port.name, values.value[port.name] ?? "0"]));
-      await drive(0);
+      // A look: what the design gives, its inputs left as they are.
+      await drive(0, true);
     } else if (now.status !== "ready" && now.status !== "failed" && now.status !== "ended") {
       later(() => showSession(id));
     }
@@ -207,17 +311,18 @@ async function showSession(id: string) {
   }
 }
 
-/// The inputs as set, `steps` cycles, the outputs read.
-async function drive(steps: number) {
+/// The inputs as set (unless only looking), `steps` cycles, the outputs
+/// read.
+async function drive(steps: number, look = false) {
   const id = session.value?.id;
   if (!id || !map.value) return;
   driving.value = true;
   sessionProblem.value = "";
   try {
-    const reading = await agent.value.io(id, { ...values.value }, steps);
+    const reading = await agent.value.io(id, look ? {} : { ...values.value }, steps);
     outputs.value = reading.outputs;
     cycles.value = reading.cycles;
-    const set = Object.entries(values.value).map(([name, value]) => `${name}=${value}`).join(" ");
+    const set = look ? "looked" : Object.entries(values.value).map(([name, value]) => `${name}=${value}`).join(" ");
     const got = Object.entries(reading.outputs).map(([name, value]) => `${name}=${value}`).join(" ");
     history.value = [`${reading.cycles}: ${set} → ${got}`, ...history.value].slice(0, 200);
   } catch (error) {
@@ -326,10 +431,54 @@ onBeforeUnmount(stopTimer);
       </div>
       <label class="field">Agent <input id="aws-agent" v-model="agentUrl" spellcheck="false" @change="refresh" /></label>
       <label class="field">Token <input id="aws-token" v-model="token" type="password" placeholder="as `creda aws serve` printed it" @change="refresh" /></label>
-      <p v-if="problem" id="aws-problem" class="bad">{{ problem }}</p>
-      <ul v-if="doctor.length" id="aws-doctor" :class="{ ready }">
-        <li v-for="line in doctor" :key="line.text" :class="line.ok ? 'ok' : 'bad'">{{ line.ok ? "✓" : "✗" }} {{ line.text }}</li>
+      <p v-if="problem" id="aws-problem" class="bad"><Said :text="problem" /></p>
+      <div v-if="answers === false" id="aws-no-agent" class="dim">
+        The agent runs on the server that holds the AWS credentials: <code>creda aws serve</code> there, or <code>creda aws service</code> once to keep it running. It prints its token, for the field above.
+      </div>
+      <ul v-if="checks.length" id="aws-doctor" :class="{ ready }">
+        <li v-for="check in checks" :key="check.key" :data-key="check.key" :class="check.ok ? 'ok' : 'bad'">
+          {{ check.ok ? "✓" : "✗" }} {{ check.text }}
+          <div v-if="check.fix" class="fix" :data-how="check.fix.how">
+            <Said :text="check.fix.text" />
+            <a v-if="check.fix.link" class="fix-link" :href="check.fix.link" target="_blank" rel="noopener noreferrer">open in AWS</a>
+          </div>
+        </li>
       </ul>
+      <div v-if="setupWanted" id="aws-setup">
+        <label class="field">Region <input id="aws-region" v-model="region" list="aws-regions" spellcheck="false" title="A region with F2 FPGAs" /></label>
+        <datalist id="aws-regions"><option value="us-east-1" /><option value="us-west-2" /><option value="eu-west-2" /><option value="ap-southeast-2" /></datalist>
+        <label class="field">Spending limit, $ an hour <input id="aws-setup-limit" v-model="limitText" inputmode="decimal" /></label>
+        <button id="aws-setup-go" type="button" :disabled="settingUp" @click="setUp">{{ settingUp ? "Setting up…" : "Set up" }}</button>
+        <p v-for="line in setupSaid" :key="line" class="dim">{{ line }}</p>
+        <p v-if="setupProblem" id="aws-setup-problem" class="bad"><Said :text="setupProblem" /></p>
+      </div>
+      <button v-if="checks.length && !ready" id="aws-check" type="button" title="After doing what is said: ask again" @click="refresh">Check again</button>
+
+      <div v-if="costs" id="aws-costs" :data-hourly="costs.hourly.toFixed(2)">
+        <h3>Running now</h3>
+        <ul id="aws-running" class="plain">
+          <li v-for="each in costs.running" :key="each.instance" :data-kind="each.kind" :data-id="each.id">
+            <div class="row">
+              <span>{{ each.kind === "build" ? "build" : "F2" }} {{ each.id }}</span>
+              <span class="dim">{{ each.type }}</span>
+              <span class="spacer" />
+              <button v-if="each.kind === 'build'" type="button" class="aws-stop-build" title="End the build's machine now" @click="stopBuild(each.id)">Stop</button>
+            </div>
+            <div class="row dim">
+              <span>{{ dollars(each.hourly) }} an hour</span>
+              <span>{{ since(each.since) }}</span>
+              <span>{{ dollars(each.so_far) }} so far</span>
+            </div>
+          </li>
+          <li v-if="costs.running.length === 0" class="dim">nothing: nothing costs by the hour</li>
+        </ul>
+        <p id="aws-cost-total">{{ dollars(costs.hourly) }} an hour now, of a limit of {{ dollars(costs.limit) }}</p>
+        <p class="dim">A build: {{ dollars(costs.prices.build) }} an hour ({{ costs.prices.build_type }}), an hour or two. An F2: {{ dollars(costs.prices.run) }} an hour ({{ costs.prices.run_type }}), until stopped or idle 30 minutes. Each ends itself; the bucket keeps a few MB a build.</p>
+        <div class="row">
+          <label class="field">Limit, $ an hour <input id="aws-limit" v-model="limitText" inputmode="decimal" /></label>
+          <button id="aws-limit-set" type="button" @click="setLimit">Set</button>
+        </div>
+      </div>
 
       <div class="row">
         <h3>Builds</h3>
@@ -392,7 +541,7 @@ onBeforeUnmount(stopTimer);
       <div class="row">
         <button id="aws-send" type="button" :disabled="sending || Object.keys(files).length === 0 || !ready" :title="ready ? 'Start the build' : 'The agent is not ready: see what it says'" @click="send">{{ sending ? "Sending…" : "Build" }}</button>
       </div>
-      <p v-if="sendProblem" id="aws-send-problem" class="bad">{{ sendProblem }}</p>
+      <p v-if="sendProblem" id="aws-send-problem" class="bad"><Said :text="sendProblem" /></p>
     </section>
 
     <section v-else-if="pane.kind === 'run'" id="aws-run" class="pane" :data-id="pane.id" :data-build="run?.build" :data-image="run?.image ?? ''">
@@ -400,7 +549,8 @@ onBeforeUnmount(stopTimer);
         <h2>Build {{ pane.id }}</h2>
         <strong>{{ run?.top }}</strong>
         <span class="spacer" />
-        <button id="aws-run-start" type="button" :disabled="run?.image !== 'available'" title="Load its AFI on an F2 and drive the design there: an F2 costs while it is up, and ends itself when idle" @click="runOnF2">Run on an F2</button>
+        <button v-if="building" id="aws-run-stop" type="button" title="End the build's machine now" @click="stopBuild(pane.id)">Stop the build</button>
+        <button id="aws-run-start" type="button" :disabled="run?.image !== 'available'" :title="`Load its AFI on an F2 and drive the design there: ${dollars(costs?.prices.run)} an hour while it is up; it ends itself when idle`" @click="runOnF2">Run on an F2</button>
       </div>
       <p v-for="line in said" :key="line" class="dim">{{ line }}</p>
       <p v-if="run" id="aws-run-state">
@@ -408,7 +558,13 @@ onBeforeUnmount(stopTimer);
         {{ run.detail }}
         <span v-if="run.agfi" class="dim">{{ run.afi }} {{ run.agfi }}</span>
       </p>
-      <p v-if="runProblem" id="aws-run-problem" class="bad">{{ runProblem }}</p>
+      <p v-if="runProblem" id="aws-run-problem" class="bad"><Said :text="runProblem" /></p>
+      <p v-if="trouble" id="aws-trouble" class="bad" :data-key="trouble.key"><Said :text="trouble.text" /></p>
+      <div v-if="reports.length" id="aws-reports" class="row">
+        <span class="dim">Reports:</span>
+        <button v-for="name in reports" :key="name" type="button" class="link" :class="{ on: name === reportName }" :data-name="name" @click="openReport(name)">{{ name.replace(/^cl_creda\.[^.]*\./, "") }}</button>
+      </div>
+      <pre v-if="reportName" id="aws-report" :data-name="reportName">{{ reportText }}</pre>
       <pre id="aws-log">{{ log || "no log yet" }}</pre>
     </section>
 
@@ -422,7 +578,7 @@ onBeforeUnmount(stopTimer);
         <span class="status" :data-status="session.status">{{ session.status }}</span>
         {{ session.detail }}
       </p>
-      <p v-if="sessionProblem" id="aws-session-problem" class="bad">{{ sessionProblem }}</p>
+      <p v-if="sessionProblem" id="aws-session-problem" class="bad"><Said :text="sessionProblem" /></p>
       <div v-if="map" id="aws-drive">
         <table id="aws-inputs">
           <tr><th>Input</th><th>Bits</th><th>Value</th></tr>
@@ -455,7 +611,7 @@ onBeforeUnmount(stopTimer);
           <label class="field">Where the design is <input id="aws-replay-scope" v-model="replayScope" spellcheck="false" :placeholder="`${map.top}; tb.dut for a testbench's`" /></label>
         </div>
         <p v-if="replaying" id="aws-replaying" class="dim">{{ replaying }}</p>
-        <p v-if="replayProblem" id="aws-replay-problem" class="bad">{{ replayProblem }}</p>
+        <p v-if="replayProblem" id="aws-replay-problem" class="bad"><Said :text="replayProblem" /></p>
         <div v-if="compared" id="aws-compare" :data-same="compared.same" :data-cycles="compared.cycles">
           <p :class="compared.same ? 'ok' : 'bad'">
             {{ compared.from }}, {{ compared.cycles }} cycles of <code>{{ compared.scope }}</code>, {{ compared.bits }} bits the run knew:
@@ -552,6 +708,40 @@ button.link {
 .field input {
   flex: 1;
   min-width: 0;
+}
+#aws-doctor .fix {
+  margin: 0.2rem 0 0.4rem 1.2rem;
+  color: #c9d1d9;
+}
+.fix-link {
+  margin-left: 0.4rem;
+  color: #58a6ff;
+}
+#aws-setup,
+#aws-costs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.4rem;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+}
+ul.plain {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+#aws-report {
+  max-height: 20rem;
+  overflow: auto;
+  margin: 0;
+  padding: 0.5rem;
+  background: #010409;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+}
+#aws-reports button.on {
+  text-decoration: underline;
 }
 #aws-doctor {
   list-style: none;

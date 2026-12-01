@@ -47,8 +47,10 @@ writeFileSync(
     roles: [],
     profiles: {},
     images: [{ ImageId: "ami-rocky", Name: "FPGA Developer AMI(Rocky Linux)-1.19.3", CreationDate: "2026-02-01" }],
-    quota: 96,
+    // No F instances yet, as a new account.
+    quota: 0,
     fpga_images: {},
+    prices: { "us-east-1": { "r6i.2xlarge": 0.504, "f2.6xlarge": 1.98 } },
   }),
 );
 const env = {
@@ -57,9 +59,9 @@ const env = {
   CREDA_AWS_WORLD: world,
   CREDA_AWS_CONFIG: join(world, "config/aws.json"),
   CREDA_SSH: join(world, "ssh"),
+  CREDA_SSH_FROM: "203.0.113.7/32",
 };
-const set = spawnSync(creda, ["aws", "setup", "--region", "us-east-1", "--ssh-from", "203.0.113.7/32"], { env, encoding: "utf8" });
-if (set.status !== 0) throw new Error(`setup: ${set.stderr}`);
+// Nothing set up: the page does it.
 const readWorld = () => JSON.parse(readFileSync(join(world, "world.json"), "utf8"));
 const editWorld = (change) => {
   const now = readWorld();
@@ -112,13 +114,31 @@ try {
   await until(() => document.querySelector("#aws-problem")?.textContent.includes("token is wanted"), "a wrong token said");
   await page.fill("#aws-token", token);
   await page.locator("#aws-token").blur();
+  // ---- from nothing: set up from the page ----
+  await until(() => document.querySelector("#aws-setup") !== null, "the setup asked for");
+  const checks = () => page.locator("#aws-doctor li").evaluateAll((items) => items.map((item) => `${item.dataset.key}:${item.className}`));
+  expect("what is ready", await checks(), ["credentials:ok", "setup:bad"]);
+  expect("nothing to build with yet", await page.locator("#aws-new").isDisabled(), false);
+  await page.fill("#aws-region", "us-east-1");
+  await page.fill("#aws-setup-limit", "10");
+  await page.click("#aws-setup-go");
+  await until(() => document.querySelector("#aws-setup") === null, "set up");
+  expect("ready but for F instances", await checks(), ["credentials:ok", "bucket:ok", "role:ok", "ami:ok", "quota:bad", "limit:ok"]);
+  const quota = page.locator('#aws-doctor li[data-key="quota"]');
+  expect("how to have them", (await quota.textContent()).includes('Ask AWS for 24 vCPUs or more of "Running On-Demand F instances" in us-east-1'), true);
+  expect("where", await quota.locator("a.fix-link").getAttribute("href"), "https://us-east-1.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-74FC7D96");
+  expect("made in the account", [readWorld().buckets, readWorld().roles], [["creda-fpga-123456789012-us-east-1"], ["creda-fpga-build"]]);
+  // AWS grants them; checked again.
+  editWorld((now) => {
+    now.quota = 96;
+  });
+  await page.click("#aws-check");
   await until(() => document.querySelector("#aws-doctor.ready") !== null, "the agent ready");
-  expect(
-    "what is ready",
-    await page.locator("#aws-doctor li").evaluateAll((items) => items.map((item) => item.className)),
-    ["ok", "ok", "ok", "ok", "ok"],
-  );
   expect("no problem", await page.locator("#aws-problem").count(), 0);
+  // What it costs, before anything runs.
+  expect("nothing runs", await page.locator("#aws-running li[data-kind]").count(), 0);
+  expect("the prices", (await page.textContent("#aws-costs")).includes("A build: $0.50 an hour (r6i.2xlarge), an hour or two. An F2: $1.98 an hour (f2.6xlarge)"), true);
+  expect("the limit", await page.textContent("#aws-cost-total"), "$0.00 an hour now, of a limit of $10.00");
 
   // ---- a build, sent from the page ----
   await page.click("#aws-new");
@@ -135,6 +155,10 @@ try {
   const started = readWorld().started;
   expect("one build machine", started.length, 1);
   expect("of the build's type", started[0].args[started[0].args.indexOf("--instance-type") + 1], "r6i.2xlarge");
+  await page.click("#aws-refresh");
+  await until(() => document.querySelector("#aws-running li[data-kind='build']") !== null, "the build machine's cost shown");
+  expect("its cost", (await page.textContent("#aws-running li[data-kind='build']")).includes("$0.50 an hour"), true);
+  expect("the total", await page.textContent("#aws-cost-total"), "$0.50 an hour now, of a limit of $10.00");
 
   // The build machine's part: its log, then its AFI.
   object(`runs/${run}/build.log`, "HDK set up\nVivado: synthesis\n");
@@ -149,7 +173,28 @@ try {
   });
   await until(() => document.querySelector("#aws-run")?.dataset.image === "available", "the AFI available");
   expect("its ids", (await page.textContent("#aws-run-state")).includes("afi-0abc agfi-0def"), true);
-  expect("listed so", await page.textContent(`#aws-runs li[data-id="${run}"] .status`), "AFI available");
+  await until((run) => document.querySelector(`#aws-runs li[data-id="${run}"] .status`)?.textContent === "AFI available", "listed so", run);
+
+  // ---- an F2 refused: over the limit, then by AWS ----
+  await page.fill("#aws-limit", "1");
+  await page.click("#aws-limit-set");
+  await until(() => document.querySelector("#aws-cost-total")?.textContent.endsWith("of a limit of $1.00"), "the limit lowered");
+  await page.click("#aws-run-start");
+  await until(() => document.querySelector("#aws-run-problem") !== null, "the limit said");
+  expect("over the limit", await page.textContent("#aws-run-problem"), "an f2.6xlarge costs $1.98 an hour, and with what runs now ($0.50 an hour) that is over the limit of $1.00 an hour: stop something, or raise the limit");
+  await page.fill("#aws-limit", "10");
+  await page.click("#aws-limit-set");
+  await until(() => document.querySelector("#aws-cost-total")?.textContent.endsWith("of a limit of $10.00"), "the limit raised");
+  editWorld((now) => {
+    now.refuse = "An error occurred (VcpuLimitExceeded) when calling the RunInstances operation: You have requested more vCPU capacity than your current vCPU limit of 0 allows.";
+  });
+  await page.click("#aws-run-start");
+  await until(() => document.querySelector("#aws-run-problem a") !== null, "AWS's refusal said");
+  expect("in words", (await page.textContent("#aws-run-problem")).startsWith("AWS refused starting an f2.6xlarge to run on: the account may not run that many vCPUs of that kind in us-east-1."), true);
+  expect("where to ask", await page.getAttribute("#aws-run-problem a", "href"), "https://us-east-1.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-74FC7D96");
+  editWorld((now) => {
+    now.refuse = null;
+  });
 
   // ---- on an F2 ----
   await page.click("#aws-run-start");
@@ -231,7 +276,35 @@ try {
   await until(() => document.querySelector("#aws-replay-problem") !== null, "the page's own run refused");
   expect("why", /^the page (is not simulating|simulates `\w+`, and the F2 has `counter`)/.test(await page.textContent("#aws-replay-problem")), true);
 
+  // ---- a build that does not meet timing: said, its report shown ----
+  await page.click("#aws-new");
+  await page.click("#aws-send");
+  await until((first) => document.querySelector("#aws")?.dataset.pane === "run" && document.querySelector("#aws-run")?.dataset.id !== first, "a second build", run);
+  const late = (await data("#aws-run")).id;
+  object(`runs/${late}/reports/cl_creda.2026_11_30.post_route_timing.rpt`, "Timing constraints are not met.\nWNS -1.234 ns: CREDA/dut/q_reg[7]\n");
+  object(`runs/${late}/reports/cl_creda.2026_11_30.post_route_util.rpt`, "CLB LUTs 0.01%\n");
+  object(`runs/${late}/status.json`, JSON.stringify({ status: "failed", detail: "timing not met: see the timing reports" }));
+  await until(() => document.querySelector("#aws-trouble")?.dataset.key === "timing", "timing not met said");
+  expect("what to do", (await page.textContent("#aws-trouble")).includes("shorten the longest path"), true);
+  await until(() => document.querySelector("#aws-report")?.textContent.startsWith("Timing"), "its timing report shown");
+  expect("the report", await page.textContent("#aws-report"), "Timing constraints are not met.\nWNS -1.234 ns: CREDA/dut/q_reg[7]\n");
+  expect("and the others to open", await page.locator("#aws-reports button").evaluateAll((items) => items.map((item) => item.textContent)), ["post_route_timing.rpt", "post_route_util.rpt"]);
+  await page.click('#aws-reports button[data-name="cl_creda.2026_11_30.post_route_util.rpt"]');
+  await until(() => document.querySelector("#aws-report")?.textContent === "CLB LUTs 0.01%\n", "another report");
+
+  // ---- a build machine stopped by hand, from what runs ----
+  await page.click("#aws-refresh");
+  await until(() => document.querySelectorAll("#aws-running li[data-kind='build']").length === 2, "both build machines running");
+  await page.click(`#aws-running li[data-id="${late}"] .aws-stop-build`);
+  await until(() => document.querySelectorAll("#aws-running li[data-kind='build']").length === 1, "one stopped");
+  expect("ended", readWorld().instances.find((each) => each.Tags.some((tag) => tag.Key === "creda-run" && tag.Value === late) && !each.Tags.some((tag) => tag.Key === "creda-session")).State.Name, "terminated");
+
   // ---- stopped ----
+  await page.click(`#aws-sessions li[data-id="${session}"]`);
+  await until(() => document.querySelector("#aws")?.dataset.pane === "session" && (document.querySelector("#aws-outputs td.value")?.textContent ?? "") !== "", "the F2 shown again, read");
+  // Looked at, its inputs left as they were (en at 1 still, though the
+  // field was left at 2).
+  expect("a look", /^\d+: looked → q=0x[0-9a-f]+ wrap=0x[01]$/.test(await page.locator("#aws-history li").first().textContent()), true);
   await page.click("#aws-session-stop");
   await until(() => document.querySelector("#aws")?.dataset.sessions === "0", "the F2 gone");
   expect("ended", readWorld().instances.find((each) => each.Tags.some((tag) => tag.Value === session)).State.Name, "terminated");
@@ -241,7 +314,7 @@ try {
   await page.click("#aws-librelane");
   await until(() => document.querySelector("#flow") !== null, "LibreLane's view");
   await page.click("#flow-aws");
-  await until(() => document.querySelector("#aws")?.dataset.runs === "1", "back, the build listed");
+  await until(() => document.querySelector("#aws")?.dataset.runs === "2", "back, the builds listed");
 
   // An agent that does not answer: said so.
   await page.fill("#aws-agent", "http://127.0.0.1:9");
@@ -251,7 +324,7 @@ try {
   await page.click("#aws-close");
   expect("closed", await page.locator("#aws").count(), 0);
   expect("errors in the page", errors, []);
-  expect("nothing left in the bucket's runs but the one", readdirSync(join(world, "s3", bucket, "runs")), [run]);
+  expect("the bucket's runs", readdirSync(join(world, "s3", bucket, "runs")).sort(), [run, late].sort());
 } catch (error) {
   failures.push(`stopped: ${error.message}`);
 } finally {
@@ -263,4 +336,4 @@ if (failures.length > 0) {
   console.error(failures.join("\n"));
   process.exit(1);
 }
-console.log("aws: the agent's readiness, a build sent and followed to its AFI, the AFI on an F2, the counter reset, counted and wrapped from the page, Icarus's run of its testbench replayed on the F2 the same and an altered one found at its cycle, the F2 stopped; a wrong token and an agent away said");
+console.log("aws: set up from the page from nothing, F instances asked for, the costs and limit shown, an F2 refused over the limit and by AWS in words, the agent's readiness, a build sent and followed to its AFI, the AFI on an F2, the counter reset, counted and wrapped from the page, Icarus's run of its testbench replayed on the F2 the same and an altered one found at its cycle, the F2 stopped; a wrong token and an agent away said");

@@ -97,19 +97,32 @@ elif service == "s3" and op == "ls":
     bucket, key, path = s3(args[2])
     if os.path.isdir(path):
         for name in sorted(os.listdir(path)):
-            print("                           PRE %s/" % name)
+            if os.path.isdir(os.path.join(path, name)):
+                print("                           PRE %s/" % name)
+            else:
+                print("2026-11-30 10:00:00 %10d %s" % (os.path.getsize(os.path.join(path, name)), name))
+elif service == "pricing" and op == "get-products":
+    assert region == "us-east-1", "the price list answers in us-east-1"
+    fields = dict(f.split(",Field=")[1].split(",Value=") for f in args if f.startswith("Type=TERM_MATCH"))
+    usd = world.get("prices", {}).get(fields.get("regionCode"), {}).get(fields["instanceType"])
+    product = {"terms": {"OnDemand": {"T": {"priceDimensions": {"D": {"pricePerUnit": {"USD": "%.4f" % usd}}}}}}}
+    say({"PriceList": [json.dumps(product)] if usd else []})
 elif op == "run-instances":
+    if world.get("refuse"):
+        no(world["refuse"])
     data = arg("--user-data")
     world.setdefault("started", []).append({"args": args, "user_data": open(data[len("file://"):]).read()})
     import re
     tags = [{"Key": key, "Value": value} for key, value in re.findall(r"Key=([^,]*),Value=([^}]*)", arg("--tag-specifications"))]
-    instance = {"InstanceId": "i-%017x" % len(world["started"]), "State": {"Name": "running"}, "PublicIpAddress": "198.51.100.20", "Tags": tags}
+    import datetime
+    launched = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    instance = {"InstanceId": "i-%017x" % len(world["started"]), "InstanceType": arg("--instance-type"), "LaunchTime": launched, "State": {"Name": "running"}, "PublicIpAddress": "198.51.100.20", "Tags": tags}
     world.setdefault("instances", []).append(instance)
     save()
     say({"Instances": [instance]})
 elif op == "describe-instances":
     filters = [args[at + 1] for at, each in enumerate(args) if each == "--filters"] + [each for each in args if each.startswith("Name=")]
-    keys = [f.split("Values=")[1] for f in filters if f.startswith("Name=tag-key")]
+    keys = sum([f.split("Values=")[1].split(",") for f in filters if f.startswith("Name=tag-key")], [])
     states = sum([f.split("Values=")[1].split(",") for f in filters if f.startswith("Name=instance-state-name")], [])
     found = [i for i in world.get("instances", []) if (not keys or any(t["Key"] in keys for t in i["Tags"])) and (not states or i["State"]["Name"] in states)]
     say({"Reservations": [{"Instances": found}]})
