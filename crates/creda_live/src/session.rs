@@ -1,8 +1,9 @@
 //! The session: a project's top module in the simulator, with what
 //! drives each input and the log of what was done.
 
+use creda_core::cell::CellKind;
 use creda_core::elab::elaborate;
-use creda_core::ir::Dir;
+use creda_core::ir::{Dir, Param};
 use std::collections::HashMap;
 
 use creda_core::netlist::{NamedNet, Netlist, Part, SignalId};
@@ -37,6 +38,18 @@ pub struct Input {
 
 /// A port or net of the top module, or of an instance at any level
 /// below it, and where the simulator has it.
+/// A memory of the design: see [`Session::memories`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Memory {
+    pub name: String,
+    /// Its place in the netlist's cells.
+    pub cell: usize,
+    pub size: u32,
+    pub width: u32,
+    /// The index of its first word, as its Verilog declares it.
+    pub first: i64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Signal {
     /// Its ID in the drawing of its module.
@@ -89,6 +102,9 @@ struct Track {
 
 pub struct Session {
     netlist: Netlist,
+    /// Every public net of the netlist by its name, Verilog blocks' own
+    /// wires among them: their places in `netlist.nets`.
+    nets: HashMap<String, usize>,
     sim: Sim,
     power_up: PowerUp,
     time: u64,
@@ -237,7 +253,15 @@ impl Session {
                 _ => None,
             })
             .collect();
+        let nets = netlist
+            .nets
+            .iter()
+            .enumerate()
+            .filter(|(_, net)| net.public)
+            .map(|(at, net)| (net.name.clone(), at))
+            .collect();
         let mut session = Session {
+            nets,
             netlist,
             sim,
             power_up,
@@ -423,11 +447,115 @@ impl Session {
             .collect()
     }
 
+    /// The memories of the design, at every level: each by the way to it,
+    /// as `cpu.ram.mem`, with its place in the netlist, how many words it
+    /// has, how wide each is, and the index of its first word as its
+    /// Verilog declares it (`reg [7:0] mem [16:31]`: 16).
+    pub fn memories(&self) -> Vec<Memory> {
+        let number =
+            |params: &std::collections::BTreeMap<String, Param>, key: &str| match params.get(key) {
+                Some(Param::Bits(value)) => {
+                    let width = value.width().min(64);
+                    let raw = value.slice(0, width).to_u64().unwrap_or(0);
+                    // Yosys gives OFFSET signed, 32 bits.
+                    if width == 32 {
+                        i64::from(raw as u32 as i32)
+                    } else {
+                        raw as i64
+                    }
+                }
+                Some(Param::Str(text)) => text.parse().unwrap_or(0),
+                None => 0,
+            };
+        self.netlist
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| cell.kind == CellKind::MemV2)
+            .map(|(at, cell)| {
+                // A cell Yosys named for itself: the memory's own name, from
+                // MEMID, in its place.
+                let name = match (cell.name.rsplit_once('.'), cell.params.get("MEMID")) {
+                    (Some((path, last)), Some(Param::Str(id))) if last.starts_with('$') => {
+                        format!("{path}.{}", id.trim_start_matches('\\'))
+                    }
+                    (None, Some(Param::Str(id))) if cell.name.starts_with('$') => {
+                        id.trim_start_matches('\\').to_owned()
+                    }
+                    _ => cell.name.clone(),
+                };
+                Memory {
+                    name,
+                    cell: at,
+                    size: number(&cell.params, "SIZE").max(0) as u32,
+                    width: number(&cell.params, "WIDTH").max(0) as u32,
+                    first: number(&cell.params, "OFFSET"),
+                }
+            })
+            .collect()
+    }
+
+    /// A word of a memory now: `index` as its Verilog numbers its words.
+    pub fn memory_word(&self, memory: &Memory, index: i64) -> Option<Value> {
+        let at = usize::try_from(index.checked_sub(memory.first)?).ok()?;
+        self.sim.memory(memory.cell)?.get(at).cloned()
+    }
+
+    /// Sets a word of a memory, now, as a testbench does by its way into
+    /// the design (`dut.ram.mem[3] = 8'h5a`): `index` as the Verilog
+    /// numbers the words, the value cut or widened to a word. A word past
+    /// the memory's ends is left alone, as Verilog does. Time does not
+    /// move, and it is not a step of the run: a bench saved of it does not
+    /// have it.
+    pub fn set_memory_word(
+        &mut self,
+        memory: &Memory,
+        index: i64,
+        value: Value,
+    ) -> Result<(), String> {
+        let Some(at) = index
+            .checked_sub(memory.first)
+            .and_then(|at| usize::try_from(at).ok())
+        else {
+            return Ok(());
+        };
+        if at >= memory.size as usize {
+            return Ok(());
+        }
+        // Cut, or widened with zeros, to a word.
+        let value = Value::from_bits((0..memory.width).map(|bit| {
+            if bit < value.width() {
+                value.bit(bit)
+            } else {
+                creda_core::Bit::Zero
+            }
+        }));
+        self.sim.set_memory_word(memory.cell, at, value)?;
+        self.settle()?;
+        self.note();
+        Ok(())
+    }
+
     /// The value now of the port or net with this name: a name of the
     /// top module, or one by the way to it, as `big.calc.sum`.
     pub fn value_of(&self, name: &str) -> Option<Value> {
-        let number = self.signals.iter().position(|signal| signal.name == name)?;
-        Some(self.value(number))
+        match self.signals.iter().position(|signal| signal.name == name) {
+            Some(number) => Some(self.value(number)),
+            // A wire inside a Verilog block, which is not drawn.
+            None => {
+                let net = &self.netlist.nets[*self.nets.get(name)?];
+                Some(self.sim.read(&net.parts))
+            }
+        }
+    }
+
+    /// Every public net of the design by its name, and its width: the
+    /// drawn ones of [`Session::signals`], and the wires inside Verilog
+    /// blocks, which a testbench may read by the way to them.
+    pub fn nets(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.nets
+            .iter()
+            .map(|(name, &at)| (name.as_str(), self.netlist.nets[at].width))
     }
 
     fn input(&self, name: &str) -> Result<usize, String> {

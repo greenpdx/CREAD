@@ -160,20 +160,32 @@ fn prepare(
         .modules
         .get(&project.top)
         .ok_or_else(|| alone(format!("there is no module `{}`", project.top)))?;
-    let widths: HashMap<String, u32> = session
-        .signals()
-        .iter()
-        .map(|signal| (signal.name.clone(), signal.width))
+    // The drawing's signals, and the wires inside Verilog blocks.
+    let mut widths: HashMap<String, u32> = session
+        .nets()
+        .map(|(name, width)| (name.to_owned(), width))
         .collect();
+    widths.extend(
+        session
+            .signals()
+            .iter()
+            .map(|signal| (signal.name.clone(), signal.width)),
+    );
     let mut ports = Vec::new();
     for port in &top.ports {
         let width = widths.get(&port.name).copied().unwrap_or(1);
         ports.push((port.name.clone(), port.dir == Dir::In, width));
     }
+    let memories = session
+        .memories()
+        .into_iter()
+        .map(|memory| (memory.name, memory.width))
+        .collect();
     let design = program::Design {
         top: project.top.clone(),
         ports,
         signals: widths,
+        memories,
     };
     let program = program::compile(&read.source, &design).map_err(|problems| {
         problems

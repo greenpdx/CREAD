@@ -28,6 +28,9 @@ pub enum X {
     Elem(usize, Box<Node>),
     /// A port or wire of the design, by its name in the session.
     Dut(String),
+    /// A word of a memory of the design, `dut.ram.mem[i]`: the memory by
+    /// its name in the session, and the index.
+    DutWord(String, Box<Node>),
     /// `base[index]`, with the base's declared `msb` and `lsb`.
     Bit(Box<Node>, Box<Node>, i64, i64),
     /// `base[a:b]`, `[a+:b]`, `[a-:b]`.
@@ -62,6 +65,9 @@ pub enum LVal {
     /// of select, and its two bounds.
     ElemPart(usize, Box<(Node, String, Node, Node)>),
     Concat(Vec<LVal>),
+    /// A word of a memory of the design: its name in the session, the
+    /// index.
+    DutWord(String, Node),
 }
 
 #[derive(Clone, Debug)]
@@ -199,6 +205,8 @@ pub struct Design {
     pub ports: Vec<(String, bool, u32)>,
     /// Every signal by its name in the session, and its width.
     pub signals: HashMap<String, u32>,
+    /// Every memory by its name in the session, and its words' width.
+    pub memories: HashMap<String, u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -1616,6 +1624,16 @@ impl Compiler<'_> {
                 Ok(LVal::Var(slot))
             }
             ExprKind::Index(base, index) => {
+                // A word of a memory of the design, by the way to it.
+                if let ExprKind::Member(..) = &base.kind
+                    && let Some(path) = self.dut_path(base)
+                {
+                    if !self.design.memories.contains_key(&path) {
+                        return problem(span, format!("the design has no memory `{path}`"));
+                    }
+                    let index = self.expr(index)?;
+                    return Ok(LVal::DutWord(path, index));
+                }
                 if let ExprKind::Index(inner, word) = &base.kind
                     && let ExprKind::Name(name) = &inner.kind
                 {
@@ -1753,6 +1771,9 @@ impl Compiler<'_> {
             ExprKind::Member(..) => match self.dut_path(expr) {
                 Some(path) => match self.design.signals.get(&path) {
                     Some(&width) => Ok(node(X::Dut(path), width, false)),
+                    None if self.design.memories.contains_key(&path) => {
+                        problem(span, format!("`{path}` is a memory: read one word of it"))
+                    }
                     None => problem(span, format!("the design has no `{path}`")),
                 },
                 None => problem(
@@ -1761,6 +1782,14 @@ impl Compiler<'_> {
                 ),
             },
             ExprKind::Index(base, index) => {
+                // A word of a memory of the design, by the way to it.
+                if let ExprKind::Member(..) = &base.kind
+                    && let Some(path) = self.dut_path(base)
+                    && let Some(&width) = self.design.memories.get(&path)
+                {
+                    let index = self.expr(index)?;
+                    return Ok(node(X::DutWord(path, Box::new(index)), width, false));
+                }
                 if let ExprKind::Name(name) = &base.kind
                     && let Some(Sym::Var(slot)) = self.lookup(name)
                     && self.program.vars[slot].array.is_some()

@@ -1206,6 +1206,28 @@ impl FastSim {
         }
     }
 
+    /// What a cell remembers, by its place in the netlist.
+    pub fn state(&self, cell: usize) -> Option<&State> {
+        self.states.get(cell)
+    }
+
+    /// Sets a word of a memory: see `Sim::set_memory_word`.
+    pub fn set_memory_word(
+        &mut self,
+        cell: usize,
+        index: usize,
+        value: Value,
+    ) -> Result<(), String> {
+        let Some(State::Memory(memory)) = self.states.get_mut(cell) else {
+            return Err(format!("cell {cell} is not a memory"));
+        };
+        crate::engine::set_word(&mut memory.words, index, value, &format!("cell {cell}"))?;
+        if !std::mem::replace(&mut self.is_due[cell], true) {
+            self.due_state.push(cell as u32);
+        }
+        Ok(())
+    }
+
     /// Marks as due every cell that a change of this signal can affect.
     fn touch(&mut self, signal: u32) {
         for position in 0..self.readers[signal as usize].len() {

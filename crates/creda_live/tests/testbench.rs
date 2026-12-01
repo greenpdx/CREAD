@@ -270,6 +270,69 @@ fn what_wakes_on_an_edge_sees_the_design_before_it() {
 }
 
 #[test]
+fn memories_inside_the_design_are_loaded_and_read_by_the_way_to_them() {
+    // As a testbench loads a boot image into a memory model, and checks
+    // what a program left in RAM: the words of the two memories of the
+    // Verilog block `store`, placed twice, by `dut.a.mem[i]`. Past the
+    // end, a write does nothing and a read is X; a block's own wire is
+    // read the same way. Icarus printed these lines.
+    let text = "module testbench();\n\
+                reg clk = 0, we = 0;\n\
+                reg [1:0] waddr = 0, raddr = 0;\n\
+                reg [7:0] wdata = 0;\n\
+                wire [7:0] first, second;\n\
+                integer i;\n\
+                always #5 clk = ~clk;\n\
+                vblock dut (.clk(clk), .we(we), .waddr(waddr), .wdata(wdata), .raddr(raddr), .first(first), .second(second));\n\
+                initial begin\n\
+                \x20 // Loaded through the hierarchy, as a testbench loads a boot image.\n\
+                \x20 for (i = 0; i < 4; i = i + 1) dut.a.mem[i] = 8'h10 + i;\n\
+                \x20 dut.b.mem[2] = 8'hc3;\n\
+                \x20 dut.a.mem[7] = 8'hff;\n\
+                \x20 raddr = 2;\n\
+                \x20 @(posedge clk); #1;\n\
+                \x20 $display(\"%0t: read %h %h\", $time, first, second);\n\
+                \x20 $display(\"%0t: words %h %h %h %h\", $time, dut.a.mem[3], dut.b.mem[2], dut.b.mem[0], dut.a.mem[9]);\n\
+                \x20 // Written by the design, read back through the hierarchy.\n\
+                \x20 we = 1; waddr = 1; wdata = 8'h5a;\n\
+                \x20 @(posedge clk); #1 we = 0;\n\
+                \x20 $display(\"%0t: written %h %h, a's rdata %h\", $time, dut.a.mem[1], dut.b.mem[1], dut.a.rdata);\n\
+                \x20 // A word changed in place; the design reads it.\n\
+                \x20 dut.a.mem[1] = ~dut.a.mem[1];\n\
+                \x20 raddr = 1;\n\
+                \x20 @(posedge clk); #1;\n\
+                \x20 $display(\"%0t: read %h %h\", $time, first, second);\n\
+                \x20 $finish;\n\
+                end\n\
+                endmodule\n\
+                ";
+    let played = run("vblock", text);
+    assert_eq!(
+        played.log(),
+        "6: read 12 c3\n6: words 13 c3 xx xx\n16: written 5a a5, a's rdata 12\n26: read a5 a5\n"
+    );
+    assert!(
+        played.failures.is_empty() && played.finished,
+        "{:?}",
+        played.failures
+    );
+    // A memory is read a word at a time, and only one the design has.
+    let with = |line: &str| {
+        format!(
+            "module testbench();\nreg clk = 0, we = 0;\nreg [1:0] waddr = 0, raddr = 0;\nreg [7:0] wdata = 0;\nwire [7:0] first, second;\nvblock dut (.clk(clk), .we(we), .waddr(waddr), .wdata(wdata), .raddr(raddr), .first(first), .second(second));\ninitial begin\n{line}\nend\nendmodule\n"
+        )
+    };
+    assert_eq!(
+        problems("vblock", &with("$display(\"%h\", dut.a.mem);")),
+        ["tb.v:8:16: `a.mem` is a memory: read one word of it"]
+    );
+    assert_eq!(
+        problems("vblock", &with("dut.a.nothing[0] = 1;")),
+        ["tb.v:8:1: the design has no memory `a.nothing`"]
+    );
+}
+
+#[test]
 fn bits_of_a_word_of_an_array_are_given_values() {
     // As a model of a byte-wide memory writes them; Icarus printed these.
     let text = "module testbench();\n\

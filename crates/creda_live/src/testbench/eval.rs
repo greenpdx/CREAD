@@ -36,6 +36,7 @@ pub fn eval(
         X::Var(_)
         | X::Elem(..)
         | X::Dut(_)
+        | X::DutWord(..)
         | X::Time
         | X::Random(_)
         | X::Urandom(_)

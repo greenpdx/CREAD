@@ -10,6 +10,7 @@
 //! output has not yet taken its new value), and only then does the design
 //! take the edge, and after it what the testbench gave its inputs then.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use creda_core::Bit;
@@ -20,7 +21,7 @@ use super::eval::{Leaves, case_matches, eval, place};
 use super::format::{Arg, format};
 use super::program::{DArg, LVal, Node, Op, Program, VarKind, X};
 use super::{Entry, Failure};
-use crate::Session;
+use crate::{Memory, Session};
 use creda_core::ops as bits;
 
 /// Where an assignment lands: a variable's word, and bits of it.
@@ -30,6 +31,9 @@ struct Place {
     word: usize,
     low: i64,
     width: u32,
+    /// A word of a memory of the design in place of a variable: the
+    /// memory, and the word's index as its Verilog numbers them.
+    memory: Option<(Memory, i64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +89,8 @@ pub struct Machine {
     /// At a clock's edge the design has not yet taken: each clock as the
     /// testbench sees it, after the edge.
     clocks_after: Vec<(String, Value)>,
+    /// The design's memories, by their names in the session.
+    memories: HashMap<String, Memory>,
 }
 
 /// How many times the processes may wake each other in one instant.
@@ -152,6 +158,11 @@ impl Machine {
             })
             .collect();
         let inputs = program.inputs.len();
+        let memories = session
+            .memories()
+            .into_iter()
+            .map(|memory| (memory.name.clone(), memory))
+            .collect();
         Machine {
             program: Rc::new(program),
             sources,
@@ -174,6 +185,7 @@ impl Machine {
             running: 0,
             pending: String::new(),
             most,
+            memories,
         }
     }
 
@@ -360,7 +372,7 @@ impl Machine {
             }
             if !self.nba.is_empty() {
                 for (places, value) in std::mem::take(&mut self.nba) {
-                    self.write_places(&places, &value);
+                    self.write_places(&places, &value)?;
                 }
                 continue;
             }
@@ -554,7 +566,7 @@ impl Machine {
                     let value = eval(rhs, rhs.width.max(width), rhs.signed, self)?;
                     let value = bits::resize(&value, width, rhs.signed);
                     match (nonblocking, delay) {
-                        (false, _) => self.write_places(&places, &value),
+                        (false, _) => self.write_places(&places, &value)?,
                         (true, None) => self.nba.push((places, value)),
                         (true, Some(delay)) => {
                             let by = self.amount(delay)?;
@@ -661,7 +673,7 @@ impl Machine {
                     for (slot, back) in frame.outs {
                         let value = self.values[slot][0].clone();
                         let places = self.places(&back)?;
-                        self.write_places(&places, &value);
+                        self.write_places(&places, &value)?;
                     }
                     self.procs[at].pc = frame.back;
                 }
@@ -763,6 +775,7 @@ impl Machine {
             word,
             low: 0,
             width: program.vars[slot].width,
+            memory: None,
         };
         Ok(match lval {
             LVal::Var(slot) => vec![whole(*slot, 0)],
@@ -776,6 +789,7 @@ impl Machine {
                     word: 0,
                     low,
                     width: 1,
+                    memory: None,
                 }]
             }
             LVal::Part(slot, op, first, second) => {
@@ -798,6 +812,7 @@ impl Machine {
                         word: usize::MAX,
                         low: 0,
                         width: program.vars[*slot].width,
+                        memory: None,
                     }],
                 }
             }
@@ -813,6 +828,20 @@ impl Machine {
                     word,
                     low,
                     width: 1,
+                    memory: None,
+                }]
+            }
+            LVal::DutWord(path, index) => {
+                let memory = self.memory(path)?;
+                let width = memory.width;
+                // An unknown index writes nowhere, as Verilog has it.
+                let at = self.index_of(index)?.unwrap_or(i64::MIN);
+                vec![Place {
+                    slot: usize::MAX,
+                    word: usize::MAX,
+                    low: 0,
+                    width,
+                    memory: Some((memory, at)),
                 }]
             }
             LVal::Concat(parts) => {
@@ -844,6 +873,7 @@ impl Machine {
                 word,
                 low: -1_000_000,
                 width: 1,
+                memory: None,
             });
         };
         let (top, bottom) = match op {
@@ -869,11 +899,20 @@ impl Machine {
             word,
             low: high.min(low),
             width: (high - low).unsigned_abs() as u32 + 1,
+            memory: None,
         })
     }
 
     /// A value written: the first place takes its top bits.
-    fn write_places(&mut self, places: &[Place], value: &Value) {
+    /// A memory of the design, by its name in the session.
+    fn memory(&self, path: &str) -> Result<Memory, String> {
+        self.memories
+            .get(path)
+            .cloned()
+            .ok_or_else(|| format!("the design has no memory `{path}`"))
+    }
+
+    fn write_places(&mut self, places: &[Place], value: &Value) -> Result<(), String> {
         // Cut or widened to what is written to, as an assignment does.
         let total: u32 = places.iter().map(|place| place.width).sum();
         let value = &bits::resize(value, total, false);
@@ -882,6 +921,12 @@ impl Machine {
             let low_bit = high - i64::from(place.width);
             let part = bits::bits_from(value, low_bit, place.width);
             high = low_bit;
+            if let Some((memory, at)) = &place.memory {
+                if *at != i64::MIN {
+                    self.session.set_memory_word(memory, *at, part)?;
+                }
+                continue;
+            }
             let Some(words) = self.values.get_mut(place.slot) else {
                 continue;
             };
@@ -899,6 +944,7 @@ impl Machine {
                 }
             }
         }
+        Ok(())
     }
 
     // ---- functions ----
@@ -989,6 +1035,14 @@ impl Leaves for Machine {
                 .session
                 .value_of(path)
                 .ok_or_else(|| format!("the design has no `{path}`"))?,
+            X::DutWord(path, index) => {
+                let memory = self.memory(path)?;
+                let word = match self.index_of(index)? {
+                    Some(at) => self.session.memory_word(&memory, at),
+                    None => None,
+                };
+                word.unwrap_or_else(|| bits::all_x(memory.width))
+            }
             X::Time => Value::from_u64(node.width, self.time),
             X::Random(seed) | X::Urandom(seed) => {
                 let number = match seed {
@@ -1000,7 +1054,7 @@ impl Leaves for Machine {
                         let mut seed = bits::to_i64(&bits::resize(&current, 32, true), true)
                             .unwrap_or(0) as i32;
                         let number = random(&mut seed);
-                        self.write_places(&places, &bits::from_i64(32, i64::from(seed)));
+                        self.write_places(&places, &bits::from_i64(32, i64::from(seed)))?;
                         number
                     }
                     None => {
@@ -1045,7 +1099,7 @@ impl Leaves for Machine {
                         };
                         let places = self.places(place)?;
                         let width: u32 = places.iter().map(|place| place.width).sum();
-                        self.write_places(&places, &bits::resize(&value, width, false));
+                        self.write_places(&places, &bits::resize(&value, width, false))?;
                         Value::from_u64(32, 1)
                     }
                 }

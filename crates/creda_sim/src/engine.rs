@@ -382,6 +382,47 @@ impl Sim {
         );
     }
 
+    /// The words of a memory as they stand: `cell` its place in the
+    /// netlist's cells. None if that cell is not a memory.
+    pub fn memory(&self, cell: usize) -> Option<&[Value]> {
+        let state = match &self.fast {
+            Some(fast) => fast.state(cell)?,
+            None => &self.cells.get(cell)?.state,
+        };
+        match state {
+            State::Memory(memory) => Some(&memory.words),
+            _ => None,
+        }
+    }
+
+    /// Sets a word of a memory, as a testbench does through the design's
+    /// hierarchy: the word at `index` from 0, whatever the memory's
+    /// offset. A read port with no clock shows it at the next
+    /// [`Sim::settle`]; one with a clock, at its next edge. Refused if the
+    /// cell is not a memory, the word is past its end, or the value is not
+    /// as wide as a word.
+    pub fn set_memory_word(
+        &mut self,
+        cell: usize,
+        index: usize,
+        value: Value,
+    ) -> Result<(), String> {
+        if let Some(fast) = &mut self.fast {
+            return fast.set_memory_word(cell, index, value);
+        }
+        let Some(each) = self.cells.get_mut(cell) else {
+            return Err(format!("there is no cell {cell}"));
+        };
+        let State::Memory(memory) = &mut each.state else {
+            return Err(format!("`{}` is not a memory", each.name));
+        };
+        set_word(&mut memory.words, index, value, &each.name)?;
+        if !std::mem::replace(&mut self.is_due[cell], true) {
+            self.due_state.push(cell as u32);
+        }
+        Ok(())
+    }
+
     /// The value of a named net or port, assembled from its parts.
     pub fn read(&self, parts: &[Part]) -> Value {
         let pieces: Vec<Value> = parts
@@ -669,4 +710,26 @@ impl Sim {
         }
         self.due_logic.is_empty() && self.due_state.is_empty() && self.scheduled.is_empty()
     }
+}
+
+/// A word of a memory set, if it is one of its words and as wide.
+pub(crate) fn set_word(
+    words: &mut [Value],
+    index: usize,
+    value: Value,
+    name: &str,
+) -> Result<(), String> {
+    let size = words.len();
+    let Some(word) = words.get_mut(index) else {
+        return Err(format!("`{name}` has {size} words, not a word {index}"));
+    };
+    if word.width() != value.width() {
+        return Err(format!(
+            "a word of `{name}` is {} bits, not {}",
+            word.width(),
+            value.width()
+        ));
+    }
+    *word = value;
+    Ok(())
 }
