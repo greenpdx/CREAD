@@ -160,10 +160,13 @@ try {
   expect("nothing unfinished, nothing unsaved", [await problems(), await page.getAttribute("#project-name", "data-dirty")], [[], "false"]);
   expect("a word written to both and read back: the second is given it inverted", await store("0x16", 1, ["first", "second"]), ["16", "e9"]);
 
-  // There is no drawing of it, to show or to go into.
+  // There is no drawing of it, to show or to go into: its name opens the
+  // block designer, where its pins are arranged, and the sheet stays.
   await page.click('#modules [data-module="store"] .name');
   await settled();
-  expect("the block is not shown as a sheet", [(await status()).module, await page.textContent("#hint")], ["vblock", "`store` is a Verilog block: there is no drawing of it to show; place it from the palette"]);
+  expect("the block is not shown as a sheet, but in the designer", [(await status()).module, await page.getAttribute("#block-designer", "data-block")], ["vblock", "store"]);
+  await page.click("#block-close");
+  await settled();
   await nothing();
   await press(22, 6);
   expect("one of the two, selected", await texts("#properties h2"), ["instance a"]);

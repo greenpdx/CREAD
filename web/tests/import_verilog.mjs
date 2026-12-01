@@ -172,6 +172,67 @@ try {
   expect("still the block, marked as Verilog", [await texts("#modules li .name"), await texts("#modules [data-verilog]")], [["store", "vblock"], ["verilog"]]);
   expect("there is something to save", await page.getAttribute("#project-name", "data-dirty"), "true");
   expect("nothing unfinished", await problems(), []);
+
+  // ---- The block designer: opened by the import, its pins arranged ----
+  const designer = "#block-designer";
+  const pins = async () => ({
+    left: await page.locator(`${designer} .pin[data-side="left"]`).evaluateAll((all) => all.map((pin) => pin.dataset.pin)),
+    right: await page.locator(`${designer} .pin[data-side="right"]`).evaluateAll((all) => all.map((pin) => pin.dataset.pin)),
+  });
+  const pick = async (name) => {
+    await page.click(`${designer} .pin[data-pin="${name}"]`);
+    await settled();
+  };
+  const key = async (name) => {
+    await page.focus(designer);
+    await page.keyboard.press(name);
+    await settled();
+  };
+  await page.waitForSelector(`${designer}[data-block="store"]`, { timeout: 5000 }).catch(() => {});
+  expect("the designer opens on the block", await page.getAttribute(designer, "data-block"), "store");
+  expect("inputs on the left, outputs on the right, in the order declared", await pins(), { left: ["clk", "we", "waddr", "wdata", "raddr"], right: ["rdata"] });
+  expect("each with its width", await page.textContent(`${designer} .pin[data-pin="wdata"]`), "wdata[8]");
+  expect("nothing picked, nothing to move", await page.isDisabled("#block-up"), true);
+  await pick("rdata");
+  expect("picked", await page.textContent("#block-picked"), "rdata[8], an output:");
+  await page.click("#block-left");
+  await settled();
+  expect("an output put on the left, last", await pins(), { left: ["clk", "we", "waddr", "wdata", "raddr", "rdata"], right: [] });
+  await key("ArrowUp");
+  await key("ArrowUp");
+  expect("moved up its side by the keys", (await pins()).left, ["clk", "we", "waddr", "rdata", "wdata", "raddr"]);
+  expect("nothing unfinished: the wires followed the pins", await problems(), []);
+  // A move the wires where it is placed cannot follow: the pins put all
+  // the same, the wires left to draw again, said and marked.
+  await pick("waddr");
+  await key("ArrowRight");
+  expect("an input put on the right", await pins(), { left: ["clk", "we", "rdata", "wdata", "raddr"], right: ["waddr"] });
+  expect("said what to draw again", [(await page.textContent("#hint")).startsWith("the pins of `store` are put, but not all the wires on them in `vblock` could follow"), await page.getAttribute("#hint", "class")], [true, "refused"]);
+  expect("and marked", (await problems()).length > 0, true);
+  // Each move a step: undone one at a time, to the block as imported.
+  await page.keyboard.press("Control+z");
+  await settled();
+  expect("one move undone", await pins(), { left: ["clk", "we", "waddr", "rdata", "wdata", "raddr"], right: [] });
+  for (let more = 0; more < 3; more += 1) {
+    await page.keyboard.press("Control+z");
+    await settled();
+  }
+  expect("all undone, as imported", await pins(), { left: ["clk", "we", "waddr", "wdata", "raddr"], right: ["rdata"] });
+  expect("its wires as they were", await problems(), []);
+  // Placed from it: the next click puts it down; Escape gives it up.
+  await page.click("#block-place");
+  await settled();
+  expect("closed, the block in hand", [await page.locator(designer).count(), (await status()).tool], [0, "store"]);
+  await page.keyboard.press("Escape");
+  await settled();
+  // Opened again from the modules, closed again.
+  await page.click('#modules li[data-module="store"] .name');
+  await settled();
+  expect("opened from its name", await page.getAttribute(designer, "data-block"), "store");
+  await page.click("#block-close");
+  await settled();
+  expect("closed", await page.locator(designer).count(), 0);
+
   // Undone at once, as it was; done again.
   await page.click("#undo");
   await settled();
@@ -199,4 +260,4 @@ if (failures.length > 0) {
   console.error(failures.join("\n"));
   process.exit(1);
 }
-console.log("import_verilog: Verilog made into a block in the page, without Yosys, does what Yosys's did; refusals say why");
+console.log("import_verilog: Verilog made into a block in the page, without Yosys, does what Yosys's did; the block designer opened on it, its pins moved by buttons and keys, undone, placed; refusals say why");

@@ -986,7 +986,8 @@ impl Project {
     /// Verilog in the one layout, its comments kept; refused, with why,
     /// if it does not read or uses macros or `ifdef.
     /// Verilog brought in as a block, without Yosys: `top` and `name`
-    /// empty if not given. What was made.
+    /// empty if not given. As JSON: what was made, said, and the block's
+    /// name, for the block designer.
     pub fn import_verilog(
         &mut self,
         file: &str,
@@ -996,7 +997,80 @@ impl Project {
     ) -> Result<String, JsError> {
         let given = |text: &str| (!text.trim().is_empty()).then(|| text.trim().to_owned());
         let (top, name) = (given(top), given(name));
-        self.import(file, source, top.as_deref(), name.as_deref())
+        let before: Vec<String> = self.work.modules().map(str::to_owned).collect();
+        let said = self
+            .import(file, source, top.as_deref(), name.as_deref())
+            .map_err(|error| JsError::new(&error))?;
+        // The block made: the one new, or the one imported again.
+        let block = said
+            .split("as the block `")
+            .nth(1)
+            .and_then(|rest| rest.split('`').next())
+            .map(str::to_owned)
+            .or_else(|| {
+                self.work
+                    .modules()
+                    .find(|name| !before.iter().any(|old| old == name))
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        Ok(json!({"said": said, "block": block}).to_string())
+    }
+
+    /// A Verilog block as the block designer shows it, as JSON: its
+    /// name, what it was made from, whether its Verilog changed since,
+    /// and its pins in the order shown, each with its direction, width
+    /// and side.
+    pub fn block(&self, name: &str) -> Result<String, JsError> {
+        let module = self
+            .work
+            .module(name)
+            .ok_or_else(|| JsError::new(&format!("there is no module `{name}`")))?;
+        let imported = module
+            .verilog
+            .as_ref()
+            .ok_or_else(|| JsError::new(&format!("`{name}` is not a Verilog block")))?;
+        let pins: Vec<Value> = module
+            .ports
+            .iter()
+            .map(|port| {
+                let dir = match port.dir {
+                    Dir::In => "in",
+                    Dir::Out => "out",
+                    Dir::InOut => "inout",
+                };
+                let side = if port.side.is_left(port.dir) { "left" } else { "right" };
+                json!({"name": port.name, "dir": dir, "width": port.width.to_string(), "side": side})
+            })
+            .collect();
+        Ok(
+            json!({"name": name, "note": module.note, "stale": imported.stale(), "pins": pins})
+                .to_string(),
+        )
+    }
+
+    /// Puts a Verilog block's pins as `pins` says, JSON of each pin in the
+    /// order shown, `[{"name", "side": "left" | "right"}]`. One step. What
+    /// is to be done by hand after, if anything: wires that could not
+    /// follow the pins.
+    pub fn arrange_block(&mut self, name: &str, pins: &str) -> Result<String, JsError> {
+        let pins: Vec<Value> =
+            serde_json::from_str(pins).map_err(|error| JsError::new(&error.to_string()))?;
+        let mut placed = Vec::with_capacity(pins.len());
+        for pin in &pins {
+            let side = match pin["side"].as_str() {
+                Some("left") => creda_schem::model::Side::Left,
+                Some("right") => creda_schem::model::Side::Right,
+                _ => return Err(JsError::new("each pin goes on the left or the right")),
+            };
+            let name = pin["name"]
+                .as_str()
+                .ok_or_else(|| JsError::new("each pin has a name"))?;
+            placed.push((name.to_owned(), side));
+        }
+        self.work
+            .arrange_verilog(name, &placed)
+            .map(Option::unwrap_or_default)
             .map_err(|error| JsError::new(&error))
     }
 

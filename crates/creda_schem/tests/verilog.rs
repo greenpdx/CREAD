@@ -161,3 +161,191 @@ fn what_is_not_a_netlist_or_has_a_drawn_modules_name_is_refused() {
         ("second/store", "second/store")
     );
 }
+
+/// The pins of a Verilog block as its symbol has them: on the left, then
+/// on the right, each in the order shown.
+fn sides(project: &creda_schem::model::Project) -> (Vec<String>, Vec<String>) {
+    let symbol = creda_schem::symbol::Part::of_module(&project.modules["store"]).symbol();
+    let mut pins = symbol.pins.clone();
+    pins.sort_by_key(|pin| pin.dy);
+    let (left, right): (Vec<_>, Vec<_>) = pins.into_iter().partition(|pin| pin.dx <= 0);
+    let names =
+        |pins: Vec<creda_schem::symbol::Pin>| pins.into_iter().map(|pin| pin.name).collect();
+    (names(left), names(right))
+}
+
+#[test]
+fn a_verilog_blocks_pins_are_put_where_the_designer_says_and_kept() {
+    use creda_schem::Workspace;
+    use creda_schem::model::Side;
+    let project = project();
+    let before = (lower(&project).unwrap(), sides(&project));
+    assert_eq!(
+        before.1,
+        (
+            vec![
+                "clk".into(),
+                "we".into(),
+                "waddr".into(),
+                "wdata".into(),
+                "raddr".into()
+            ],
+            vec!["rdata".to_owned()]
+        )
+    );
+    let mut work = Workspace::open(&project, 800.0, 600.0, 1).unwrap();
+    let put = |names: &[(&str, Side)]| -> Vec<(String, Side)> {
+        names
+            .iter()
+            .map(|(name, side)| (name.to_string(), *side))
+            .collect()
+    };
+    let wanted = put(&[
+        ("wdata", Side::Left),
+        ("we", Side::Left),
+        ("clk", Side::Left),
+        ("rdata", Side::Right),
+        ("waddr", Side::Right),
+        ("raddr", Side::Right),
+    ]);
+    let problems = |work: &Workspace| -> Vec<String> {
+        work.editor_of("vblock")
+            .unwrap()
+            .problems()
+            .into_iter()
+            .map(|problem| problem.text)
+            .collect()
+    };
+    assert_eq!(problems(&work), Vec::<String>::new());
+    // Two inputs swapped where the block is placed twice: their wires
+    // follow them, and nothing is left to draw.
+    let swapped = put(&[
+        ("we", Side::Left),
+        ("clk", Side::Left),
+        ("waddr", Side::Left),
+        ("wdata", Side::Left),
+        ("raddr", Side::Left),
+        ("rdata", Side::Right),
+    ]);
+    let wires = |work: &Workspace| work.project().modules["vblock"].geometry.wires.clone();
+    let drawn = wires(&work);
+    assert_eq!(work.arrange_verilog("store", &swapped).unwrap(), None);
+    assert_eq!(problems(&work), Vec::<String>::new(), "the wires followed");
+    assert_ne!(wires(&work), drawn);
+    assert!(work.undo());
+    assert_eq!(
+        wires(&work),
+        drawn,
+        "one undo takes back the pins and the wires"
+    );
+    let left = work.arrange_verilog("store", &wanted).unwrap();
+    // Turned about this much where it is placed, its wires cannot all
+    // follow without running into each other: the pins are put, and the
+    // wires left to be drawn again, as said and marked.
+    let left = left.unwrap();
+    assert!(
+        left.starts_with(
+            "the pins of `store` are put, but not all the wires on them in `vblock` could follow ("
+        ) && left.ends_with("): draw those again where they are marked"),
+        "{left}"
+    );
+    assert!(!problems(&work).is_empty());
+    let after = work.project();
+    assert_eq!(
+        sides(&after),
+        (
+            vec!["wdata".into(), "we".into(), "clk".into()],
+            vec!["rdata".into(), "waddr".into(), "raddr".into()]
+        )
+    );
+    // Each pin keeps its ID: what was wired to it, is.
+    let store = &after.modules["store"];
+    assert_eq!(
+        store
+            .ports
+            .iter()
+            .map(|port| port.id.as_str())
+            .collect::<Vec<_>>(),
+        ["p_3", "p_1", "p_0", "p_5", "p_2", "p_4"]
+    );
+    assert_eq!(
+        format!("{:?}", lower(&after).unwrap()),
+        format!("{:?}", before.0),
+        "the same circuit"
+    );
+    // Kept in the netlist's note, and nothing else of it changed: read
+    // again, the same.
+    let imported = store.verilog.as_ref().unwrap();
+    assert!(
+        imported.netlist.contains("\"pins\": ["),
+        "{}",
+        &imported.netlist[..400]
+    );
+    let old = text("verilog/store.json");
+    let tail = |netlist: &str| netlist[netlist.find("\"creator\"").unwrap()..].to_owned();
+    assert_eq!(tail(&imported.netlist), tail(&old));
+    assert!(!imported.stale(), "still known to be of its Verilog");
+    let again = project_with(&imported.source, &imported.netlist).unwrap();
+    assert_eq!(sides(&again), sides(&after));
+    // Put again, the note is replaced, not added to.
+    let netlist = verilog::arrange(&imported.netlist, &wanted).unwrap();
+    assert_eq!(netlist, imported.netlist);
+    // One step: undone, as it was.
+    assert!(work.undo());
+    assert_eq!(sides(&work.project()), before.1);
+    assert_eq!(
+        problems(&work),
+        Vec::<String>::new(),
+        "and its wires as they were"
+    );
+
+    // A netlist with no note gets one.
+    let plain = old.replacen("\"creda\"", "\"other\"", 1);
+    let noted = verilog::arrange(&plain, &wanted).unwrap();
+    assert!(
+        noted.starts_with("{\n  \"creda\": {\n    \"pins\": ["),
+        "{}",
+        &noted[..200]
+    );
+    serde_json::from_str::<serde_json::Value>(&noted).unwrap();
+
+    // Refused: a pin missing or twice, a side not said, a drawn module.
+    let missing = put(&[("clk", Side::Left)]);
+    assert_eq!(
+        work.arrange_verilog("store", &missing).unwrap_err(),
+        "the pins of `store` are clk, raddr, rdata, waddr, wdata, we: each of them, once"
+    );
+    let mut twice = wanted.clone();
+    twice[5].0 = "clk".into();
+    assert!(work.arrange_verilog("store", &twice).is_err());
+    let mut auto = wanted.clone();
+    auto[0].1 = Side::Auto;
+    assert_eq!(
+        work.arrange_verilog("store", &auto).unwrap_err(),
+        "each pin goes on the left or the right"
+    );
+    assert!(
+        work.arrange_verilog("vblock", &wanted)
+            .unwrap_err()
+            .contains("is not a Verilog block")
+    );
+    assert_eq!(
+        work.arrange_verilog("nothing", &wanted).unwrap_err(),
+        "there is no module `nothing`"
+    );
+    // As they are already: no step to undo.
+    let unchanged = put(&[
+        ("clk", Side::Left),
+        ("we", Side::Left),
+        ("waddr", Side::Left),
+        ("wdata", Side::Left),
+        ("raddr", Side::Left),
+        ("rdata", Side::Right),
+    ]);
+    let (done, _) = (work.project(), ());
+    assert_eq!(work.arrange_verilog("store", &unchanged).unwrap(), None);
+    assert_eq!(
+        work.project().modules["store"].verilog,
+        done.modules["store"].verilog
+    );
+}

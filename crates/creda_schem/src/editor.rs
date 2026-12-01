@@ -469,6 +469,11 @@ impl Editor {
         self.message.as_deref()
     }
 
+    /// Forgets what it said: as when what it refused was done another way.
+    pub fn forget_message(&mut self) {
+        self.message = None;
+    }
+
     pub fn selection(&self) -> impl Iterator<Item = &str> {
         self.selection.iter().map(String::as_str)
     }
@@ -1322,57 +1327,31 @@ impl Editor {
             .filter_map(|(old, new)| Some((old.at, new.at, old.signal?)))
             .collect();
         self.shift_wires(by, &mut group);
-        for wire in module
-            .geometry
-            .wires
+        let selected = |wire: &Wire| self.selection.contains(&wire.id);
+        follow_wires(module, &moves, &new, &selected, &mut group);
+        group
+    }
+
+    /// What takes the ends of this module's wires that are on pins of its
+    /// instances from where its parts put the pins now to where `parts`
+    /// puts them, as when a block's pins are put anew. Nothing if no pin
+    /// of a placed instance moves.
+    pub fn follow_parts(&self, parts: &Parts) -> Vec<Command> {
+        let module = self.document.module();
+        let (old, new) = (pin_points(module, &self.parts), pin_points(module, parts));
+        // Each pin by its instance and name: the order of a symbol's pins
+        // may be what changed.
+        let moves: Vec<(Point, Point, &str)> = old
             .iter()
-            .filter(|wire| !self.selection.contains(&wire.id) && wire.path.len() > 1)
-        {
-            let target = |end: Point| {
-                moves
-                    .iter()
-                    .find(|(from, _, signal)| *from == end && *signal == wire.net)
-                    .map(|(_, to, _)| *to)
-            };
-            let (first, last) = (wire.path[0], wire.path[wire.path.len() - 1]);
-            let (first_to, last_to) = (target(first), target(last));
-            // Corners that must stay: where pins of the net will be.
-            let fixed = |point: Point| {
-                new.iter()
-                    .any(|pin| pin.at == point && pin.signal == Some(wire.net.as_str()))
-            };
-            let path = match (first_to, last_to) {
-                (None, None) => continue,
-                // Both ends go the same way: the whole wire goes.
-                (Some(a), Some(b))
-                    if (a.0 - first.0, a.1 - first.1) == (b.0 - last.0, b.1 - last.1) =>
-                {
-                    wire.path
-                        .iter()
-                        .map(|point| (point.0 + a.0 - first.0, point.1 + a.1 - first.1))
-                        .collect()
-                }
-                _ => {
-                    let mut path = wire.path.clone();
-                    if let Some(to) = first_to {
-                        path = reshape::move_end(&path, true, to, &fixed);
-                    }
-                    if let (Some(to), true) = (last_to, path.len() > 1) {
-                        path = reshape::move_end(&path, false, to, &fixed);
-                    }
-                    path
-                }
-            };
-            group.push(match path.len() {
-                0 | 1 => Command::RemoveWire {
-                    id: wire.id.clone(),
-                },
-                _ => Command::SetPath {
-                    id: wire.id.clone(),
-                    path,
-                    hand: wire.hand,
-                },
-            });
+            .filter(|pin| pin.pin.is_some())
+            .filter_map(|pin| {
+                let now = new.iter().find(|now| now.label == pin.label)?;
+                (now.at != pin.at).then_some((pin.at, now.at, pin.signal?))
+            })
+            .collect();
+        let mut group = Vec::new();
+        if !moves.is_empty() {
+            follow_wires(module, &moves, &new, &|_| false, &mut group);
         }
         group
     }
@@ -3506,5 +3485,70 @@ fn show_is_for(show: Show) -> &'static str {
         Show::Lamp => "for an output of one bit",
         Show::Digit => "for an output",
         Show::Plain => "for any port",
+    }
+}
+
+/// Adds what takes the ends of `module`'s wires (but those `skip` says)
+/// on the pins `moves` moves, from where each was to where it is: a wire
+/// whose ends both move alike goes whole; else its moved ends go, the
+/// wire bending to meet them, its corners on the pins `new` has kept.
+fn follow_wires(
+    module: &Module,
+    moves: &[(Point, Point, &str)],
+    new: &[crate::symbol::PinPoint],
+    skip: &dyn Fn(&Wire) -> bool,
+    group: &mut Vec<Command>,
+) {
+    for wire in module
+        .geometry
+        .wires
+        .iter()
+        .filter(|wire| !skip(wire) && wire.path.len() > 1)
+    {
+        let target = |end: Point| {
+            moves
+                .iter()
+                .find(|(from, _, signal)| *from == end && *signal == wire.net)
+                .map(|(_, to, _)| *to)
+        };
+        let (first, last) = (wire.path[0], wire.path[wire.path.len() - 1]);
+        let (first_to, last_to) = (target(first), target(last));
+        // Corners that must stay: where pins of the net will be.
+        let fixed = |point: Point| {
+            new.iter()
+                .any(|pin| pin.at == point && pin.signal == Some(wire.net.as_str()))
+        };
+        let path = match (first_to, last_to) {
+            (None, None) => continue,
+            // Both ends go the same way: the whole wire goes.
+            (Some(a), Some(b))
+                if (a.0 - first.0, a.1 - first.1) == (b.0 - last.0, b.1 - last.1) =>
+            {
+                wire.path
+                    .iter()
+                    .map(|point| (point.0 + a.0 - first.0, point.1 + a.1 - first.1))
+                    .collect()
+            }
+            _ => {
+                let mut path = wire.path.clone();
+                if let Some(to) = first_to {
+                    path = reshape::move_end(&path, true, to, &fixed);
+                }
+                if let (Some(to), true) = (last_to, path.len() > 1) {
+                    path = reshape::move_end(&path, false, to, &fixed);
+                }
+                path
+            }
+        };
+        group.push(match path.len() {
+            0 | 1 => Command::RemoveWire {
+                id: wire.id.clone(),
+            },
+            _ => Command::SetPath {
+                id: wire.id.clone(),
+                path,
+                hand: wire.hand,
+            },
+        });
     }
 }

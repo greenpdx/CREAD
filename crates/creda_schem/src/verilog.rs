@@ -8,8 +8,10 @@
 //!
 //! On a sheet a Verilog block is a part like any module: its pins are
 //! the ports of the Verilog's top module, in the order they are
-//! declared. It cannot be gone into, and its parameters were fixed when
-//! it was imported.
+//! declared, inputs on the left and the rest on the right, unless the
+//! block designer put them otherwise: then the netlist's `creda` note
+//! lists them in the order shown, each with its side. It cannot be gone
+//! into, and its parameters were fixed when it was imported.
 
 use std::sync::Arc;
 
@@ -65,6 +67,147 @@ struct Root {
 #[derive(Deserialize)]
 struct Note {
     source: String,
+    /// The pins in the order shown, each with its side, if they were
+    /// put so.
+    #[serde(default)]
+    pins: Vec<Placed>,
+}
+
+#[derive(Deserialize)]
+struct Placed {
+    name: String,
+    side: String,
+}
+
+/// The ports in the order `pins` puts them, on the sides it gives; any
+/// it does not name after them, as their direction puts them.
+fn placed(mut ports: Vec<Port>, pins: &[Placed]) -> Vec<Port> {
+    let mut shown = Vec::with_capacity(ports.len());
+    for pin in pins {
+        if let Some(at) = ports.iter().position(|port| port.name == pin.name) {
+            let mut port = ports.remove(at);
+            port.side = match pin.side.as_str() {
+                "left" => Side::Left,
+                "right" => Side::Right,
+                _ => Side::Auto,
+            };
+            shown.push(port);
+        }
+    }
+    shown.extend(ports);
+    shown
+}
+
+/// The end of the JSON string that starts at `at`: just past its quote.
+fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let mut at = at + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return Some(at + 1),
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// Where the value of the top object's key `creda` is in a netlist's
+/// text, if it has one and it is an object.
+fn note_span(text: &str) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut at = text.find('{')? + 1;
+    let (mut depth, mut key) = (1usize, true);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                let end = string_end(bytes, at)?;
+                if depth == 1 && key {
+                    let name = &text[at + 1..end - 1];
+                    let mut value = end;
+                    while bytes.get(value)?.is_ascii_whitespace() || bytes[value] == b':' {
+                        value += 1;
+                    }
+                    if name == "creda" {
+                        if bytes[value] != b'{' {
+                            return None;
+                        }
+                        let mut close = value;
+                        let mut inner = 0usize;
+                        while close < bytes.len() {
+                            match bytes[close] {
+                                b'"' => {
+                                    close = string_end(bytes, close)?;
+                                    continue;
+                                }
+                                b'{' | b'[' => inner += 1,
+                                b'}' | b']' => {
+                                    inner -= 1;
+                                    if inner == 0 {
+                                        return Some((value, close + 1));
+                                    }
+                                }
+                                _ => {}
+                            }
+                            close += 1;
+                        }
+                        return None;
+                    }
+                    key = false;
+                    at = value;
+                    continue;
+                }
+                at = end;
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b',' if depth == 1 => key = true,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// A Verilog block's netlist with its pins put as `pins` says: each
+/// named, in the order shown, with its side. Only the `creda` note
+/// changes; the rest of the text stays as it was.
+pub fn arrange(netlist: &str, pins: &[(String, Side)]) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(netlist).map_err(|error| error.to_string())?;
+    let mut note = value
+        .get("creda")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let placed: Vec<serde_json::Value> = pins
+        .iter()
+        .map(|(name, side)| {
+            let side = match side {
+                Side::Left => "left",
+                Side::Right => "right",
+                Side::Auto => "auto",
+            };
+            serde_json::json!({"name": name, "side": side})
+        })
+        .collect();
+    note["pins"] = serde_json::Value::Array(placed);
+    let text = serde_json::to_string_pretty(&note)
+        .expect("JSON")
+        .replace('\n', "\n  ");
+    Ok(match note_span(netlist) {
+        Some((start, end)) => format!("{}{text}{}", &netlist[..start], &netlist[end..]),
+        None => {
+            let open = netlist
+                .find('{')
+                .ok_or("the netlist is not a JSON object")?
+                + 1;
+            format!(
+                "{}\n  \"creda\": {text},{}",
+                &netlist[..open],
+                &netlist[open..]
+            )
+        }
+    })
 }
 
 impl Imported {
@@ -81,7 +224,7 @@ pub fn read(name: &str, source: &str, netlist: &str) -> Result<Module, String> {
     let design = yosys_json::read(netlist, None).map_err(|error| error.to_string())?;
     let root: Root = serde_json::from_str(netlist).map_err(|error| error.to_string())?;
     let top = &design.modules[design.top];
-    let ports = top.ports.iter().enumerate().map(|(number, port)| Port {
+    let declared = top.ports.iter().enumerate().map(|(number, port)| Port {
         // A port's ID is for the drawing it is placed in to hold it by.
         // The Verilog's own name may not be a fit one, so they are
         // numbered, in the order declared.
@@ -96,10 +239,15 @@ pub fn read(name: &str, source: &str, netlist: &str) -> Result<Module, String> {
         side: Side::Auto,
         show: Default::default(),
     });
+    let pins = root
+        .creda
+        .as_ref()
+        .map(|note| note.pins.as_slice())
+        .unwrap_or(&[]);
     Ok(Module {
         name: name.to_owned(),
         note: format!("imported from Verilog: the module `{}`", top.name),
-        ports: ports.collect(),
+        ports: placed(declared.collect(), pins),
         verilog: Some(Imported {
             source: source.to_owned(),
             netlist: netlist.to_owned(),

@@ -7,6 +7,7 @@ import Flow from "./Flow.vue";
 import { type BenchRun, type SimInput, type SimState, Simulator } from "./sim";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
 import Testbench from "./Testbench.vue";
+import BlockDesigner from "./BlockDesigner.vue";
 
 interface Status {
   module: string;
@@ -225,8 +226,15 @@ let seen = "";
 /// was last given to the project.
 let visitedShown = "null";
 
+/// Counts paints while the block designer is open: it reads its block
+/// again at each, so an undo anywhere shows in it.
+const paints = ref(0);
+
 function paint() {
   frame = 0;
+  if (designing.value) {
+    paints.value += 1;
+  }
   const context = canvas.value?.getContext("2d");
   if (!project || !context) {
     return;
@@ -679,6 +687,11 @@ function setField(field: Field, event: Event) {
 }
 
 function showModule(name: string) {
+  // A Verilog block has no drawing: its pins are arranged instead.
+  if (modules.value.find((entry) => entry.name === name)?.verilog) {
+    designing.value = name;
+    return;
+  }
   void attempt(() => project?.show_module(name));
 }
 
@@ -1464,8 +1477,22 @@ async function importVerilog(event: Event) {
   input.value = "";
   if (file && project) {
     const text = await file.text();
-    say(project.import_verilog(file.name, text, "", ""));
+    const made = JSON.parse(project.import_verilog(file.name, text, "", "")) as { said: string; block: string };
+    say(made.said);
+    // Its pins to arrange, before it is placed.
+    designing.value = made.block || null;
+    repaint();
   }
+}
+
+/// The Verilog block in the block designer, if one is.
+const designing = ref<string | null>(null);
+
+/// From the designer: the block to put down with the next click.
+function placeBlock(name: string) {
+  designing.value = null;
+  tool(name);
+  say(`click on the sheet to place ${name}; Escape gives it up`);
 }
 
 async function openZip(event: Event) {
@@ -1620,7 +1647,7 @@ onBeforeUnmount(() => {
             <button type="button" class="name" :title="`Show ${entry.name}`" @click="showModule(entry.name)">{{ entry.name }}</button>
             <span v-if="entry.top" class="top" title="The top module: simulation starts here">top</span>
             <template v-else>
-              <span v-if="entry.verilog" class="top" data-verilog title="A Verilog block, imported: place it from the palette. It has no drawing">verilog</span>
+              <span v-if="entry.verilog" class="top" data-verilog title="A Verilog block, imported: click its name to arrange its pins, and place it from the palette. It has no drawing">verilog</span>
               <button v-else type="button" class="small" data-act="top" :title="`Make ${entry.name} the top module`" @click="setTop(entry.name)">top</button>
               <button type="button" class="small" data-act="remove" :title="`Remove ${entry.name}`" @click="removeModule(entry.name)">×</button>
             </template>
@@ -1800,6 +1827,7 @@ onBeforeUnmount(() => {
         </form>
       </div>
     </div>
+    <BlockDesigner v-if="designing" :key="designing" :get="() => project" :name="designing" :version="paints" @changed="repaint" @place="placeBlock" @close="designing = null" @problem="(text) => say(text, true)" />
     <Testbench v-if="benchOpen" :get="() => project" :version="benchVersion" :result="benchResult" :busy="benchBusy" @run="(name, text) => attempt(() => runBench(name, text))" @goto="benchAt" @changed="benchChanged" @close="benchOpen = false" />
     <aside id="right">
       <section id="properties">

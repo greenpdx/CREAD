@@ -15,7 +15,7 @@ use crate::draw::Values;
 use crate::edit::Command;
 use crate::editor::{Editor, RADIXES, radix_name};
 use crate::library;
-use crate::model::{Id, Module, Probe, Project, Radix};
+use crate::model::{Id, Module, Probe, Project, Radix, Side};
 use crate::symbol::Parts;
 
 /// True if `name` can name a module: letters, digits and `_`, not
@@ -1071,6 +1071,101 @@ impl Workspace {
         let seed = self.next_seed();
         let editor = Editor::open(module, Parts::library(), self.size.0, self.size.1, seed)?;
         self.step(vec![Change::Module(name, Some(Box::new(editor)))])
+    }
+
+    /// Puts a Verilog block's pins: every port of it, once each, in the
+    /// order given, on the side given. Each keeps its ID, so what is
+    /// wired to it stays wired, and where it is placed the wires on its
+    /// pins go to where the pins are now. One step; nothing if they are
+    /// so already. If the wires cannot all go (one would run into
+    /// another), the pins are put all the same and the wires left where
+    /// they were, to be drawn again by hand: what says so is returned.
+    pub fn arrange_verilog(
+        &mut self,
+        name: &str,
+        pins: &[(String, Side)],
+    ) -> Result<Option<String>, String> {
+        let module = self
+            .module(name)
+            .ok_or_else(|| format!("there is no module `{name}`"))?;
+        let imported = module.verilog.as_ref().ok_or_else(|| {
+            format!("`{name}` is not a Verilog block: its pins are where its ports are put in its drawing")
+        })?;
+        let mut have: Vec<&str> = module.ports.iter().map(|port| port.name.as_str()).collect();
+        let mut given: Vec<&str> = pins.iter().map(|(name, _)| name.as_str()).collect();
+        have.sort_unstable();
+        given.sort_unstable();
+        if have != given {
+            return Err(format!(
+                "the pins of `{name}` are {}: each of them, once",
+                have.join(", ")
+            ));
+        }
+        if pins.iter().any(|(_, side)| *side == Side::Auto) {
+            return Err("each pin goes on the left or the right".to_owned());
+        }
+        let netlist = crate::verilog::arrange(&imported.netlist, pins)?;
+        let arranged = crate::verilog::read(name, &imported.source, &netlist)?;
+        let same = arranged.ports.len() == module.ports.len()
+            && arranged.ports.iter().zip(&module.ports).all(|(new, old)| {
+                new.name == old.name && new.side.is_left(new.dir) == old.side.is_left(old.dir)
+            });
+        if same {
+            return Ok(None);
+        }
+        // Where it is placed, the wires on its pins go to where the pins
+        // are now: in the same step.
+        let mut changes = Vec::new();
+        let mut groups = Vec::new();
+        for user in self.users(name) {
+            let editor = &self.editors[&user];
+            let mut parts = editor.parts().clone();
+            parts.add(&arranged);
+            let group = editor.follow_parts(&parts);
+            if !group.is_empty() {
+                changes.push(Change::Edit(user));
+                groups.push(group);
+            }
+        }
+        let users: Vec<String> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Edit(user) => Some(user.clone()),
+                _ => None,
+            })
+            .collect();
+        let seed = self.next_seed();
+        let editor = Editor::open(
+            arranged.clone(),
+            Parts::library(),
+            self.size.0,
+            self.size.1,
+            seed,
+        )?;
+        changes.insert(0, Change::Module(name.to_owned(), Some(Box::new(editor))));
+        let Err(why) = self.step_with(changes, groups) else {
+            return Ok(None);
+        };
+        // What the editors refused is done otherwise: not theirs to say.
+        for user in &users {
+            if let Some(editor) = self.editors.get_mut(user) {
+                editor.forget_message();
+            }
+        }
+        let seed = self.next_seed();
+        let editor = Editor::open(arranged, Parts::library(), self.size.0, self.size.1, seed)?;
+        self.step(vec![Change::Module(
+            name.to_owned(),
+            Some(Box::new(editor)),
+        )])?;
+        Ok(Some(format!(
+            "the pins of `{name}` are put, but not all the wires on them in {} could follow ({why}): draw those again where they are marked",
+            users
+                .iter()
+                .map(|user| format!("`{user}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )))
     }
 
     /// Removes a module that is not the top and that no other uses.
