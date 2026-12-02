@@ -52,6 +52,8 @@ export interface SimState {
   outputs: SimOutput[];
   /// How many inputs set from a time past there are to undo.
   undo: number;
+  /// How many of a testbench's own wires and regs the run has kept.
+  watched: number;
   /// The serial console, if one is attached: its lines, its bit in
   /// cycles, how many bytes it has read, how many it has still to send,
   /// and how many came with no stop bit.
@@ -77,6 +79,10 @@ export interface BenchRun {
   /// What `$dumpvars` named: how many levels (0 for all) from which
   /// place, by the names of the instances on the way ("" for the top).
   dumps: [number, string][];
+  /// The testbench's own wires and regs its run kept, by name and width,
+  /// once a `$dumpvars` named it; and the testbench module's name.
+  watched: [string, number][];
+  module: string;
   time: number;
 }
 

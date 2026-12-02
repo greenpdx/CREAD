@@ -399,6 +399,68 @@ fn what_dumpvars_names_is_kept_with_the_run() {
 }
 
 #[test]
+fn the_testbenchs_own_wires_are_kept_when_dumpvars_names_it() {
+    // Its watch wire and a count of its own, kept as they change; not
+    // the regs that are the design's inputs, nor its outputs, nor an
+    // array. The waveform asks for them by `tb:` and the name.
+    let text = "module testbench();\n\
+                reg clk = 0, we = 0;\n\
+                reg [1:0] waddr = 0, raddr = 0;\n\
+                reg [7:0] wdata = 0;\n\
+                wire [7:0] first, second;\n\
+                wire [7:0] a_out = dut.a.rdata;\n\
+                reg [3:0] count = 0;\n\
+                reg [7:0] words [0:3];\n\
+                always #5 clk = ~clk;\n\
+                always @(posedge clk) count <= count + 1;\n\
+                vblock dut (.clk(clk), .we(we), .waddr(waddr), .wdata(wdata), .raddr(raddr), .first(first), .second(second));\n\
+                initial begin\n\
+                \x20 $dumpvars(1, testbench);\n\
+                \x20 we = 1; waddr = 1; wdata = 8'h3c; raddr = 1;\n\
+                \x20 @(posedge clk); #1 we = 0;\n\
+                \x20 repeat (3) @(posedge clk);\n\
+                \x20 #1 $finish;\n\
+                end\n\
+                endmodule\n";
+    let played = run("vblock", text);
+    assert!(
+        played.failures.is_empty() && played.finished,
+        "{:?}",
+        played.failures
+    );
+    let session = &played.session;
+    assert_eq!(
+        session.watched(),
+        [("a_out".to_owned(), 8), ("count".to_owned(), 4)]
+    );
+    let request = creda_live::wave::Request {
+        signals: vec!["tb:a_out".into(), "tb:count".into(), "tb:nothing".into()],
+        from: 0,
+        to: session.time(),
+        columns: 4,
+        cursor: Some(20),
+    };
+    let window = creda_live::wave::window(session, &request);
+    let at = |row: usize| {
+        window.traces[row]
+            .as_ref()
+            .and_then(|trace| trace.at_cursor.clone())
+    };
+    // At 20, two edges in: the word written at 5 read at 15; counted to 2.
+    assert_eq!(
+        (at(0), at(1)),
+        (Some("00111100".to_owned()), Some("0010".to_owned()))
+    );
+    assert!(window.traces[2].is_none(), "not one of its own");
+    // Without $dumpvars naming it, none.
+    let without = run(
+        "vblock",
+        &text.replace("$dumpvars(1, testbench);", "$dumpvars(1, dut);"),
+    );
+    assert!(without.session.watched().is_empty());
+}
+
+#[test]
 fn bits_of_a_word_of_an_array_are_given_values() {
     // As a model of a byte-wide memory writes them; Icarus printed these.
     let text = "module testbench();\n\

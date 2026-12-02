@@ -93,7 +93,14 @@ pub struct Machine {
     clocks_after: Vec<(String, Value)>,
     /// The design's memories, by their names in the session.
     memories: HashMap<String, Memory>,
+    /// The testbench's own wires and regs watched, once a `$dumpvars`
+    /// names the testbench: each one's place, and its value when last
+    /// looked at.
+    watching: Option<Vec<(usize, Option<Value>)>>,
 }
+
+/// The most of the testbench's own wires and regs a run keeps.
+const MOST_WATCHED: usize = 200;
 
 /// How many times the processes may wake each other in one instant.
 const DELTAS: usize = 100_000;
@@ -189,6 +196,7 @@ impl Machine {
             pending: String::new(),
             most,
             memories,
+            watching: None,
         }
     }
 
@@ -399,7 +407,69 @@ impl Machine {
         self.push_inputs()
     }
 
+    /// Starts keeping the testbench's own wires and regs: not arrays,
+    /// events or what the design's outputs drive (those are the design's
+    /// own to probe), nor what the compiler made for itself.
+    fn start_watching(&mut self) -> Result<(), String> {
+        let program = self.program.clone();
+        // A reg that is an input of the design, as given it: the design's.
+        let inputs: Vec<usize> = program
+            .inputs
+            .iter()
+            .filter_map(|(_, _, given)| match given.as_ref().map(|node| &node.x) {
+                Some(X::Var(slot)) => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        let slots: Vec<usize> = program
+            .own
+            .iter()
+            .copied()
+            .filter(|&slot| {
+                let var = &program.vars[slot];
+                var.array.is_none()
+                    && !inputs.contains(&slot)
+                    && matches!(var.kind, VarKind::Store | VarKind::Wire(_))
+                    && !var.name.starts_with('(')
+            })
+            .take(MOST_WATCHED)
+            .collect();
+        self.session.watch(
+            slots
+                .iter()
+                .map(|&slot| (program.vars[slot].name.clone(), program.vars[slot].width))
+                .collect(),
+        );
+        self.watching = Some(slots.into_iter().map(|slot| (slot, None)).collect());
+        self.look_at_watched()
+    }
+
+    /// Each watched wire or reg that changed, kept with the time.
+    fn look_at_watched(&mut self) -> Result<(), String> {
+        let Some(mut watching) = self.watching.take() else {
+            return Ok(());
+        };
+        let program = self.program.clone();
+        let time = self.session.time();
+        for (number, (slot, last)) in watching.iter_mut().enumerate() {
+            let var = &program.vars[*slot];
+            let node = Node {
+                x: X::Var(*slot),
+                width: var.width,
+                signed: var.signed,
+            };
+            let value = eval(&node, var.width, var.signed, self)?;
+            if last.as_ref() != Some(&value) {
+                self.session.record_watched(number, time, &value);
+                *last = Some(value);
+            }
+        }
+        self.watching = Some(watching);
+        Ok(())
+    }
+
     fn end_of_instant(&mut self) -> Result<(), String> {
+        self.look_at_watched()?;
         for (args, pc) in std::mem::take(&mut self.strobes) {
             let text = self.show(&args, 'd')?;
             self.say(pc, format!("{text}\n"), false);
@@ -729,6 +799,10 @@ impl Machine {
                 }
                 Op::DumpVars(dumps) => {
                     self.dumps.extend(dumps.iter().cloned());
+                    // The testbench named: its own wires and regs kept.
+                    if dumps.iter().any(|dump| dump.from.is_none()) && self.watching.is_none() {
+                        self.start_watching()?;
+                    }
                     self.procs[at].pc += 1;
                 }
                 Op::DumpFile(name) => {

@@ -117,6 +117,11 @@ impl Live {
                 },
             }).collect::<Vec<_>>(),
             "time": run.session.time(),
+            // The testbench's own wires and regs it kept, once a
+            // `$dumpvars` named it: by name and width, each a row asked
+            // for as `tb:` and its name.
+            "watched": run.session.watched().iter().map(|(name, width)| json!([name, width])).collect::<Vec<_>>(),
+            "module": run.module,
         });
         self.session = run.session;
         *self.cover.borrow_mut() = None;
@@ -440,6 +445,9 @@ impl Live {
             "outputs": outputs,
             // How many inputs set from a time past there are to undo.
             "undo": self.undo.len(),
+            // How many of a testbench's own wires and regs its run has
+            // kept: none once the run is played again.
+            "watched": session.watched().len(),
             // The serial console: its lines, its bit, how many bytes it
             // has read, how many it has still to send, and how many came
             // with no stop bit. What it read is asked for apart.

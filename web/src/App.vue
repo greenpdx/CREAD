@@ -284,7 +284,7 @@ function paint() {
     problems.value = JSON.parse(project.problems()) as Problem[];
     // The rows of the waveform are the probes of the top module.
     if (wave) {
-      wave.set_probes(project.probes());
+      wave.set_probes(waveRows());
       // What is selected on the sheet is selected in the waveform, if
       // it has a row there.
       wave.select(project.selected_probe());
@@ -787,12 +787,16 @@ async function runBench(name: string, text: string) {
     running.value = false;
     const { run, state } = await simulator.testbench(name, text, BENCH_LIMIT);
     benchResult.value = { run };
+    // Its own wires and regs, kept once `$dumpvars` named it: rows after
+    // the design's, by the testbench's name and theirs.
+    benchRows.value = run.watched.map(([each]) => ({ probe: `${WATCHED}${each}`, name: `${run.module}.${each}`, radix: "hex" }));
+    wave?.set_probes(waveRows());
     // What `$dumpvars` named, the waveform's probes in place of those
     // there were.
     if (run.dumps.length > 0 && project) {
       try {
         const made = JSON.parse(project.probe_dumps(JSON.stringify(run.dumps))) as { probes: number; left_out: number };
-        wave?.set_probes(project.probes());
+        wave?.set_probes(waveRows());
         dirty.value = project.dirty();
         say(`$dumpvars: ${made.probes} probes${made.left_out > 0 ? `, ${made.left_out} more left out` : ""}`);
       } catch (error) {
@@ -887,6 +891,18 @@ async function sendConsole(text: string) {
   }
 }
 
+/// A testbench's own wires and regs its run kept, as rows of the
+/// waveform after the design's probes: never the project's, and gone
+/// when the run is. Asked for by `tb:` and the name.
+const WATCHED = "tb:";
+const benchRows = ref<{ probe: string; name: string; radix: string }[]>([]);
+/// The waveform's rows: the top module's probes, then those.
+function waveRows(): string {
+  const probes = JSON.parse(project?.probes() ?? "[]") as unknown[];
+  const own = benchRows.value.map((row) => ({ probe: row.probe, of: row.probe, name: row.name, radix: row.radix }));
+  return JSON.stringify([...probes, ...own]);
+}
+
 /// While the Testbench panel is open with its run in the waveform, the
 /// modules and the schematic are put away and the waveform takes their
 /// room; the simulation's controls stay, on the right.
@@ -949,6 +965,11 @@ let asked = 0;
 
 function show(state: SimState | null) {
   sim.value = state;
+  // The run they were of is gone: a testbench's own rows with it.
+  if (benchRows.value.length > 0 && !state?.watched) {
+    benchRows.value = [];
+    wave?.set_probes(waveRows());
+  }
   void readConsole(state);
   if (!state) {
     project?.clear_values();
@@ -1481,7 +1502,7 @@ function resizeWave() {
     wave.resize(width, height);
   } else {
     wave = new Wave(width, height);
-    wave.set_probes(project?.probes() ?? "[]");
+    wave.set_probes(waveRows());
   }
   void refreshWave();
 }
@@ -1524,12 +1545,13 @@ function waveUp(event: PointerEvent) {
   if (wave && project && event.offsetX < 130) {
     const now = JSON.parse(wave.status()) as WaveStatus;
     const row = now.rows.find((each) => each.probe === now.selected);
-    if (row) {
+    // A testbench's own has nothing on the sheet.
+    if (row && !row.of.startsWith(WATCHED)) {
       project.select_signal(row.of);
       repaint();
     }
   }
-  if (moved && project) {
+  if (moved && project && !JSON.parse(moved).probe.startsWith(WATCHED)) {
     const { probe, index } = JSON.parse(moved) as { probe: string; index: number };
     project.move_probe(probe, index);
     repaint();
@@ -1549,6 +1571,13 @@ function fitWave() {
 
 function setRadix(event: Event) {
   const row = selectedRow.value;
+  const watched = benchRows.value.find((each) => each.probe === row?.probe);
+  if (watched) {
+    watched.radix = (event.target as HTMLSelectElement).value;
+    wave?.set_probes(waveRows());
+    void refreshWave();
+    return;
+  }
   if (row && project) {
     project.set_radix(row.probe, (event.target as HTMLSelectElement).value);
     repaint();
@@ -1557,6 +1586,12 @@ function setRadix(event: Event) {
 
 function removeProbe() {
   const row = selectedRow.value;
+  if (row && benchRows.value.some((each) => each.probe === row.probe)) {
+    benchRows.value = benchRows.value.filter((each) => each.probe !== row.probe);
+    wave?.set_probes(waveRows());
+    void refreshWave();
+    return;
+  }
   if (row && project) {
     project.remove_probe(row.probe);
     repaint();
@@ -1962,7 +1997,7 @@ onBeforeUnmount(() => {
       <div v-if="simulating" v-show="benchWaves || !benchOpen" id="wave" :class="{ full: benchFocus }" :style="benchFocus ? {} : { height: `${waveHeight}px` }">
         <div v-show="!benchFocus" id="wave-divider" title="Drag to make the waveform taller or shorter" @pointerdown="($event.target as Element).setPointerCapture($event.pointerId)" @pointermove="divide" />
         <div id="wave-bar">
-          <span v-if="(!waveStatus || waveStatus.rows.length === 0) && benchFocus" id="wave-hint">nothing probed: put <code>$dumpvars(1, dut);</code> in the testbench, or untick waveforms to pick wires on the schematic</span>
+          <span v-if="(!waveStatus || waveStatus.rows.length === 0) && benchFocus" id="wave-hint">nothing probed: put <code>$dumpvars(1, dut);</code> in the testbench for the design's, <code>$dumpvars(1, testbench);</code> for its own wires, or untick waveforms to pick wires on the schematic</span>
           <span v-else-if="!waveStatus || waveStatus.rows.length === 0" id="wave-hint">select a wire or a port and press P to probe it</span>
           <template v-else-if="selectedRow">
             <span id="wave-selected">{{ selectedRow.name }}</span>

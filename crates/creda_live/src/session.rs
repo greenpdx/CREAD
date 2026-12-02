@@ -116,6 +116,11 @@ pub struct Session {
     log: Vec<Step>,
     /// By track.
     history: History,
+    /// What a testbench watched of its own, its wires and regs by name
+    /// and width, and their history: a run of it has them, and they go
+    /// when the run is played again or from time zero.
+    watched: Vec<(String, u32)>,
+    watch_history: History,
     /// The values last recorded, of the tracks that are not looked at
     /// quickly.
     last: Vec<Value>,
@@ -272,6 +277,8 @@ impl Session {
             input_of,
             log: Vec::new(),
             history: History::new([]),
+            watched: Vec::new(),
+            watch_history: History::new([]),
             last: Vec::new(),
             quick,
             seen: Vec::new(),
@@ -372,6 +379,38 @@ impl Session {
 
     /// The number of the signal with this key, if there is one: see
     /// [`key`].
+    /// Starts keeping what a testbench watches of its own: these, by name
+    /// and width, from now. What it watched before goes.
+    pub fn watch(&mut self, watched: Vec<(String, u32)>) {
+        self.watch_history = History::new(watched.iter().map(|(_, width)| *width));
+        self.watched = watched;
+    }
+
+    pub fn unwatch(&mut self) {
+        self.watch(Vec::new());
+    }
+
+    /// What the testbench watches, by name and width.
+    pub fn watched(&self) -> &[(String, u32)] {
+        &self.watched
+    }
+
+    /// One of those has `value` from `time` on. Times come in order.
+    pub fn record_watched(&mut self, number: usize, time: u64, value: &Value) {
+        self.watch_history.record(number, time, value);
+        self.watch_history.reach(time);
+    }
+
+    /// Where the watched history ends: the time the testbench stopped.
+    pub fn end_watch(&mut self, time: u64) {
+        self.watch_history.reach(time);
+    }
+
+    /// The watched history, for a waveform.
+    pub fn watch_history(&self) -> &History {
+        &self.watch_history
+    }
+
     pub fn find(&self, key: &str) -> Option<usize> {
         let (path, id) = match key.rsplit_once('/') {
             Some((path, id)) => (path.split('/').collect(), id),
@@ -713,6 +752,7 @@ impl Session {
     /// log starts again with those.
     pub fn reset(&mut self, power_up: PowerUp) -> Result<(), String> {
         self.log.clear();
+        self.unwatch();
         for input in &mut self.inputs {
             let what = match &mut input.drive {
                 Drive::Value(value) => What::Value(value.clone()),

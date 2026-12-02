@@ -197,6 +197,9 @@ pub struct Process {
 
 pub struct Program {
     pub vars: Vec<Var>,
+    /// The variables declared in the testbench module itself, not in a
+    /// task, function or block, by their places in `vars`, in order.
+    pub own: Vec<usize>,
     pub code: Vec<Op>,
     /// Where each step is in the file.
     pub spans: Vec<Span>,
@@ -272,6 +275,7 @@ pub fn compile(source: &ast::Source, design: &Design) -> Result<Program, Vec<Pro
         design,
         program: Program {
             vars: Vec::new(),
+            own: Vec::new(),
             code: Vec::new(),
             spans: Vec::new(),
             processes: Vec::new(),
@@ -335,6 +339,11 @@ impl Compiler<'_> {
     }
 
     fn declare(&mut self, name: &str, sym: Sym) {
+        if let (1, Sym::Var(slot)) = (self.scopes.len(), sym)
+            && !self.program.own.contains(&slot)
+        {
+            self.program.own.push(slot);
+        }
         self.scopes.last_mut().unwrap().insert(name.to_owned(), sym);
     }
 

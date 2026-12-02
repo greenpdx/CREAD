@@ -227,12 +227,17 @@ try {
 
   // `$dumpvars` run: the waveform's probes what it names, in place of
   // those there were; one not run (behind a plusarg) names nothing.
-  await write(counterBench.replace("  initial begin\n", "  initial begin\n    $dumpvars(0, dut);\n"));
+  await write(counterBench.replace("  initial begin\n", "  initial begin\n    $dumpvars(0, dut);\n    $dumpvars(1, tb);\n"));
   await until(() => document.querySelector("#bench")?.dataset.problems === "0", null, "the testbench with $dumpvars reads");
   await page.click("#bench-run");
   await until(() => document.querySelector("#bench")?.dataset.state === "passed" && !document.querySelector("#bench-run").disabled, null, "run with $dumpvars", 30000);
-  await until(() => JSON.parse(document.querySelector("#waveform")?.dataset.status ?? "{}").rows?.length === 7, null, "the counter's ports and nets probed");
-  expect("its probes, as the waveform's rows", JSON.parse(await page.getAttribute("#waveform", "data-status")).rows.map((row) => row.name), ["clk", "rst", "en", "q", "wrap", "next", "one"]);
+  await until(() => JSON.parse(document.querySelector("#waveform")?.dataset.status ?? "{}").rows?.length === 8, null, "the counter's ports and nets probed, and the testbench's own");
+  // The testbench's own after the design's: not its clock, nor the
+  // design's inputs and outputs, which the design has rows for.
+  expect("its probes, as the waveform's rows", JSON.parse(await page.getAttribute("#waveform", "data-status")).rows.map((row) => row.name), ["clk", "rst", "en", "q", "wrap", "next", "one", "tb.vcd_file"]);
+  // Reset: the run they were of is gone, and they with it.
+  await page.click("#sim-reset");
+  await until(() => JSON.parse(document.querySelector("#waveform")?.dataset.status ?? "{}").rows?.length === 7, null, "the testbench's own gone with its run");
   expect("said", (await page.textContent("#hint")).includes("$dumpvars: 7 probes"), true);
 
   // Another project on screen: its testbenches, none.

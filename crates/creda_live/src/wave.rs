@@ -103,6 +103,10 @@ pub struct Window {
     pub traces: Vec<Option<Trace>>,
 }
 
+/// What the key of a testbench's own wire or reg begins with, its name
+/// after it: `tb:pc`.
+pub const WATCHED: &str = "tb:";
+
 /// Answers a request from a session's history.
 pub fn window(session: &Session, request: &Request) -> Window {
     let history = session.history();
@@ -110,6 +114,25 @@ pub fn window(session: &Session, request: &Request) -> Window {
         .signals
         .iter()
         .map(|id| {
+            // A wire or reg of the testbench's own, as it watched it.
+            if let Some(name) = id.strip_prefix(WATCHED) {
+                let number = session
+                    .watched()
+                    .iter()
+                    .position(|(each, _)| each == name)?;
+                let watched = session.watch_history();
+                let columns =
+                    watched.window(number, request.from, request.to, request.columns as usize);
+                let at_cursor = request
+                    .cursor
+                    .and_then(|time| watched.value_at(number, time))
+                    .map(|value| value.to_string());
+                return Some(Trace {
+                    width: session.watched()[number].1,
+                    stretches: stretches(&columns),
+                    at_cursor,
+                });
+            }
             let number = session.find(id)?;
             let columns =
                 session.window(number, request.from, request.to, request.columns as usize);

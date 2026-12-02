@@ -228,7 +228,11 @@ pub fn play(
         options.plusargs.clone(),
         options.steps,
     );
-    if let Err(error) = machine.run(options.limit) {
+    let ran = machine.run(options.limit);
+    // What it watched of its own reaches the end of its run.
+    let end = machine.session.time();
+    machine.session.end_watch(end);
+    if let Err(error) = ran {
         machine.failures.push(Failure {
             time: machine.session.time(),
             line: 0,
