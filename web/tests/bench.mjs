@@ -117,6 +117,20 @@ try {
   expect("its log kept", (await lines("#bench-log")).length, printed.length);
   await page.check("#bench-waves");
   expect("ticked: the pane back", await page.isVisible("#wave"), true);
+  // With the testbench and its waveform: the modules and the schematic
+  // away, the waveform the column's whole height, the simulation's
+  // controls kept. Unticked, or the panel closed, they are back.
+  const panes = () => page.evaluate(() => ["#left", "#schematic", "#right", "#wave"].map((each) => document.querySelector(each)?.checkVisibility() ?? false));
+  expect("testbench and waveform, the controls kept", await panes(), [false, false, true, true]);
+  const heights = await page.evaluate(() => [document.querySelector("#wave").getBoundingClientRect().height, document.querySelector("#sheet").getBoundingClientRect().height]);
+  expect("the waveform the column's height", heights[0] > heights[1] * 0.9, true);
+  await page.uncheck("#bench-waves");
+  expect("unticked: the schematic back", await panes(), [true, true, true, false]);
+  await page.check("#bench-waves");
+  await page.click("#bench-toggle");
+  expect("the panel closed: everything back", await panes(), [true, true, true, true]);
+  await page.click("#bench-toggle");
+  await until(() => document.querySelector("#bench") !== null, null, "the panel open again");
 
   // A line of the log picked: the waveform's cursor at its time, the
   // sheet then, and its line in the editor.

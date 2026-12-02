@@ -802,6 +802,11 @@ async function runBench(name: string, text: string) {
     wave?.clear_cursor();
     wave?.fit();
     show(state);
+    // Fitted again once the waveform has the room it is given, and what
+    // it then shows asked for.
+    await laidOut();
+    wave?.fit();
+    void refreshWave();
   } catch (error) {
     benchResult.value = { error: error instanceof Error ? error.message : String(error) };
   } finally {
@@ -882,6 +887,22 @@ async function sendConsole(text: string) {
   }
 }
 
+/// While the Testbench panel is open with its run in the waveform, the
+/// modules and the schematic are put away and the waveform takes their
+/// room; the simulation's controls stay, on the right.
+const benchFocus = computed(() => benchOpen.value && simulating.value && benchWaves.value);
+// The waveform fitted to its new room as it is given it, or gives it back.
+watch(benchFocus, async () => {
+  await laidOut();
+  wave?.fit();
+  void refreshWave();
+});
+/// Once what changed is laid out and the canvases told their sizes.
+async function laidOut() {
+  await nextTick();
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+}
+
 /// Whether the waveform pane shows a testbench's run, as ticked in the
 /// Testbench panel; remembered in this browser. Unticked, the pane is
 /// hidden while the panel is open, and the run is still kept.
@@ -901,9 +922,9 @@ async function setBenchWaves(shown: boolean) {
     // Not remembered; it holds for now.
   }
   if (shown) {
-    await nextTick();
+    await laidOut();
     wave?.fit();
-    paintWave();
+    void refreshWave();
   }
 }
 
@@ -1778,7 +1799,7 @@ onBeforeUnmount(() => {
   <main>
     <Flow v-if="flowOpen && transformKind === 'librelane'" :server="flowServer" :project-verilog="projectVerilog" :project-design="projectDesign" @close="flowOpen = false" @aws="transformTo('aws')" />
     <AwsFpga v-if="flowOpen && transformKind === 'aws'" :agent="awsAgent" :poll="awsPoll" :simulation-run="simulationRun" :project-verilog="projectVerilog" @close="flowOpen = false" @librelane="transformTo('librelane')" />
-    <aside id="left">
+    <aside v-show="!benchFocus" id="left">
       <section id="modules">
         <h2>Modules</h2>
         <ul>
@@ -1826,6 +1847,7 @@ onBeforeUnmount(() => {
     </aside>
     <div id="sheet">
       <canvas
+        v-show="!benchFocus"
         id="schematic"
         ref="canvas"
         :class="status?.tool === 'select' ? 'select' : 'draw'"
@@ -1923,7 +1945,7 @@ onBeforeUnmount(() => {
           </button>
         </template>
       </div>
-      <nav v-if="status && (status.path === null || status.path.length > 0)" id="trail">
+      <nav v-if="status && (status.path === null || status.path.length > 0)" v-show="!benchFocus" id="trail">
         <template v-if="status.path !== null">
           <template v-for="(step, index) in status.trail" :key="index">
             <span v-if="index > 0" class="sep">›</span>
@@ -1937,10 +1959,11 @@ onBeforeUnmount(() => {
           <span v-if="status.ways.length === 0" class="note">: it is not used under the top</span>
         </template>
       </nav>
-      <div v-if="simulating" v-show="benchWaves || !benchOpen" id="wave" :style="{ height: `${waveHeight}px` }">
-        <div id="wave-divider" title="Drag to make the waveform taller or shorter" @pointerdown="($event.target as Element).setPointerCapture($event.pointerId)" @pointermove="divide" />
+      <div v-if="simulating" v-show="benchWaves || !benchOpen" id="wave" :class="{ full: benchFocus }" :style="benchFocus ? {} : { height: `${waveHeight}px` }">
+        <div v-show="!benchFocus" id="wave-divider" title="Drag to make the waveform taller or shorter" @pointerdown="($event.target as Element).setPointerCapture($event.pointerId)" @pointermove="divide" />
         <div id="wave-bar">
-          <span v-if="!waveStatus || waveStatus.rows.length === 0" id="wave-hint">select a wire or a port and press P to probe it</span>
+          <span v-if="(!waveStatus || waveStatus.rows.length === 0) && benchFocus" id="wave-hint">nothing probed: put <code>$dumpvars(1, dut);</code> in the testbench, or untick waveforms to pick wires on the schematic</span>
+          <span v-else-if="!waveStatus || waveStatus.rows.length === 0" id="wave-hint">select a wire or a port and press P to probe it</span>
           <template v-else-if="selectedRow">
             <span id="wave-selected">{{ selectedRow.name }}</span>
             <select id="wave-radix" :value="selectedRow.radix" title="How the value is written" @change="setRadix">
@@ -2380,6 +2403,11 @@ aside {
   flex-direction: column;
   border-top: 1px solid #26303a;
   box-sizing: border-box;
+}
+#wave.full {
+  flex: 1;
+  min-height: 0;
+  border-top: none;
 }
 #wave-divider {
   flex: none;
