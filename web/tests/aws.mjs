@@ -1,4 +1,4 @@
-// The AWS FPGA view, in a headless browser, against the real agent
+// The FPGA view, in a headless browser, against the real agent
 // (`creda aws serve`), which works through stand-ins: for `aws`, the
 // script `creda_aws`'s own test uses, an account kept in a folder; for
 // SSH to an F2, `creda fpga serve` on the counter, the FPGA's stand-in.

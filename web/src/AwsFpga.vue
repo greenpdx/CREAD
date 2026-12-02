@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The AWS FPGA view, beside LibreLane's: a design built for an F2 FPGA by
+// The FPGA view, beside LibreLane's: a design built for an F2 FPGA by
 // the agent (`creda aws serve`), its build followed to an AFI; the AFI
 // run on an F2, and the design driven there as in simulation: inputs set,
 // cycles stepped, outputs read. The agent holds AWS; the page its token.
@@ -424,7 +424,7 @@ onBeforeUnmount(stopTimer);
   <div id="aws" :data-answers="answers" :data-runs="runs.length" :data-sessions="sessions.length" :data-pane="pane.kind">
     <aside id="aws-side">
       <div class="row">
-        <h2>AWS FPGA</h2>
+        <h2>FPGA</h2>
         <span id="aws-light" :class="{ ok: answers === true, bad: answers === false }" :title="answers ? 'The agent answers' : answers === false ? 'The agent does not answer' : ''">●</span>
         <span class="spacer" />
         <button id="aws-librelane" type="button" title="LibreLane's runs: the design as a chip" @click="$emit('librelane')">LibreLane</button>

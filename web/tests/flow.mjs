@@ -797,7 +797,7 @@ try {
   // A new run: Verilog picked, what is wrong said before it is sent.
   await page.click("#flow-new");
   await until(() => document.querySelector("#flow-start") !== null, "the new run's form");
-  expect("FPGA: in the AWS FPGA view, not here", await page.locator('#flow-kind input[value="fpga"]').isDisabled(), true);
+  expect("FPGA: in the FPGA view, not here", await page.locator('#flow-kind input[value="fpga"]').isDisabled(), true);
   expect("nothing to send yet", await page.locator("#flow-job-problems li").allTextContents(), ["which module is the top?", "no Verilog to send"]);
   expect("not sent so", await page.locator("#flow-send").isDisabled(), true);
   // The design on the sheet, the page's own: all of it as Verilog, its top

@@ -105,8 +105,8 @@ const verilogInput = ref<HTMLInputElement | null>(null);
 // opens it on that server.
 const flowServer = new URLSearchParams(location.search).get("flow") ?? "";
 const flowOpen = ref(flowServer !== "");
-// Which of the Transform view's two: LibreLane's or the AWS FPGA's, the
-// one last open. `?aws=URL` opens the AWS FPGA view on that agent.
+// Which of the Transform view's two: LibreLane's or the FPGA's, the
+// one last open. `?aws=URL` opens the FPGA view on that agent.
 const awsAgent = new URLSearchParams(location.search).get("aws") ?? "";
 // `?awspoll=MS`: how often the AWS view looks again, if not every 15 s.
 const awsPoll = Number(new URLSearchParams(location.search).get("awspoll")) || undefined;

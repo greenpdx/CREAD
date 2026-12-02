@@ -34,7 +34,7 @@ AMD grants a license, on a Linux machine of our own: the same build either place
   nothing of them ever given to the page: it starts and stops instances, runs builds, makes
   AFIs, loads and runs them, and keeps a record of each. It answers the page as the LibreLane
   server does (runs, a live log, files, status), so the Transform view gains a third flow,
-  **AWS FPGA**, beside LibreLane, with the same look: start, follow, results.
+  **FPGA**, beside LibreLane, with the same look: start, follow, results.
 - **One setup.** `creda aws setup` does, once, what the AWS console would: checks the
   credentials and the region, the quota for F instances, makes the S3 bucket, the roles, the
   security group and the launch templates for the build and the run, and keeps all of it in
@@ -163,7 +163,7 @@ build of the counter.
 
 An F2 instance started from the run template, the AFI loaded, a program of CReda's on it that
 takes requests (write inputs, step or run the clock, read outputs, read the cycle count) and
-answers; the agent between it and the page. The page's AWS FPGA flow: the AFIs made, one
+answers; the agent between it and the page. The page's FPGA flow: the AFIs made, one
 loaded, inputs set and stepped from the panel as in simulation, outputs shown; stopped when
 done or idle.
 
@@ -199,7 +199,7 @@ real run of the counter, by hand.
   for all but `health`. Its calls: doctor; runs listed (their small files in one copy, their
   AFIs in one question), one, its log, one started; sessions listed, one started, stopped, its
   map, and `io` (inputs, a step, the outputs and cycles), the session's SSH held open between.
-- **The page**: Transform has two views, LibreLane's and **AWS FPGA** (a button in each; the last
+- **The page**: Transform has two views, LibreLane's and **FPGA** (a button in each; the last
   one open kept; `?aws=URL` opens it on an agent). The AWS view: the agent and its token, what
   is ready, the builds and the F2s up; a new build of the project's Verilog or files picked; a
   build followed (its state and log, looked at again every 15 s until it is over) to its AFI;
