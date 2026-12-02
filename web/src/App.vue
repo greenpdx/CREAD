@@ -807,6 +807,31 @@ function benchAt(time: number) {
   void refreshWave();
 }
 
+/// Whether the waveform pane shows a testbench's run, as ticked in the
+/// Testbench panel; remembered in this browser. Unticked, the pane is
+/// hidden while the panel is open, and the run is still kept.
+const benchWaves = ref(remembered("creda-bench-waves") !== "0");
+function remembered(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+async function setBenchWaves(shown: boolean) {
+  benchWaves.value = shown;
+  try {
+    localStorage.setItem("creda-bench-waves", shown ? "1" : "0");
+  } catch {
+    // Not remembered; it holds for now.
+  }
+  if (shown) {
+    await nextTick();
+    wave?.fit();
+    paintWave();
+  }
+}
+
 function benchChanged() {
   dirty.value = project?.dirty() ?? false;
 }
@@ -1827,7 +1852,7 @@ onBeforeUnmount(() => {
           <span v-if="status.ways.length === 0" class="note">: it is not used under the top</span>
         </template>
       </nav>
-      <div v-if="simulating" id="wave" :style="{ height: `${waveHeight}px` }">
+      <div v-if="simulating" v-show="benchWaves || !benchOpen" id="wave" :style="{ height: `${waveHeight}px` }">
         <div id="wave-divider" title="Drag to make the waveform taller or shorter" @pointerdown="($event.target as Element).setPointerCapture($event.pointerId)" @pointermove="divide" />
         <div id="wave-bar">
           <span v-if="!waveStatus || waveStatus.rows.length === 0" id="wave-hint">select a wire or a port and press P to probe it</span>
@@ -1869,7 +1894,7 @@ onBeforeUnmount(() => {
     />
     <VerilogView v-if="verilogOpen" :get="() => project" :version="paints" @close="verilogOpen = false" @saved="(name) => say(`saved ${name}`)" />
     <BlockDesigner v-if="designing" :key="designing" :get="() => project" :name="designing" :version="paints" @changed="repaint" @place="placeBlock" @close="designing = null" @problem="(text) => say(text, true)" />
-    <Testbench v-if="benchOpen" :get="() => project" :version="benchVersion" :result="benchResult" :busy="benchBusy" @run="(name, text) => attempt(() => runBench(name, text))" @goto="benchAt" @changed="benchChanged" @close="benchOpen = false" />
+    <Testbench v-if="benchOpen" :get="() => project" :version="benchVersion" :result="benchResult" :busy="benchBusy" :waves="benchWaves" @waves="setBenchWaves" @run="(name, text) => attempt(() => runBench(name, text))" @goto="benchAt" @changed="benchChanged" @close="benchOpen = false" />
     <aside id="right">
       <section id="properties">
         <h2>{{ properties?.title }}</h2>

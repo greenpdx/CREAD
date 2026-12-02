@@ -105,6 +105,18 @@ try {
   expect("the simulation is the run", await page.getAttribute("#sim", "data-time"), "2610");
   const outputs = await page.locator("#sim [data-output] output").allTextContents();
   expect("the outputs at the end", outputs, ["00", "0"]);
+  // The waveforms, ticked by default: shown. Unticked, the pane hides
+  // while the testbench is open, and a run is still kept; ticked, back.
+  expect("waveforms ticked", await page.isChecked("#bench-waves"), true);
+  expect("the waveform pane shown", await page.isVisible("#wave"), true);
+  await page.uncheck("#bench-waves");
+  expect("unticked: the pane hidden", await page.isVisible("#wave"), false);
+  await page.click("#bench-run");
+  await until(() => document.querySelector("#bench")?.dataset.state === "passed" && !document.querySelector("#bench-run").disabled, null, "run again, no waveforms", 30000);
+  expect("run without: still hidden", await page.isVisible("#wave"), false);
+  expect("its log kept", (await lines("#bench-log")).length, printed.length);
+  await page.check("#bench-waves");
+  expect("ticked: the pane back", await page.isVisible("#wave"), true);
 
   // A line of the log picked: the waveform's cursor at its time, the
   // sheet then, and its line in the editor.

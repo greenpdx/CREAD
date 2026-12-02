@@ -18,9 +18,12 @@ const props = defineProps<{
   /// The last run: what came of it, or why it could not be played.
   result: { run: BenchRun } | { error: string } | null;
   busy: boolean;
+  /// Whether the waveform pane shows the run.
+  waves: boolean;
 }>();
 const emit = defineEmits<{
   run: [name: string, text: string];
+  waves: [shown: boolean];
   goto: [time: number];
   changed: [];
   close: [];
@@ -221,6 +224,7 @@ onMounted(reload);
       <button id="bench-format" type="button" :disabled="!name" title="Lay it out the one way, comments kept" @click="format">Format</button>
       <button id="bench-remove" type="button" :disabled="!name" title="Take this testbench out of the project" @click="remove">Remove</button>
       <span class="spacer" />
+      <label id="bench-waves-label" title="Show the run in the waveform pane; unticked, the pane is hidden while the testbench is open, and the run is kept to show when ticked"><input id="bench-waves" type="checkbox" :checked="waves" @change="emit('waves', ($event.target as HTMLInputElement).checked)" /> waveforms</label>
       <button id="bench-run" type="button" class="go" :disabled="!name || busy || problems.length > 0" title="Play it from time zero: the waveform and the sheet then show its run" @click="run">Run</button>
     </div>
     <p v-if="note" id="bench-note" class="bad">{{ note }}</p>
@@ -301,6 +305,12 @@ h2 {
 }
 p {
   margin: 0;
+}
+#bench-waves-label {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
 }
 .go {
   font-weight: 600;
