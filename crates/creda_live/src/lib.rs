@@ -9,6 +9,7 @@
 //! Nothing here knows about a browser, a worker or a file.
 
 pub mod bench;
+pub mod console;
 pub mod cover;
 pub mod history;
 pub mod session;

@@ -7,6 +7,7 @@ import Flow from "./Flow.vue";
 import { type BenchRun, type SimInput, type SimState, Simulator } from "./sim";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
 import Testbench from "./Testbench.vue";
+import Console, { type ConsoleSetting } from "./Console.vue";
 import BlockDesigner from "./BlockDesigner.vue";
 import VerilogView from "./VerilogView.vue";
 import BlocksPanel from "./BlocksPanel.vue";
@@ -807,6 +808,68 @@ function benchAt(time: number) {
   void refreshWave();
 }
 
+// ---- the serial console ----
+
+/// The console's window, what it has shown, how many bytes of what the
+/// worker read that is, and how it was last attached (to attach it again
+/// when the simulation opens again).
+const consoleOpen = ref(false);
+const consoleText = ref("");
+let consoleSeen = 0;
+let consoleSetting: ConsoleSetting | null = null;
+let consoleReading = false;
+
+/// What the console read since last asked, added to what it shows.
+async function readConsole(state: SimState | null) {
+  const attached = state?.console;
+  if (!attached || !simulator || consoleReading) {
+    return;
+  }
+  // Fewer than seen: read again from the start, after a reset.
+  if (attached.length < consoleSeen) {
+    consoleSeen = 0;
+    consoleText.value = "";
+  }
+  if (attached.length === consoleSeen) {
+    return;
+  }
+  consoleReading = true;
+  try {
+    const more = await simulator.consoleRead(consoleSeen);
+    consoleSeen += [...more].length;
+    consoleText.value += more;
+  } finally {
+    consoleReading = false;
+  }
+  // More came while that was on its way.
+  if ((sim.value?.console?.length ?? 0) > consoleSeen) {
+    void readConsole(sim.value);
+  }
+}
+
+async function attachConsole(setting: ConsoleSetting) {
+  if (!simulator) {
+    return;
+  }
+  consoleSetting = setting;
+  consoleSeen = 0;
+  consoleText.value = "";
+  show(await simulator.console(setting.tx, setting.rx, setting.cycles));
+}
+
+async function detachConsole() {
+  consoleSetting = null;
+  if (simulator) {
+    show(await simulator.console("", "", 0));
+  }
+}
+
+async function sendConsole(text: string) {
+  if (simulator) {
+    show(await simulator.consoleSend(text));
+  }
+}
+
 /// Whether the waveform pane shows a testbench's run, as ticked in the
 /// Testbench panel; remembered in this browser. Unticked, the pane is
 /// hidden while the panel is open, and the run is still kept.
@@ -853,6 +916,7 @@ let asked = 0;
 
 function show(state: SimState | null) {
   sim.value = state;
+  void readConsole(state);
   if (!state) {
     project?.clear_values();
     sheetTime.value = null;
@@ -975,6 +1039,15 @@ async function openSim() {
         const input = sim.value?.inputs.find((each) => each.name === name);
         if (input && input.clock === null) {
           await control({ kind: "clock", input: name, period: 10 });
+        }
+      }
+      // A console attached before keeps reading the simulation opened
+      // again.
+      if (consoleSetting && sim.value && !sim.value.console) {
+        try {
+          show(await simulator.console(consoleSetting.tx, consoleSetting.rx, consoleSetting.cycles));
+        } catch {
+          consoleSetting = null;
         }
       }
       // A simulation opens looking at the top.
@@ -1892,6 +1965,18 @@ onBeforeUnmount(() => {
       @import="verilogInput?.click()"
       @said="(text, bad) => say(text, bad)"
     />
+    <Console
+      v-if="consoleOpen && simulating && sim && !simError"
+      :sim="sim"
+      :attached="sim.console"
+      :text="consoleText"
+      :project="project?.top() ?? ''"
+      @close="consoleOpen = false"
+      @attach="(setting) => attempt(() => attachConsole(setting))"
+      @detach="attempt(detachConsole)"
+      @send="(text) => attempt(() => sendConsole(text))"
+      @clear="consoleText = ''"
+    />
     <VerilogView v-if="verilogOpen" :get="() => project" :version="paints" @close="verilogOpen = false" @saved="(name) => say(`saved ${name}`)" />
     <BlockDesigner v-if="designing" :key="designing" :get="() => project" :name="designing" :version="paints" @changed="repaint" @place="placeBlock" @close="designing = null" @problem="(text) => say(text, true)" />
     <Testbench v-if="benchOpen" :get="() => project" :version="benchVersion" :result="benchResult" :busy="benchBusy" :waves="benchWaves" @waves="setBenchWaves" @run="(name, text) => attempt(() => runBench(name, text))" @goto="benchAt" @changed="benchChanged" @close="benchOpen = false" />
@@ -1937,6 +2022,7 @@ onBeforeUnmount(() => {
           </select>
           <button id="sim-vcd" type="button" title="The run so far as a VCD file, for GTKWave or Surfer" @click="attempt(saveVcd)">Save VCD</button>
           <button id="sim-bench" type="button" title="What has been done to the inputs, as a file that `creda play` runs again" @click="attempt(saveBench)">Save bench</button>
+          <button id="console-toggle" type="button" :class="{ on: consoleOpen }" title="A serial console: a UART's bytes read off an output, and lines typed sent to an input" @click="consoleOpen = !consoleOpen">Console</button>
           <p v-if="sim.cycle === null" class="note">make an input a clock to step or run</p>
         </div>
         <p v-if="simError" id="sim-error">{{ simError }}</p>

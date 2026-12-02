@@ -848,6 +848,10 @@ fn benched() -> Result<()> {
         .arg("tests/bench.mjs")
         .arg(&out)
         .current_dir(root.join("web")))?;
+    println!("web: the serial console in a browser");
+    run(Command::new("node")
+        .arg("tests/console.mjs")
+        .current_dir(root.join("web")))?;
     let project = root.join("tests/projects/counter");
     let reference = root.join("target/ref/counter/ref.vcd");
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();

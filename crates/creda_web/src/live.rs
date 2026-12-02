@@ -8,6 +8,7 @@
 use creda_core::value::Value;
 use creda_live::Session;
 use creda_live::bench::write_value;
+use creda_live::console::Console;
 use creda_live::session::Drive;
 use creda_schem::draw::written;
 use creda_sim::PowerUp;
@@ -43,6 +44,8 @@ pub struct Live {
     /// The steps as they were before each input set from a time past,
     /// the last last: to undo them by.
     undo: Vec<Vec<creda_live::bench::Step>>,
+    /// A serial console on the top module's lines, if one is attached.
+    console: Option<Console>,
 }
 
 impl Live {
@@ -73,6 +76,7 @@ impl Live {
             project,
             cover: std::cell::RefCell::new(None),
             undo: Vec::new(),
+            console: None,
         })
     }
 
@@ -105,6 +109,8 @@ impl Live {
         self.session = run.session;
         *self.cover.borrow_mut() = None;
         self.undo.clear();
+        // The testbench drove the lines itself: a console is let go.
+        self.console = None;
         Ok(answer.to_string())
     }
 
@@ -182,6 +188,9 @@ impl Live {
         let before = self.session.steps().to_vec();
         self.session.set_from(at, input, what)?;
         self.undo.push(before);
+        if let Some(console) = &mut self.console {
+            console.again(&self.session);
+        }
         *self.cover.borrow_mut() = None;
         Ok(())
     }
@@ -194,25 +203,87 @@ impl Live {
         };
         self.session.play_steps(&steps)?;
         *self.cover.borrow_mut() = None;
+        if let Some(console) = &mut self.console {
+            console.again(&self.session);
+        }
         Ok(true)
     }
 
     /// Moves to the next edge of any clock, `edges` times.
     pub fn edges(&mut self, edges: u32) -> Result<(), String> {
         for _ in 0..edges {
-            if !self.session.step_edge()? {
-                return Err(NO_CLOCK.into());
-            }
+            let edge = self.session.next_edge().ok_or(NO_CLOCK)?;
+            self.wait(edge - self.session.time())?;
         }
         Ok(())
     }
 
     /// Runs `cycles` periods of the fastest clock.
     pub fn cycles(&mut self, cycles: u32) -> Result<(), String> {
-        match self.session.run(u64::from(cycles))? {
-            true => Ok(()),
-            false => Err(NO_CLOCK.into()),
+        let period = self.session.cycle().ok_or(NO_CLOCK)?;
+        self.wait(period * u64::from(cycles))
+    }
+
+    /// Moves time on, through the console if one is attached.
+    fn wait(&mut self, units: u64) -> Result<(), String> {
+        match &mut self.console {
+            Some(console) => console.wait(&mut self.session, units),
+            None => self.session.wait(units),
         }
+    }
+
+    /// Attaches a serial console: `tx` the line it reads, `rx` the line it
+    /// drives, either empty for none; a bit `cycles` cycles of the fastest
+    /// clock. One already attached is let go.
+    pub fn attach_console(&mut self, tx: &str, rx: &str, cycles: u64) -> Result<(), String> {
+        let some = |name: &str| (!name.is_empty()).then(|| name.to_owned());
+        let (tx, rx) = (some(tx), some(rx));
+        self.console = None;
+        self.console = Some(Console::new(
+            &mut self.session,
+            tx.as_deref(),
+            rx.as_deref(),
+            cycles,
+        )?);
+        Ok(())
+    }
+
+    /// The console made again on the session as it now is, as it was
+    /// set; none if it no longer can be.
+    fn console_again(&mut self) {
+        if let Some(old) = self.console.take() {
+            let (tx, rx, cycles) = (
+                old.tx().map(str::to_owned),
+                old.rx().map(str::to_owned),
+                old.cycles(),
+            );
+            self.console =
+                Console::new(&mut self.session, tx.as_deref(), rx.as_deref(), cycles).ok();
+        }
+    }
+
+    pub fn detach_console(&mut self) {
+        self.console = None;
+    }
+
+    /// Text typed at the console, each char a byte (those past 255 as
+    /// `?`), sent on its line in after what it is sending.
+    pub fn console_send(&mut self, text: &str) -> Result<(), String> {
+        let console = self.console.as_mut().ok_or("no console is attached")?;
+        let bytes: Vec<u8> = text
+            .chars()
+            .map(|each| u8::try_from(u32::from(each)).unwrap_or(b'?'))
+            .collect();
+        console.send(&self.session, &bytes)
+    }
+
+    /// What the console has read from its `from`th byte on, each byte a
+    /// char.
+    pub fn console_text(&self, from: usize) -> String {
+        self.console
+            .as_ref()
+            .map(|console| console.text().chars().skip(from).collect())
+            .unwrap_or_default()
     }
 
     /// Back to time zero, registers powered up as zero or as X, inputs
@@ -220,7 +291,10 @@ impl Live {
     pub fn restart(&mut self, zero: bool) -> Result<(), String> {
         let power_up = if zero { PowerUp::Zero } else { PowerUp::X };
         self.undo.clear();
-        self.session.reset(power_up)
+        self.session.reset(power_up)?;
+        // Read afresh from time zero.
+        self.console_again();
+        Ok(())
     }
 
     /// What every port and net of the level being looked at carried at
@@ -354,6 +428,17 @@ impl Live {
             "outputs": outputs,
             // How many inputs set from a time past there are to undo.
             "undo": self.undo.len(),
+            // The serial console: its lines, its bit, how many bytes it
+            // has read, how many it has still to send, and how many came
+            // with no stop bit. What it read is asked for apart.
+            "console": self.console.as_ref().map(|console| json!({
+                "tx": console.tx(),
+                "rx": console.rx(),
+                "cycles": console.cycles(),
+                "length": console.text().chars().count(),
+                "queued": console.queued(),
+                "broken": console.broken(),
+            })),
         })
     }
 }
@@ -481,6 +566,27 @@ impl Live {
     /// The state for the page, as JSON.
     pub fn state(&self) -> String {
         self.state_json().to_string()
+    }
+
+    /// Attaches a serial console; see [`Live::attach_console`].
+    pub fn console_attach(&mut self, tx: &str, rx: &str, cycles: u32) -> Result<(), JsError> {
+        self.attach_console(tx, rx, u64::from(cycles))
+            .map_err(|error| JsError::new(&error))
+    }
+
+    pub fn console_detach(&mut self) {
+        self.detach_console();
+    }
+
+    /// Text sent on the console's line in.
+    pub fn console_type(&mut self, text: &str) -> Result<(), JsError> {
+        self.console_send(text)
+            .map_err(|error| JsError::new(&error))
+    }
+
+    /// What the console has read, from its `from`th byte on.
+    pub fn console_read(&self, from: u32) -> String {
+        self.console_text(from as usize)
     }
 }
 

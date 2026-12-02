@@ -52,6 +52,19 @@ export interface SimState {
   outputs: SimOutput[];
   /// How many inputs set from a time past there are to undo.
   undo: number;
+  /// The serial console, if one is attached: its lines, its bit in
+  /// cycles, how many bytes it has read, how many it has still to send,
+  /// and how many came with no stop bit.
+  console: SimConsole | null;
+}
+
+export interface SimConsole {
+  tx: string | null;
+  rx: string | null;
+  cycles: number;
+  length: number;
+  queued: number;
+  broken: number;
 }
 
 /// A testbench's run: what it printed, each with its time and line;
@@ -154,6 +167,23 @@ export class Simulator {
   /// problems a line each.
   async testbench(name: string, text: string, limit: number): Promise<{ run: BenchRun; state: SimState }> {
     return JSON.parse((await this.ask({ kind: "testbench", name, text, limit })) as string) as { run: BenchRun; state: SimState };
+  }
+
+  /// Attaches a serial console to the top module's lines (an empty name
+  /// for none), a bit `cycles` cycles; with 0, lets it go. A run in hand
+  /// goes on.
+  async console(tx: string, rx: string, cycles: number): Promise<SimState> {
+    return (await this.ask({ kind: "console", tx, rx, cycles })) as SimState;
+  }
+
+  /// Text sent on the console's line in. A run in hand goes on.
+  async consoleSend(text: string): Promise<SimState> {
+    return (await this.ask({ kind: "console-send", text })) as SimState;
+  }
+
+  /// What the console has read from its `from`th byte on.
+  async consoleRead(from: number): Promise<string> {
+    return (await this.ask({ kind: "console-read", from })) as string;
   }
 
   async close(): Promise<void> {

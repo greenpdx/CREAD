@@ -43,7 +43,14 @@ export type Request =
   | { id: number; kind: "close" }
   /// A testbench played from time zero; answered with its run and the
   /// state after it, as JSON `{run, state}`.
-  | { id: number; kind: "testbench"; name: string; text: string; limit: number };
+  | { id: number; kind: "testbench"; name: string; text: string; limit: number }
+  /// A serial console attached to the top module's lines (either may
+  /// be empty, for none), a bit so many cycles; none if `cycles` is 0.
+  /// Text sent on its line in; what it has read from a byte on. A run
+  /// in hand goes on.
+  | { id: number; kind: "console"; tx: string; rx: string; cycles: number }
+  | { id: number; kind: "console-send"; text: string }
+  | { id: number; kind: "console-read"; from: number };
 
 export type Answer =
   | { id: number; state: string | null }
@@ -143,6 +150,24 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       }
       const run = live.play_testbench(request.name, request.text, request.limit);
       post({ id: request.id, window: `{"run":${run},"state":${live.state()}}` });
+      return;
+    }
+    if (request.kind === "console" || request.kind === "console-send" || request.kind === "console-read") {
+      if (!live) {
+        throw new Error("nothing is being simulated");
+      }
+      if (request.kind === "console-read") {
+        post({ id: request.id, window: live.console_read(request.from) });
+        return;
+      }
+      if (request.kind === "console-send") {
+        live.console_type(request.text);
+      } else if (request.cycles > 0) {
+        live.console_attach(request.tx, request.rx, request.cycles);
+      } else {
+        live.console_detach();
+      }
+      post({ id: request.id, state: live.state() });
       return;
     }
     if (request.kind === "look") {
