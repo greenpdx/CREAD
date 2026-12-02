@@ -78,6 +78,8 @@ pub struct Request {
     pub set: Vec<String>,
     pub pdk: Option<String>,
     pub name: Option<String>,
+    /// How long it may take, in seconds.
+    pub timeout: Option<u64>,
 }
 
 fn job_of(request: &Request) -> Result<Job, String> {
@@ -105,6 +107,7 @@ fn job_of(request: &Request) -> Result<Job, String> {
         }
         job.pdk = value.get("pdk").and_then(Value::as_str).map(str::to_owned);
         job.name = value.get("name").and_then(Value::as_str).map(str::to_owned);
+        job.timeout_s = value.get("timeout_s").and_then(Value::as_u64);
     }
     for path in &request.files {
         let name = path
@@ -119,17 +122,16 @@ fn job_of(request: &Request) -> Result<Job, String> {
         job.design_name = top.clone();
     }
     for setting in &request.set {
-        let (key, value) = setting
-            .split_once('=')
-            .ok_or_else(|| format!("`{setting}`: a setting is KEY=VALUE"))?;
-        // A number, a list, true or false as JSON; anything else as text.
-        let value = serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.to_owned()));
-        job.config.insert(key.to_owned(), value);
+        let (key, value) = setting_of(setting)?;
+        job.config.insert(key, value);
     }
     if request.pdk.is_some() {
         job.pdk = request.pdk.clone();
     }
     job.name = request.name.clone().or_else(|| job.name.take());
+    if request.timeout.is_some() {
+        job.timeout_s = request.timeout;
+    }
     if job.design_name.is_empty() {
         return Err("which module is the top? name it with --top".to_owned());
     }
@@ -137,6 +139,16 @@ fn job_of(request: &Request) -> Result<Job, String> {
         return Err("no Verilog to send: name the files, or a job file with them".to_owned());
     }
     Ok(job)
+}
+
+/// A setting given as `KEY=VALUE`: a number, a list, true or false as
+/// JSON; anything else as text.
+fn setting_of(setting: &str) -> Result<(String, Value), String> {
+    let (key, value) = setting
+        .split_once('=')
+        .ok_or_else(|| format!("`{setting}`: a setting is KEY=VALUE"))?;
+    let value = serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.to_owned()));
+    Ok((key.to_owned(), value))
 }
 
 /// The step a line of LibreLane's log starts, if it starts one.
@@ -156,6 +168,99 @@ pub fn run(server: &Server, request: &Request, out: &Path, quiet: bool) -> Resul
         job.pdk.as_deref().unwrap_or("the server's PDK"),
         job.files.len()
     );
+    see_through(server, &id, out, quiet)
+}
+
+/// A run made again of another's job, settings given and taken away, its
+/// name and time limit if given; followed and its results taken as `run`
+/// does.
+pub struct Again {
+    pub set: Vec<String>,
+    pub unset: Vec<String>,
+    pub name: Option<String>,
+    pub timeout: Option<u64>,
+}
+
+pub fn again(
+    server: &Server,
+    from: &str,
+    changes: &Again,
+    out: &Path,
+    quiet: bool,
+) -> Result<(), String> {
+    let mut config = serde_json::Map::new();
+    for setting in &changes.set {
+        let (key, value) = setting_of(setting)?;
+        config.insert(key, value);
+    }
+    for key in &changes.unset {
+        config.insert(key.clone(), Value::Null);
+    }
+    let mut body = serde_json::json!({"config": config});
+    if let Some(name) = &changes.name {
+        body["name"] = Value::from(name.as_str());
+    }
+    if let Some(limit) = changes.timeout {
+        body["timeout_s"] = Value::from(limit);
+    }
+    let id = server.again(from, &body)?;
+    println!(
+        "run {id}: run {from} again, {} setting(s) changed",
+        changes.set.len() + changes.unset.len()
+    );
+    see_through(server, &id, out, quiet)
+}
+
+/// Stops a run.
+pub fn stop(server: &Server, id: &str) -> Result<(), String> {
+    let said = server.stop(id)?;
+    if said.get("stopping").and_then(Value::as_bool) == Some(true) {
+        println!("run {id}: stopping; it fails as stopped once LibreLane has ended");
+    } else {
+        println!("run {id}: stopped before it ran");
+    }
+    Ok(())
+}
+
+/// LibreLane's settings, those whose name or description has `matching`
+/// in it (any case): each its name, default and units, and what it is.
+pub fn variables(server: &Server, matching: Option<&str>) -> Result<(), String> {
+    let wanted = matching.map(str::to_ascii_lowercase);
+    for variable in server.variables()? {
+        let text = |key: &str| {
+            variable
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        let name = text("name");
+        let description = text("description");
+        if let Some(wanted) = &wanted
+            && !name.to_ascii_lowercase().contains(wanted)
+            && !description.to_ascii_lowercase().contains(wanted)
+        {
+            continue;
+        }
+        let default = match variable.get("default") {
+            None | Some(Value::Null) => String::new(),
+            Some(value) => format!(" = {value}"),
+        };
+        let units = match text("units") {
+            "" => String::new(),
+            units => format!(" {units}"),
+        };
+        println!("{name}{default}{units}  ({})", text("type"));
+        if !description.is_empty() {
+            println!("    {description}");
+        }
+    }
+    Ok(())
+}
+
+/// Follows a run sent, prints its log as it comes (or only its steps),
+/// takes its results into `out/<id>`, and says how it went.
+fn see_through(server: &Server, id: &str, out: &Path, quiet: bool) -> Result<(), String> {
+    let id = id.to_owned();
     server.follow(&id, |line| {
         if !quiet {
             println!("  {line}");

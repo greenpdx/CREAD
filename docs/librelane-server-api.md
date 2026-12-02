@@ -28,6 +28,9 @@ The server speaks HTTPS, with a self-signed certificate unless given its own: `c
 | `GET /api/runs/{id}/netlist` | Final gate-level Verilog (`?powered=true`) |
 | `GET /api/runs/{id}/sdf` | SDF for a chosen corner (default nominal, typical) |
 | `DELETE /api/runs/{id}` | Delete a finished run |
+| `POST /api/runs/{id}/stop` | Stop a queued or running run |
+| `POST /api/runs/{id}/again` | Run a run's job again, its settings changed |
+| `GET /api/variables` | LibreLane's settings, with types, defaults and descriptions |
 
 `/api/jobs/...` is an alias for `/api/runs/...` and behaves exactly the same, so older clients keep working.
 
@@ -52,6 +55,9 @@ Errors come back as JSON `{"error": "..."}` with a `4xx` status.
 - `files` maps flat file names to their contents. Allowed types are `.v .sv .vh .svh .sdc .cfg`, with no paths.
 - `config` takes LibreLane config keys. The server fills in `DESIGN_NAME` and `VERILOG_FILES`, so don't send them. `CLOCK_PORT` defaults to null, which suits combinational designs; set it for clocked ones. Values may not use absolute paths or `..`.
 - `pdk` is optional and defaults to `sky130A`.
+- `timeout_s` is optional: how long the run may take, in seconds, from 60 up to the server's `MAX_JOB_TIMEOUT`. Without it the server's `JOB_TIMEOUT` applies.
+
+A setting may point into the PDK with `pdk_dir::`, as LibreLane allows. For example, a sky130 SRAM macro the PDK ships needs no files sent: `"gds": ["pdk_dir::libs.ref/sky130_sram_macros/gds/sky130_sram_2kbyte_1rw1r_32x512_8.gds"]`.
 
 The response is `201` with the new run's status, including its `id` (12 hex characters). Validation errors return `400`, and a body over 5 MB returns `413`.
 
@@ -187,13 +193,38 @@ These save the client from building paths itself. They need a run that `succeede
 
 So `GET /api/runs/{id}/sdf` alone gives nominal, typical (25 °C, 1.80 V), which suits simulation. An unknown corner returns `404` with the list of `available` corners.
 
+## Stop
+
+`POST /api/runs/{id}/stop`, with `{}` as its body. A queued run is let go before it runs: `200`, and it is `failed` with the error `stopped before it ran`. A running run has its LibreLane process group ended: `202` with `"stopping": true`, and it becomes `failed`, `stopped on request`, a moment later, its files so far kept. A run that has ended returns `409`.
+
+## Run again
+
+`POST /api/runs/{id}/again` makes a new run of a run's job: the same files and top, with changes.
+
+```json
+{
+  "config": { "CLOCK_PERIOD": 40, "STA_CORNERS": ["nom_tt_025C_1v80"], "FP_CORE_UTIL": null },
+  "name": "slower clock",
+  "timeout_s": 14400
+}
+```
+
+- `config` sets each setting given, and `null` takes one away. Settings not named are kept as they were.
+- `name`, `pdk` and `timeout_s` replace the run's own, and `null` takes one away. Nothing else may be changed: send a new run for other files.
+
+The response is `201` with the new run's status, which also names the run it was made from as `again_of`. The changed job is checked as a new run is.
+
+## Settings
+
+`GET /api/variables` lists every setting the server's LibreLane takes, read from it when the server's image was built. Each has its `name`, `type`, `default`, `units`, whether the PDK gives it (`pdk`), the `steps` of the flow that take it, and its `description`. A server built without the list answers `503`.
+
 ## Delete
 
 `DELETE /api/runs/{id}` removes a finished run and all its files. It returns `409` if the run is still queued or running.
 
 ## Timing
 
-A design the size of the 4-bit adder takes about 30 seconds. Runs execute one at a time by default (`WORKERS` in `.env`), with a 1-hour limit per run (`JOB_TIMEOUT`). Others wait as `queued`.
+A design the size of the 4-bit adder takes about 30 seconds. Runs execute one at a time by default (`WORKERS` in `.env`), with a 1-hour limit per run (`JOB_TIMEOUT`) unless the run asks for another, up to `MAX_JOB_TIMEOUT`. Others wait as `queued`.
 
 ## Browsers and COEP
 
@@ -235,7 +266,8 @@ All settings are in `.env` next to `compose.yaml`. Apply changes with `docker co
 | `FRONT_TOKENS` | `name:token,name2:token2` | Accepted tokens; the name is recorded as `submitted_by` |
 | `FRONT_CORS_ORIGINS` | origins, comma-separated, or `*` | Browser origins allowed to call the API. Empty means no CORS headers. |
 | `WORKERS` | number | LibreLane runs executed at once |
-| `JOB_TIMEOUT` | seconds | Time limit per run |
+| `JOB_TIMEOUT` | seconds | Time limit per run that asks for none |
+| `MAX_JOB_TIMEOUT` | seconds | The most a run may ask for (`timeout_s`); 24 hours by default |
 
 To use a real certificate, replace `certs/front.crt` and `certs/front.key` and restart.
 
@@ -243,14 +275,6 @@ When auth is back on, narrow `FRONT_CORS_ORIGINS` from `*` to CReda's actual add
 
 ## How it runs
 
-One container, `librelane_server`, built from `ghcr.io/librelane/librelane:3.0.17`. `app/run.py` starts three separate processes:
+One container, `librelane_server`, built from `ghcr.io/librelane/librelane:3.0.17`. It runs one Rust program (axum): HTTPS, the token check and CORS in front of the API, and workers that run each queued run as its own `librelane` process group. The only published port is 8080. Runs are kept in `jobs/`, a folder each, and the PDK is in `/pdk`, fetched when the image is built. LibreLane's settings list, for `/api/variables`, is also made then.
 
-| Process | Listens on | Job |
-|---|---|---|
-| `front.py` | `0.0.0.0:8080` (the only published port) | HTTPS, auth and CORS, then passes requests through to the back |
-| `back.py` (admin) | `127.0.0.1:8081`, inside the container only | Run storage and API; never runs LibreLane |
-| `worker.py` | none | Runs each queued run as its own `librelane` process |
-
-The back server and the worker share only the `jobs/` folder, which holds one folder per run. The PDK is read from `~/.ciel`.
-
-If any process exits, the container exits and Docker restarts it. Any run that was in progress is then marked as failed. On startup the worker also adds reports, timing and sizes to runs stored by older versions.
+If the server stops, Docker restarts it, and any run that was in progress is marked failed, `interrupted by restart`. On startup it also adds reports, timing and sizes to runs stored by older versions.

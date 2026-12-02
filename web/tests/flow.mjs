@@ -73,7 +73,7 @@ const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rec
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64");
 const FILES = {
   "flow.log": "the whole log\n",
-  "job.json": '{"design_name": "top"}\n',
+  "job.json": JSON.stringify({ design_name: "top", name: "adder4", files: { "adder4.v": "module top(input [3:0] a, b, output [4:0] s);\n  assign s = a + b;\nendmodule\n" }, config: { CLOCK_PERIOD: 10, FP_CORE_UTIL: 40 }, pdk: "sky130A" }) + "\n",
   "project/src/adder4.v": "module top(input [3:0] a, b, output [4:0] s);\n  assign s = a + b;\nendmodule\n",
   // As LibreLane writes it, with Python's bare Infinity for a slack with no path.
   "project/runs/run/final/metrics.json": JSON.stringify({ ...ADDER.metrics, "timing__setup__ws__corner:nom_tt_025C_1v80": 3.747, design__die__bbox: "0.0 0.0 100.0 100.0" }).replace(/}$/, ', "timing__setup_r2r__ws": Infinity, "clock__skew__worst_hold": -Infinity, "note": "Infinity, NaN"}'),
@@ -124,6 +124,15 @@ const LIVE_LOG = [
 const TWO_MODULES = "// a full adder, and four of them\nmodule full(input a, b, c, output s, o);\n  assign {o, s} = a + b + c;\nendmodule\n\nmodule top(input [3:0] a, b, output [4:0] s);\n  wire [4:0] c;\n  assign c[0] = 1'b0;\n  full f0 (a[0], b[0], c[0], s[0], c[1]);\n  full f1 (a[1], b[1], c[1], s[1], c[2]);\n  full f2 (a[2], b[2], c[2], s[2], c[3]);\n  full f3 (a[3], b[3], c[3], s[3], c[4]);\n  assign s[4] = c[4];\nendmodule\n";
 const JOB = { design_name: "top", name: "adder4 from the page", files: { "adder4.v": TWO_MODULES }, config: { FP_SIZING: "absolute", DIE_AREA: [0, 0, 100, 100], CLOCK_PERIOD: 10 }, pdk: "sky130A" };
 const sent = [];
+// What each run made again was asked to change; and LibreLane's settings,
+// as the server lists them.
+const againAsked = [];
+const AGAIN_ID = "a9a1a0000001";
+const VARIABLES = [
+  { name: "CLOCK_PERIOD", type: "decimal.Decimal", default: 10, units: "ns", pdk: false, steps: [], description: "The clock period for the design." },
+  { name: "FP_CORE_UTIL", type: "decimal.Decimal", default: 50, units: "%", pdk: false, steps: ["OpenROAD.Floorplan"], description: "The core utilization percentage." },
+  { name: "PL_MAX_DISPLACEMENT_Y", type: "int", default: 100, units: "µm", pdk: false, steps: ["OpenROAD.DetailedPlacement"], description: "How far an instance can be moved along the Y-axis in detailed placement." },
+];
 
 const asked = [];
 // The paths of each request for many files.
@@ -138,6 +147,7 @@ const stand = createServer((request, response) => {
   if (request.method === "OPTIONS") return send(204, "");
   asked.push(`${request.method} ${url.pathname}${url.search}`);
   const parts = url.pathname.split("/").slice(1);
+  if (parts[0] === "api" && parts[1] === "variables") return send(200, VARIABLES);
   if (parts[0] !== "api" || parts[1] !== "runs") return send(404, { error: "not found" });
   if (parts.length === 2 && request.method === "POST") {
     let body = "";
@@ -159,6 +169,24 @@ const stand = createServer((request, response) => {
   }
   const run = runs.find((each) => each.id === parts[2]);
   if (!run) return send(404, { error: "no such run" });
+  // Made again: what it is asked to change kept, a new run queued.
+  if (parts[3] === "again" && request.method === "POST") {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      againAsked.push(JSON.parse(body));
+      const made = { id: AGAIN_ID, name: "adder4 again", design_name: run.design_name, pdk: "sky130A", status: "queued", submitted_by: "anonymous", created: 1795930000, again_of: run.id };
+      runs = [made, ...runs];
+      send(201, made);
+    });
+    return undefined;
+  }
+  // Stopped: one queued is let go before it runs; one ended is refused.
+  if (parts[3] === "stop" && request.method === "POST") {
+    if (run.status !== "queued") return send(409, { error: `run is ${run.status}` });
+    Object.assign(run, { status: "failed", error: "stopped before it ran", finished: 1795930100 });
+    return send(200, run);
+  }
   if (parts.length === 3 && request.method === "DELETE") {
     runs = runs.filter((each) => each !== run);
     return send(200, { deleted: run.id });
@@ -849,6 +877,36 @@ try {
   await until(() => /^Clean/.test(document.querySelector("#flow-verdict")?.textContent.trim() ?? ""), "its verdict, once done");
   expect("its outputs asked for once, when done, not while it ran", asked.filter((line) => line === `GET /api/runs/${LIVE_ID}/outputs`).length, 1);
   expect("its log asked for once", asked.filter((line) => line === `GET /api/runs/${LIVE_ID}/log`).length, 1);
+
+  // Run again: the adder's job in the form, a setting changed, one looked
+  // up and added, one LibreLane has not flagged, a time limit; sent as
+  // the changes to its job.
+  await page.click(`#flow-list li[data-id="${ADDER.id}"]`);
+  await until(`document.querySelector("#flow")?.dataset.picked === "${ADDER.id}"`, "the adder picked again");
+  expect("no Stop on a run that has ended", await page.locator("#flow-stop").count(), 0);
+  await page.click("#flow-again");
+  await until(`document.querySelector("#flow-start h2")?.textContent === "Run ${ADDER.id} again"`, "the form, with the adder's job");
+  expect("its top, name and settings", [await page.inputValue("#flow-top"), await page.inputValue("#flow-name"), JSON.parse(await page.inputValue("#flow-config"))], ["top", "adder4", { CLOCK_PERIOD: 10, FP_CORE_UTIL: 40 }]);
+  expect("its files", await page.locator("#flow-job-files li").evaluateAll((items) => items.map((item) => item.dataset.name)), ["adder4.v"]);
+  await page.fill("#flow-setting", "PL_MAX_DISPLACEMENT_Y");
+  expect("a setting looked up: its type, units, default and use", (await page.textContent("#flow-setting-about")).replace(/\s+/g, " ").trim(), "PL_MAX_DISPLACEMENT_Y · int · µm · default 100: How far an instance can be moved along the Y-axis in detailed placement.");
+  await page.fill("#flow-config", '{"CLOCK_PERIOD": 40, "CLOCK_PERIODE": 40}');
+  expect("one LibreLane has not", await page.textContent("#flow-unknown"), "Not one of LibreLane's settings: CLOCK_PERIODE");
+  await page.fill("#flow-config", '{"CLOCK_PERIOD": 40}');
+  expect("none now", await page.locator("#flow-unknown").count(), 0);
+  await page.click("#flow-setting-add");
+  expect("added with its default", JSON.parse(await page.inputValue("#flow-config")), { CLOCK_PERIOD: 40, PL_MAX_DISPLACEMENT_Y: 100 });
+  await page.fill("#flow-timeout", "nope");
+  expect("a time limit is hours", await page.locator("#flow-job-problems li").allTextContents(), ["the time limit is a number of hours, more than 0"]);
+  await page.fill("#flow-timeout", "4");
+  await page.click("#flow-send");
+  await until(`document.querySelector("#flow")?.dataset.picked === "${AGAIN_ID}"`, "the run made again, picked");
+  expect("sent as changes: one set otherwise, one taken away, one added", againAsked.at(-1), { config: { CLOCK_PERIOD: 40, PL_MAX_DISPLACEMENT_Y: 100, FP_CORE_UTIL: null }, name: "adder4", pdk: "sky130A", timeout_s: 14400 });
+  // Stopped while it waits: asked first, then failed as stopped.
+  await page.click("#flow-stop");
+  await until(() => document.querySelector("#flow-run .status")?.textContent === "failed", "stopped");
+  expect("stopped on the server", asked.includes(`POST /api/runs/${AGAIN_ID}/stop`), true);
+  expect("no Stop now", await page.locator("#flow-stop").count(), 0);
 
   if (screenshot) {
     await page.click(`#flow-list li[data-id="${ADDER.id}"]`);

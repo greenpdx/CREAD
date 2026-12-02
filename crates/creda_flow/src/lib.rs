@@ -57,6 +57,9 @@ pub struct Job {
     pub files: BTreeMap<String, String>,
     pub config: serde_json::Map<String, Value>,
     pub pdk: Option<String>,
+    /// How long it may take, in seconds, if not the server's own limit;
+    /// up to the most the server allows.
+    pub timeout_s: Option<u64>,
 }
 
 /// What the server says of a run.
@@ -267,6 +270,9 @@ impl Server {
         if let Some(name) = &job.name {
             body["name"] = json!(name);
         }
+        if let Some(limit) = job.timeout_s {
+            body["timeout_s"] = json!(limit);
+        }
         let reply = self.json("POST", "/api/runs", body.to_string().as_bytes())?;
         reply
             .get("id")
@@ -281,6 +287,43 @@ impl Server {
             &format!("/api/runs/{}", escape(id, false)),
             &[],
         )?))
+    }
+
+    /// Stops a run: one queued before it runs, one running as it is. What
+    /// the server then says of it: a running one is `stopping` until its
+    /// LibreLane has ended.
+    pub fn stop(&self, id: &str) -> Result<Value, String> {
+        self.json(
+            "POST",
+            &format!("/api/runs/{}/stop", escape(id, false)),
+            b"{}",
+        )
+    }
+
+    /// A run made again of a run's job: `changes` as the server takes them,
+    /// `{"config": {KEY: value or null}, "name", "pdk", "timeout_s"}`. Its
+    /// id.
+    pub fn again(&self, id: &str, changes: &Value) -> Result<String, String> {
+        let reply = self.json(
+            "POST",
+            &format!("/api/runs/{}/again", escape(id, false)),
+            changes.to_string().as_bytes(),
+        )?;
+        reply
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("no id in {reply}"))
+    }
+
+    /// LibreLane's settings, as the server's LibreLane has them: each its
+    /// `name`, `type`, `default`, `units`, `pdk`, `steps` and
+    /// `description`.
+    pub fn variables(&self) -> Result<Vec<Value>, String> {
+        match self.json("GET", "/api/variables", &[])? {
+            Value::Array(list) => Ok(list),
+            other => Err(format!("/api/variables: not a list: {other}")),
+        }
     }
 
     /// Deletes a finished run.

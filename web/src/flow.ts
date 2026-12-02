@@ -76,6 +76,50 @@ export interface Job {
   files: Record<string, string>;
   config: Record<string, unknown>;
   pdk?: string;
+  /// How long it may take, in seconds, if not the server's own limit.
+  timeout_s?: number;
+}
+
+/// One of LibreLane's settings, as the server's LibreLane has it.
+export interface Variable {
+  name: string;
+  type: string;
+  default: unknown;
+  units: string | null;
+  /// Given by the PDK, unless set.
+  pdk: boolean;
+  /// The steps of the flow that take it; none for the flow's own.
+  steps: string[];
+  description: string;
+}
+
+/// What a run's changes are when it is made again: the settings given
+/// (`null` takes one away), its name, PDK and time limit.
+export interface Changes {
+  config?: Record<string, unknown>;
+  name?: string | null;
+  pdk?: string | null;
+  timeout_s?: number | null;
+}
+
+/// The settings that are not LibreLane's, by name.
+export function unknownSettings(config: Record<string, unknown>, variables: Variable[]): string[] {
+  if (variables.length === 0) return [];
+  const known = new Set(variables.map((variable) => variable.name));
+  return Object.keys(config).filter((key) => !known.has(key));
+}
+
+/// The changes that make `before` into `after`: what is set anew or
+/// otherwise, and `null` for what is taken away.
+export function changesOf(before: Record<string, unknown>, after: Record<string, unknown>): Record<string, unknown> {
+  const changes: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(after)) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(value)) changes[key] = value;
+  }
+  for (const key of Object.keys(before)) {
+    if (!(key in after)) changes[key] = null;
+  }
+  return changes;
 }
 
 /// A path of a run as it stands in a URL: each part escaped, the slashes kept.
@@ -139,6 +183,24 @@ export class FlowServer {
     const reply = await this.json<{ id?: string }>("/api/runs", { method: "POST", body: JSON.stringify(job) });
     if (!reply.id) throw new Error("the server gave the run no id");
     return reply.id;
+  }
+
+  /// Stops a run: one queued before it runs, one running where it is
+  /// (it is `stopping` until LibreLane has ended).
+  stop(id: string): Promise<RunStatus & { stopping?: boolean }> {
+    return this.json(`/api/runs/${encodeURIComponent(id)}/stop`, { method: "POST", body: "{}" });
+  }
+
+  /// A run made again of a run's job, with these changes; its id.
+  async again(id: string, changes: Changes): Promise<string> {
+    const reply = await this.json<{ id?: string }>(`/api/runs/${encodeURIComponent(id)}/again`, { method: "POST", body: JSON.stringify(changes) });
+    if (!reply.id) throw new Error("the server gave the run no id");
+    return reply.id;
+  }
+
+  /// LibreLane's settings, as the server's LibreLane has them.
+  variables(): Promise<Variable[]> {
+    return this.json<Variable[]>("/api/variables");
   }
 
   status(id: string): Promise<RunStatus> {
@@ -324,7 +386,8 @@ export function jobOf(text: string): Job {
   }
   const config = value.config ?? {};
   if (typeof config !== "object" || Array.isArray(config)) throw new Error("its config is not an object");
-  return { design_name: String(value.design_name ?? ""), name: value.name ? String(value.name) : undefined, files, config, pdk: value.pdk ? String(value.pdk) : undefined };
+  const timeout = typeof value.timeout_s === "number" ? value.timeout_s : undefined;
+  return { design_name: String(value.design_name ?? ""), name: value.name ? String(value.name) : undefined, files, config, pdk: value.pdk ? String(value.pdk) : undefined, timeout_s: timeout };
 }
 
 /// What is wrong with a run before it is sent, as the server would say it.

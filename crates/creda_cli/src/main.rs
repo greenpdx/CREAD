@@ -418,7 +418,34 @@ enum FlowCommand {
         /// Print only the flow's steps, not all of its log.
         #[arg(long)]
         quiet: bool,
+        /// How long it may take, in seconds, if not the server's limit.
+        #[arg(long)]
+        timeout: Option<u64>,
     },
+    /// Stop a run: one waiting before it runs, one running where it is.
+    Stop { id: String },
+    /// Run a run again: the same sources and settings, with settings
+    /// changed (`--set`) and taken away (`--unset`); followed and its
+    /// results taken as `run` does.
+    Again {
+        id: String,
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        #[arg(long = "unset", value_name = "KEY")]
+        unset: Vec<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long, default_value = "runs")]
+        out: PathBuf,
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// LibreLane's settings, as the server's LibreLane has them: each its
+    /// default and units, and what it is for. Those with this in their
+    /// name or description, if given.
+    Variables { matching: Option<String> },
     /// List the server's runs, newest first.
     Runs {
         #[arg(long)]
@@ -597,6 +624,7 @@ fn main() -> ExitCode {
                     name,
                     out,
                     quiet,
+                    timeout,
                 } => {
                     let request = flow::Request {
                         job_file: job,
@@ -605,8 +633,33 @@ fn main() -> ExitCode {
                         set,
                         pdk,
                         name,
+                        timeout,
                     };
                     flow::run(&server, &request, &out, quiet)
+                }
+                FlowCommand::Stop { id } => flow::stop(&server, &id),
+                FlowCommand::Again {
+                    id,
+                    set,
+                    unset,
+                    name,
+                    timeout,
+                    out,
+                    quiet,
+                } => flow::again(
+                    &server,
+                    &id,
+                    &flow::Again {
+                        set,
+                        unset,
+                        name,
+                        timeout,
+                    },
+                    &out,
+                    quiet,
+                ),
+                FlowCommand::Variables { matching } => {
+                    flow::variables(&server, matching.as_deref())
                 }
                 FlowCommand::Runs {
                     design,

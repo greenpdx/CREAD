@@ -5,7 +5,7 @@
 // run started from here, its log followed as it comes.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { flow_verdict, zip_files } from "../pkg/creda_web.js";
-import { DEFAULT_SERVER, FlowServer, type Job, type Outputs, RUN_FILES, type RunFile, type RunStatus, finished, jobOf, jobProblems, levelOf, modulesIn, parseLenient, sizeOf, stepOf, topOf, treeRows } from "./flow";
+import { DEFAULT_SERVER, FlowServer, type Job, type Outputs, RUN_FILES, type RunFile, type RunStatus, finished, jobOf, jobProblems, levelOf, modulesIn, parseLenient, sizeOf, stepOf, topOf, treeRows, changesOf, unknownSettings, type Variable } from "./flow";
 import Layout from "./Layout.vue";
 import { download } from "./storage";
 
@@ -469,15 +469,76 @@ const fromTheProject = ref<Record<string, string>>({});
 const fromTheDesign = ref<{ top: string; verilog: string; clocks: string[] } | { error: string } | null>(null);
 const sending = ref(false);
 const sendProblem = ref("");
+/// How long the run may take, in hours; empty for the server's limit.
+const hours = ref("");
+/// The run this one is made again of, and its job as it was: sent as
+/// changes to it, while its files and top are as they were.
+const againOf = ref<{ id: string; job: Job } | null>(null);
 
 function newRun() {
   stopLog();
   picked.value = null;
   starting.value = true;
+  againOf.value = null;
   sendProblem.value = "";
   fromTheProject.value = props.projectVerilog?.() ?? {};
   fromTheDesign.value = props.projectDesign?.() ?? null;
+  void readVariables();
 }
+
+/// The run form filled with a run's job, to change and send again.
+async function runAgain() {
+  const run = picked.value;
+  if (!run) return;
+  await attempt(async () => {
+    const was = jobOf(new TextDecoder().decode(await server.value.file(run.id, "job.json")));
+    newRun();
+    againOf.value = { id: run.id, job: was };
+    jobFiles.value = was.files;
+    top.value = was.design_name;
+    topByHand.value = true;
+    runName.value = was.name ?? "";
+    pdk.value = was.pdk ?? "sky130A";
+    configText.value = JSON.stringify(was.config, null, 2);
+    hours.value = was.timeout_s ? String(+(was.timeout_s / 3600).toFixed(2)) : "";
+    rejected.value = [];
+  });
+}
+
+/// Stops the run picked, once asked if it should.
+async function stopRun() {
+  const run = picked.value;
+  if (!run || finished(run.status)) return;
+  if (!confirm(`Stop run ${run.id}${run.name ? ` (${run.name})` : ""}? What it has done so far is kept.`)) return;
+  await attempt(async () => {
+    const said = await server.value.stop(run.id);
+    picked.value = { ...run, ...said };
+    await settle(run.id);
+  });
+}
+
+// ---- LibreLane's settings, to look one up and add it ----
+
+const variables = shallowRef<Variable[]>([]);
+const settingName = ref("");
+const setting = computed(() => variables.value.find((variable) => variable.name === settingName.value.trim()) ?? null);
+async function readVariables() {
+  if (variables.value.length > 0) return;
+  try {
+    variables.value = await server.value.variables();
+  } catch {
+    // A server that does not list them: no help, nothing checked.
+  }
+}
+/// The setting looked up, added to the config with its default.
+function addSetting() {
+  const found = setting.value;
+  const settings = config.value.value;
+  if (!found || !settings) return;
+  configText.value = JSON.stringify({ ...settings, [found.name]: settings[found.name] ?? found.default ?? "" }, null, 2);
+  settingName.value = "";
+}
+const unknown = computed(() => unknownSettings(config.value.value ?? {}, variables.value));
 
 /// The design on the sheet, all of it as Verilog: its top the top, and
 /// its clock the flow's clock if the config has none.
@@ -512,8 +573,20 @@ const job = computed((): Job => ({
   files: jobFiles.value,
   config: config.value.value ?? {},
   pdk: pdk.value.trim() || undefined,
+  timeout_s: limit.value ?? undefined,
 }));
-const sendProblems = computed(() => [...(config.value.error ? [config.value.error] : []), ...jobProblems(job.value)]);
+/// The time limit in seconds, if one is given; how it is wrong if it is.
+const limit = computed((): number | null => {
+  const text = hours.value.trim();
+  if (!text) return null;
+  const value = Number(text);
+  return Number.isFinite(value) && value > 0 ? Math.round(value * 3600) : NaN;
+});
+const sendProblems = computed(() => [
+  ...(config.value.error ? [config.value.error] : []),
+  ...(Number.isNaN(limit.value) ? ["the time limit is a number of hours, more than 0"] : []),
+  ...jobProblems(job.value),
+]);
 const bytesOf = (text: string) => new TextEncoder().encode(text).length;
 const modulesOffered = computed(() => Object.values(jobFiles.value).flatMap(modulesIn));
 
@@ -551,6 +624,7 @@ async function loadJob(event: Event) {
     runName.value = loaded.name ?? "";
     pdk.value = loaded.pdk ?? "sky130A";
     configText.value = JSON.stringify(loaded.config, null, 2);
+    hours.value = loaded.timeout_s ? String(+(loaded.timeout_s / 3600).toFixed(2)) : "";
     rejected.value = [];
     sendProblem.value = "";
   } catch (error) {
@@ -564,7 +638,18 @@ async function startRun() {
   sending.value = true;
   sendProblem.value = "";
   try {
-    const id = await server.value.submit(job.value);
+    // Made again of a run whose files and top are as they were: sent as
+    // the changes to its job, the server keeping what it was made of.
+    const was = againOf.value;
+    const same = was && was.job.design_name === job.value.design_name && JSON.stringify(was.job.files) === JSON.stringify(job.value.files);
+    const id = same
+      ? await server.value.again(was.id, {
+          config: changesOf(was.job.config, job.value.config),
+          name: job.value.name ?? null,
+          pdk: job.value.pdk ?? null,
+          timeout_s: job.value.timeout_s ?? null,
+        })
+      : await server.value.submit(job.value);
     keep(CONFIG_KEY, configText.value);
     await refresh();
     const run = runs.value.find((each) => each.id === id) ?? (await server.value.status(id));
@@ -631,7 +716,7 @@ onBeforeUnmount(() => {
 
     <section v-if="starting" id="flow-start" class="pane">
       <div class="row">
-        <h2>New run</h2>
+        <h2>{{ againOf ? `Run ${againOf.id} again` : "New run" }}</h2>
         <span class="spacer" />
         <button id="flow-start-cancel" type="button" @click="starting = false">Cancel</button>
       </div>
@@ -663,10 +748,20 @@ onBeforeUnmount(() => {
         <datalist id="flow-modules"><option v-for="name in modulesOffered" :key="name" :value="name" /></datalist>
         <label>Name <input id="flow-name" v-model="runName" maxlength="100" placeholder="to find the run by, if wanted" /></label>
         <label>PDK <input id="flow-pdk" v-model="pdk" spellcheck="false" /></label>
+        <label title="How long it may take before the server stops it; empty for the server's own limit">Time limit <input id="flow-timeout" v-model="hours" inputmode="decimal" placeholder="the server's" /> hours</label>
       </div>
       <h3>Config</h3>
       <p class="dim">LibreLane's settings as JSON: <code>CLOCK_PORT</code> (left out, for a design with no clock), <code>CLOCK_PERIOD</code> in ns, <code>FP_SIZING</code> and <code>DIE_AREA</code> in µm, and the rest. The server sets <code>DESIGN_NAME</code> and <code>VERILOG_FILES</code>.</p>
       <textarea id="flow-config" v-model="configText" rows="8" spellcheck="false" />
+      <div v-if="variables.length" id="flow-settings" class="row">
+        <label>Setting <input id="flow-setting" v-model="settingName" list="flow-variables" spellcheck="false" :placeholder="`one of LibreLane's ${variables.length}`" @keydown.enter.prevent="addSetting" /></label>
+        <datalist id="flow-variables"><option v-for="variable in variables" :key="variable.name" :value="variable.name" /></datalist>
+        <button id="flow-setting-add" type="button" :disabled="!setting || !config.value" title="Add it to the config, with its default" @click="addSetting">Add</button>
+      </div>
+      <p v-if="setting" id="flow-setting-about" class="dim">
+        <code>{{ setting.name }}</code> · {{ setting.type }}<template v-if="setting.units"> · {{ setting.units }}</template><template v-if="setting.default !== null"> · default {{ JSON.stringify(setting.default) }}</template><template v-if="setting.pdk"> · given by the PDK</template>: {{ setting.description }}
+      </p>
+      <p v-if="unknown.length" id="flow-unknown" class="bad">Not one of LibreLane's settings: {{ unknown.join(", ") }}</p>
       <ul v-if="sendProblems.length" id="flow-job-problems" class="bad">
         <li v-for="said in sendProblems" :key="said">{{ said }}</li>
       </ul>
@@ -683,6 +778,8 @@ onBeforeUnmount(() => {
         <nav id="flow-tabs">
           <button v-for="name in ['summary', 'log', 'files', 'layout'] as const" :key="name" type="button" :data-tab="name" :class="{ on: tab === name }" @click="tab = name">{{ name[0].toUpperCase() + name.slice(1) }}</button>
         </nav>
+        <button v-if="!finished(picked.status)" id="flow-stop" type="button" title="Stop this run: one waiting before it runs, one running where it is" @click="stopRun">Stop</button>
+        <button id="flow-again" type="button" title="Run it again: its files and settings in the run form, to change and send" @click="runAgain">Run again</button>
         <button id="flow-delete" type="button" :disabled="!finished(picked.status)" title="Delete this run from the server" @click="removeRun">Delete</button>
       </div>
 

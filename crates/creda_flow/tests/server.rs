@@ -166,6 +166,23 @@ fn adder(method: &str, path: &str) -> Vec<u8> {
         // The status in two chunks, as a server may send it.
         ("GET", "/api/runs/0123456789ab") => chunked("", STATUS, 30),
         ("DELETE", "/api/runs/0123456789ab") => json("200 OK", "{\"deleted\": \"0123456789ab\"}"),
+        // Stopped: one running is stopping, one waiting is stopped; one
+        // ended is refused.
+        ("POST", "/api/runs/0123456789ab/stop") => json(
+            "202 Accepted",
+            "{\"id\": \"0123456789ab\", \"status\": \"running\", \"stopping\": true}",
+        ),
+        ("POST", "/api/runs/ended0000000/stop") => {
+            json("409 Conflict", "{\"error\": \"run is succeeded\"}")
+        }
+        ("POST", "/api/runs/0123456789ab/again") => json(
+            "201 Created",
+            "{\"id\": \"fedcba987654\", \"status\": \"queued\", \"again_of\": \"0123456789ab\"}",
+        ),
+        ("GET", "/api/variables") => json(
+            "200 OK",
+            "[{\"name\": \"CLOCK_PERIOD\", \"type\": \"decimal.Decimal\", \"default\": 10.0, \"units\": \"ns\", \"description\": \"The clock period for the design.\"}]",
+        ),
         ("DELETE", "/api/runs/running00000") => {
             json("409 Conflict", "{\"error\": \"run is still running\"}")
         }
@@ -416,4 +433,61 @@ fn files_taken_back_stay_in_their_folder() {
         data: vec![],
     }];
     assert!(creda_flow::unpack(&bad, &dir).is_err());
+}
+
+#[test]
+fn a_run_is_stopped_and_made_again_and_the_settings_listed() {
+    let (client, seen) = stand_in(adder);
+    let stopping = client.stop("0123456789ab").unwrap();
+    assert_eq!(stopping["stopping"], true);
+    assert_eq!(
+        client.stop("ended0000000").unwrap_err(),
+        "/api/runs/ended0000000/stop: 409 run is succeeded"
+    );
+    let changes = serde_json::json!({"config": {"CLOCK_PERIOD": 40, "FP_CORE_UTIL": null}, "timeout_s": 14400});
+    assert_eq!(
+        client.again("0123456789ab", &changes).unwrap(),
+        "fedcba987654"
+    );
+    let variables = client.variables().unwrap();
+    assert_eq!(
+        (variables.len(), variables[0]["name"].as_str()),
+        (1, Some("CLOCK_PERIOD"))
+    );
+    // What was sent: a body for each, the changes as given.
+    let seen = seen.lock().unwrap();
+    let sent = |line: &str| {
+        seen.iter()
+            .find(|(each, _)| each == line)
+            .map(|(_, body)| body.clone())
+    };
+    assert_eq!(
+        sent("POST /api/runs/0123456789ab/stop").as_deref(),
+        Some("{}")
+    );
+    let again: serde_json::Value =
+        serde_json::from_str(&sent("POST /api/runs/0123456789ab/again").unwrap()).unwrap();
+    assert_eq!(again, changes);
+}
+
+#[test]
+fn a_run_sent_with_a_time_limit_says_it() {
+    let (client, seen) = stand_in(adder);
+    let job = Job {
+        design_name: "top".into(),
+        files: [("top.v".to_owned(), "module top; endmodule".to_owned())].into(),
+        timeout_s: Some(14400),
+        ..Job::default()
+    };
+    client.submit(&job).unwrap();
+    let seen = seen.lock().unwrap();
+    let body: serde_json::Value = serde_json::from_str(
+        &seen
+            .iter()
+            .find(|(line, _)| line == "POST /api/runs")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    assert_eq!(body["timeout_s"], 14400);
 }
