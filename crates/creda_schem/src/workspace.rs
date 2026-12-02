@@ -557,6 +557,135 @@ impl Workspace {
         done.unwrap_or(false)
     }
 
+    /// The top module's probes made what a testbench's `$dumpvars` named,
+    /// in place of those it had, as one step to undo: each a number of
+    /// levels (0 for every one) from a place, by the names of the
+    /// instances on the way to it from the top (empty for the top), or a
+    /// port or net by its way. Every port and then every net of each
+    /// drawn module in reach; a Verilog block has none inside to probe.
+    /// At most `most`. Gives how many there are and how many were left
+    /// out; or why a place is none.
+    pub fn probe_dumps(
+        &mut self,
+        dumps: &[(u32, String)],
+        most: usize,
+    ) -> Result<(usize, usize), String> {
+        let project = self.project();
+        let top = self.top.clone();
+        let mut found: Vec<(Vec<Id>, Id)> = Vec::new();
+        fn every(
+            project: &Project,
+            module: &Module,
+            via: &[Id],
+            left: u32,
+            found: &mut Vec<(Vec<Id>, Id)>,
+        ) {
+            for id in module
+                .ports
+                .iter()
+                .map(|port| &port.id)
+                .chain(module.nets.iter().map(|net| &net.id))
+            {
+                let one = (via.to_vec(), id.clone());
+                if !found.contains(&one) {
+                    found.push(one);
+                }
+            }
+            if left == 1 {
+                return;
+            }
+            for instance in &module.instances {
+                if let Some(inner) = project.modules.get(&instance.of) {
+                    let mut deeper = via.to_vec();
+                    deeper.push(instance.id.clone());
+                    every(project, inner, &deeper, left.saturating_sub(1), found);
+                }
+            }
+        }
+        for (levels, from) in dumps {
+            let mut module = &project.modules[&top];
+            let mut via: Vec<Id> = Vec::new();
+            let steps: Vec<&str> = from.split('.').filter(|step| !step.is_empty()).collect();
+            let mut signal = None;
+            for (at, step) in steps.iter().enumerate() {
+                if let Some(instance) = module.instances.iter().find(|each| each.name == *step) {
+                    match project.modules.get(&instance.of) {
+                        Some(inner) => {
+                            via.push(instance.id.clone());
+                            module = inner;
+                            continue;
+                        }
+                        None => {
+                            return Err(format!(
+                                "`{from}` is inside `{}`, which is Verilog, not a drawing: nothing in it can be probed",
+                                instance.name
+                            ));
+                        }
+                    }
+                }
+                let named = module
+                    .ports
+                    .iter()
+                    .map(|port| (&port.name, &port.id))
+                    .chain(module.nets.iter().map(|net| (&net.name, &net.id)))
+                    .find(|(name, _)| *name == step);
+                match named {
+                    Some((_, id)) if at + 1 == steps.len() => signal = Some(id.clone()),
+                    _ => return Err(format!("the design has no `{from}` to probe")),
+                }
+            }
+            match signal {
+                Some(id) => {
+                    let one = (via, id);
+                    if !found.contains(&one) {
+                        found.push(one);
+                    }
+                }
+                None => every(&project, module, &via, *levels, &mut found),
+            }
+        }
+        let left_out = found.len().saturating_sub(most);
+        found.truncate(most);
+        let count = found.len();
+        let done = self.edit_in(&top, |editor| {
+            let mut group: Vec<Command> = editor
+                .module()
+                .probes
+                .iter()
+                .map(|probe| Command::RemoveProbe {
+                    id: probe.id.clone(),
+                })
+                .collect();
+            let mut ids: Vec<Id> = Vec::new();
+            for (index, (via, of)) in found.into_iter().enumerate() {
+                let id = loop {
+                    let id = editor.fresh('b');
+                    if !ids.contains(&id) {
+                        break id;
+                    }
+                };
+                ids.push(id.clone());
+                group.push(Command::AddProbe {
+                    index,
+                    probe: Probe {
+                        id,
+                        of,
+                        radix: Radix::default(),
+                        via,
+                    },
+                });
+            }
+            group.is_empty() || editor.run(&group)
+        });
+        match done {
+            Some(true) => Ok((count, left_out)),
+            _ => Err(self
+                .message
+                .clone()
+                .unwrap_or_else(|| "the probes could not be set".into())),
+        }
+    }
+
     /// How the probe on a port or net here writes its value, by name,
     /// or `none`: what the properties show for it.
     pub fn probe_field(&self, signal: &str) -> &'static str {

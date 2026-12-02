@@ -74,6 +74,9 @@ export interface BenchRun {
   failures: { time: number; line: number; message: string }[];
   finished: boolean;
   dumpfile: string | null;
+  /// What `$dumpvars` named: how many levels (0 for all) from which
+  /// place, by the names of the instances on the way ("" for the top).
+  dumps: [number, string][];
   time: number;
 }
 

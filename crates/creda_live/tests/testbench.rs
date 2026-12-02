@@ -333,6 +333,72 @@ fn memories_inside_the_design_are_loaded_and_read_by_the_way_to_them() {
 }
 
 #[test]
+fn a_wire_declared_with_a_value_reads_inside_the_design() {
+    // Declared before the design is placed, as people put their watch
+    // wires at the top: what is inside is read through them, as Icarus
+    // reads it. Icarus printed these lines.
+    let text = "module testbench();\n\
+                reg clk = 0, we = 0;\n\
+                reg [1:0] waddr = 0, raddr = 0;\n\
+                reg [7:0] wdata = 0;\n\
+                wire [7:0] first, second;\n\
+                wire [7:0] a_out = dut.a.rdata;\n\
+                wire [7:0] b_word = dut.b.mem[1];\n\
+                always #5 clk = ~clk;\n\
+                vblock dut (.clk(clk), .we(we), .waddr(waddr), .wdata(wdata), .raddr(raddr), .first(first), .second(second));\n\
+                initial begin\n\
+                \x20 we = 1; waddr = 1; wdata = 8'h3c; raddr = 1;\n\
+                \x20 @(posedge clk); #1 we = 0;\n\
+                \x20 @(posedge clk); #1;\n\
+                \x20 $display(\"%0t: %h %h\", $time, a_out, b_word);\n\
+                \x20 $finish;\n\
+                end\n\
+                endmodule\n";
+    let played = run("vblock", text);
+    assert_eq!(played.log(), "16: 3c c3\n");
+    assert!(
+        played.failures.is_empty() && played.finished,
+        "{:?}",
+        played.failures
+    );
+}
+
+#[test]
+fn what_dumpvars_names_is_kept_with_the_run() {
+    use creda_live::testbench::Dump;
+    let text = "module testbench();\n\
+                reg clk = 0, we = 0;\n\
+                reg [1:0] waddr = 0, raddr = 0;\n\
+                reg [7:0] wdata = 0;\n\
+                wire [7:0] first, second;\n\
+                vblock dut (.clk(clk), .we(we), .waddr(waddr), .wdata(wdata), .raddr(raddr), .first(first), .second(second));\n\
+                initial begin\n\
+                \x20 $dumpfile(\"vblock.vcd\");\n\
+                \x20 $dumpvars;\n\
+                \x20 $dumpvars(1, dut);\n\
+                \x20 $dumpvars(0, dut.a, clk, testbench);\n\
+                \x20 #10 $finish;\n\
+                end\n\
+                endmodule\n";
+    let played = run("vblock", text);
+    let dump = |levels: u32, from: Option<&str>| Dump {
+        levels,
+        from: from.map(str::to_owned),
+    };
+    // A variable of the testbench names nothing of the design.
+    assert_eq!(
+        played.dumps,
+        [
+            dump(0, None),
+            dump(1, Some("")),
+            dump(0, Some("a")),
+            dump(0, None)
+        ]
+    );
+    assert_eq!(played.dumpfile.as_deref(), Some("vblock.vcd"));
+}
+
+#[test]
 fn bits_of_a_word_of_an_array_are_given_values() {
     // As a model of a byte-wide memory writes them; Icarus printed these.
     let text = "module testbench();\n\

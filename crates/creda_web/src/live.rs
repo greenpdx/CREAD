@@ -104,6 +104,18 @@ impl Live {
             "failures": failures,
             "finished": run.finished,
             "dumpfile": run.dumpfile,
+            // What `$dumpvars` named, as places in the design: each how
+            // many levels (0 for all) from where, by the names of the
+            // instances on the way (empty for the top). The testbench's
+            // own first level is itself, the design's its next.
+            "dumps": run.dumps.iter().filter_map(|dump| match &dump.from {
+                Some(from) => Some(json!([dump.levels, from])),
+                None => match dump.levels {
+                    0 => Some(json!([0, ""])),
+                    1 => None,
+                    levels => Some(json!([levels - 1, ""])),
+                },
+            }).collect::<Vec<_>>(),
             "time": run.session.time(),
         });
         self.session = run.session;

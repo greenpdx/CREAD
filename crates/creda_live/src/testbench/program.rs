@@ -160,10 +160,24 @@ pub enum Op {
     Trigger(usize),
     /// `$dumpfile`: the name, as written or in a variable.
     DumpFile(DArg),
+    /// `$dumpvars`: what to dump, each as how many levels down (0 for
+    /// all) from where; see [`Dump`].
+    DumpVars(Vec<Dump>),
     /// A step that does nothing, said once: `$dumpvars`, `$timeformat`.
     Nothing,
     /// The end of an `initial`; an `always` jumps back to its start.
     End,
+}
+
+/// What a `$dumpvars` names: so many levels (0 for every one) from a
+/// place in the design, by the names of the instances on the way to it
+/// from the one the testbench places (empty for that one), or one of its
+/// signals by its way; or from the testbench itself, whose first level is
+/// its own and the design's next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dump {
+    pub levels: u32,
+    pub from: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +260,10 @@ struct Compiler<'a> {
     sub_scopes: HashMap<usize, HashMap<String, Sym>>,
     /// How many statements give each variable a value.
     assigned: HashMap<String, usize>,
+    /// Wires given a value where they are declared, made once the design
+    /// is placed: what they are given may be of it (`wire [31:0] pc =
+    /// dut.cpu.pc;`).
+    wire_inits: Vec<(usize, ast::Expr)>,
 }
 
 /// Makes a program of the testbench module `module` in `source`.
@@ -267,6 +285,7 @@ pub fn compile(source: &ast::Source, design: &Design) -> Result<Program, Vec<Pro
         scopes: vec![HashMap::new()],
         params: Vec::new(),
         instance: None,
+        wire_inits: Vec::new(),
         loops: Vec::new(),
         problems: Vec::new(),
         sub_scopes: HashMap::new(),
@@ -446,6 +465,13 @@ impl Compiler<'_> {
         {
             if let Err(problem) = self.item(item) {
                 self.fail(problem);
+            }
+        }
+        // Wires' values where they are declared, the design now placed.
+        for (slot, init) in std::mem::take(&mut self.wire_inits) {
+            match self.expr(&init) {
+                Ok(node) => self.program.vars[slot].kind = VarKind::Wire(Some(node)),
+                Err(problem) => self.fail(problem),
             }
         }
         for item in module
@@ -633,8 +659,14 @@ impl Compiler<'_> {
                         return problem(span, "an array of wires is not taken in a testbench");
                     }
                     if let Some(init) = &one.init {
-                        let node = self.expr(init)?;
-                        self.program.vars[slot].kind = VarKind::Wire(Some(node));
+                        // Before the design is placed, its value waits for
+                        // it; after, inside a block, it is made here.
+                        if self.instance.is_none() {
+                            self.wire_inits.push((slot, init.clone()));
+                        } else {
+                            let node = self.expr(init)?;
+                            self.program.vars[slot].kind = VarKind::Wire(Some(node));
+                        }
                     }
                     self.declare(&one.name, Sym::Var(slot));
                 }
@@ -1499,8 +1531,12 @@ impl Compiler<'_> {
                         };
                         self.emit(Op::DumpFile(file), span);
                     }
-                    "$dumpvars" | "$dumpoff" | "$dumpon" | "$dumpall" | "$dumpflush"
-                    | "$timeformat" | "$monitoron" | "$monitoroff" => {
+                    "$dumpvars" => {
+                        let dumps = self.dumps(&args, span)?;
+                        self.emit(Op::DumpVars(dumps), span);
+                    }
+                    "$dumpoff" | "$dumpon" | "$dumpall" | "$dumpflush" | "$timeformat"
+                    | "$monitoron" | "$monitoroff" => {
                         self.emit(Op::Nothing, span);
                     }
                     "$value$plusargs" | "$test$plusargs" | "$random" | "$urandom" => {
@@ -1713,6 +1749,55 @@ impl Compiler<'_> {
             width,
             signed,
         })
+    }
+
+    /// What a `$dumpvars` names: its levels, then each place. With no
+    /// place, the testbench; a place not of the design (a variable of
+    /// the testbench) names nothing of it.
+    fn dumps(&mut self, args: &[Option<ast::Expr>], span: Span) -> Made<Vec<Dump>> {
+        let Some((first, places)) = args.split_first() else {
+            return Ok(vec![Dump {
+                levels: 0,
+                from: None,
+            }]);
+        };
+        let levels = match first {
+            Some(first) => self.constant(first)?,
+            None => 0,
+        };
+        let levels = u32::try_from(levels).map_err(|_| Problem {
+            span,
+            message: "`$dumpvars` takes a number of levels, 0 or more".into(),
+        })?;
+        if places.is_empty() {
+            return Ok(vec![Dump { levels, from: None }]);
+        }
+        let mut dumps = Vec::new();
+        for place in places.iter().flatten() {
+            match &place.kind {
+                ExprKind::Name(name) if Some(name) == self.instance.as_ref() => dumps.push(Dump {
+                    levels,
+                    from: Some(String::new()),
+                }),
+                ExprKind::Name(name) if *name == self.program.module => {
+                    dumps.push(Dump { levels, from: None })
+                }
+                ExprKind::Member(..) => match self.dut_path(place) {
+                    Some(path) => dumps.push(Dump {
+                        levels,
+                        from: Some(path),
+                    }),
+                    None => {
+                        return problem(
+                            place.span,
+                            "a place to dump is of the design placed, by its instance's name",
+                        );
+                    }
+                },
+                _ => {}
+            }
+        }
+        Ok(dumps)
     }
 
     /// A design's signal named by the way to it: `dut.inner.x`.

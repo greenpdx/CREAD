@@ -787,6 +787,18 @@ async function runBench(name: string, text: string) {
     running.value = false;
     const { run, state } = await simulator.testbench(name, text, BENCH_LIMIT);
     benchResult.value = { run };
+    // What `$dumpvars` named, the waveform's probes in place of those
+    // there were.
+    if (run.dumps.length > 0 && project) {
+      try {
+        const made = JSON.parse(project.probe_dumps(JSON.stringify(run.dumps))) as { probes: number; left_out: number };
+        wave?.set_probes(project.probes());
+        dirty.value = project.dirty();
+        say(`$dumpvars: ${made.probes} probes${made.left_out > 0 ? `, ${made.left_out} more left out` : ""}`);
+      } catch (error) {
+        say(`$dumpvars: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    }
     wave?.clear_cursor();
     wave?.fit();
     show(state);

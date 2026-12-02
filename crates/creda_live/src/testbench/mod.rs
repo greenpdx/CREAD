@@ -29,6 +29,8 @@ mod format;
 mod machine;
 mod program;
 
+pub use program::Dump;
+
 use std::collections::HashMap;
 
 use creda_schem::Project;
@@ -88,6 +90,8 @@ pub struct Run {
     pub finished: bool,
     /// The file `$dumpfile` named, if it did.
     pub dumpfile: Option<String>,
+    /// What each `$dumpvars` named, in order: the waveform's probes.
+    pub dumps: Vec<Dump>,
     /// The testbench module's name.
     pub module: String,
 }
@@ -237,6 +241,7 @@ pub fn play(
         failures: machine.failures,
         finished: machine.finished,
         dumpfile: machine.dumpfile,
+        dumps: machine.dumps,
         module,
     })
 }

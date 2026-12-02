@@ -398,6 +398,10 @@ pub fn read_files(
     Ok((project, project_file.1.clone(), modules, kept))
 }
 
+/// The most probes a testbench's `$dumpvars` makes: more is more rows
+/// than a waveform is read by.
+const MOST_DUMPED: usize = 200;
+
 #[wasm_bindgen]
 pub struct Project {
     /// The modules, each in its editor, and what has been done to them.
@@ -1565,6 +1569,19 @@ impl Project {
             })
             .collect();
         Value::from(list).to_string()
+    }
+
+    /// The top module's probes made what a testbench's `$dumpvars`
+    /// named, as one step to undo: JSON, `[[levels, place]]` as a run
+    /// gives them. Gives `{"probes": n, "left_out": m}`; or why not.
+    pub fn probe_dumps(&mut self, dumps: &str) -> Result<String, JsError> {
+        let dumps: Vec<(u32, String)> =
+            serde_json::from_str(dumps).map_err(|error| JsError::new(&error.to_string()))?;
+        let (probes, left_out) = self
+            .work
+            .probe_dumps(&dumps, MOST_DUMPED)
+            .map_err(|error| JsError::new(&error))?;
+        Ok(json!({"probes": probes, "left_out": left_out}).to_string())
     }
 
     /// Moves a probe of the top module to a place in the order of the

@@ -989,3 +989,62 @@ fn copied_in_one_module_and_pasted_in_another() {
     work.undo();
     assert_eq!(work.editor().module().instances.len(), before);
 }
+
+#[test]
+fn what_dumpvars_names_is_probed_in_place_of_what_was() {
+    let mut work = open(&levels());
+    let names = |work: &Workspace| work.rows().into_iter().map(|row| row.2).collect::<Vec<_>>();
+    // One by hand first.
+    work.go(&ids(&["u_big"])).unwrap();
+    assert!(work.set_probe("p_q", "decimal"));
+    assert_eq!(names(&work), ["big.q"]);
+    // The top alone: its ports, then its nets.
+    assert_eq!(work.probe_dumps(&[(1, String::new())], 200), Ok((10, 0)));
+    assert_eq!(
+        names(&work),
+        [
+            "clk", "rst", "d", "sub", "wide", "narrow", "both", "low", "zero4", "zero8"
+        ]
+    );
+    // Undone in one: the one by hand back.
+    assert!(work.undo());
+    assert_eq!(names(&work), ["big.q"]);
+    // Every level: the top, each `acc` (6 ports, 2 nets) and the `step`
+    // in each (4 and 2); two down, the steps left out.
+    assert_eq!(work.probe_dumps(&[(0, String::new())], 200), Ok((38, 0)));
+    assert_eq!(work.probe_dumps(&[(2, String::new())], 200), Ok((26, 0)));
+    // From one instance down, by the names on the way; one net by its way;
+    // twice named, once probed.
+    assert_eq!(
+        work.probe_dumps(
+            &[
+                (1, "big".into()),
+                (0, "big.calc.sum".into()),
+                (0, "big.calc.sum".into())
+            ],
+            200
+        ),
+        Ok((9, 0))
+    );
+    assert_eq!(
+        names(&work),
+        [
+            "big.clk",
+            "big.rst",
+            "big.d",
+            "big.sub",
+            "big.q",
+            "big.zero",
+            "big.any",
+            "big.next",
+            "big.calc.sum"
+        ]
+    );
+    // At most so many.
+    assert_eq!(work.probe_dumps(&[(0, String::new())], 30), Ok((30, 8)));
+    // A place the design has not.
+    assert_eq!(
+        work.probe_dumps(&[(0, "big.nothing".into())], 200),
+        Err("the design has no `big.nothing` to probe".to_owned())
+    );
+}

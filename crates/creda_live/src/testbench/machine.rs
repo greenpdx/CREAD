@@ -19,7 +19,7 @@ use creda_verilog::Sources;
 
 use super::eval::{Leaves, case_matches, eval, place};
 use super::format::{Arg, format};
-use super::program::{DArg, LVal, Node, Op, Program, VarKind, X};
+use super::program::{DArg, Dump, LVal, Node, Op, Program, VarKind, X};
 use super::{Entry, Failure};
 use crate::{Memory, Session};
 use creda_core::ops as bits;
@@ -74,6 +74,8 @@ pub struct Machine {
     pub failures: Vec<Failure>,
     pub finished: bool,
     pub dumpfile: Option<String>,
+    /// What each `$dumpvars` run named, in order.
+    pub dumps: Vec<Dump>,
     /// `$monitor`: what it shows, what its values were (but `$time`'s)
     /// when it last showed them, and where it is.
     monitor: Option<(Vec<DArg>, Option<Vec<Value>>, usize)>,
@@ -177,6 +179,7 @@ impl Machine {
             failures: Vec::new(),
             finished: false,
             dumpfile: None,
+            dumps: Vec::new(),
             monitor: None,
             strobes: Vec::new(),
             pushed: vec![None; inputs],
@@ -722,6 +725,10 @@ impl Machine {
                 Op::Trigger(slot) => {
                     let count = bits::add(&self.values[*slot][0], &Value::from_u64(64, 1));
                     self.values[*slot][0] = count;
+                    self.procs[at].pc += 1;
+                }
+                Op::DumpVars(dumps) => {
+                    self.dumps.extend(dumps.iter().cloned());
                     self.procs[at].pc += 1;
                 }
                 Op::DumpFile(name) => {
