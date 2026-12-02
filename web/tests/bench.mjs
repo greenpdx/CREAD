@@ -132,6 +132,37 @@ try {
   await page.click("#bench-toggle");
   await until(() => document.querySelector("#bench") !== null, null, "the panel open again");
 
+  // The panel's width dragged by its left edge, the waveform given or
+  // giving the room; remembered; a double-click back to its usual width.
+  const widths = () => page.evaluate(() => ["#bench", "#wave"].map((each) => Math.round(document.querySelector(each).getBoundingClientRect().width)));
+  const [usual, waveUsual] = await widths();
+  const edge = await page.locator("#bench-edge").boundingBox();
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + edge.width / 2 + 150, edge.y + 100, { steps: 5 });
+  await page.mouse.up();
+  await until(() => document.querySelector("#wave").getBoundingClientRect().width > 0, null, "laid out");
+  const [narrower, waveWider] = await widths();
+  expect("dragged right: the panel 150 narrower, the waveform 150 wider", [Math.abs(usual - narrower - 150) <= 2, Math.abs(waveWider - waveUsual - 150) <= 2], [true, true]);
+  expect("its width remembered", await page.evaluate(() => localStorage.getItem("creda-bench-width")), String(narrower));
+  await page.dblclick("#bench-edge");
+  expect("double-clicked: its usual width", (await widths())[0], usual);
+  expect("and nothing remembered", await page.evaluate(() => localStorage.getItem("creda-bench-width")), null);
+  // Folded to a strip: the waveform near the whole width, Run and the
+  // verdict kept on the strip; opened again as it was.
+  const textBefore = await page.inputValue("#bench-text");
+  await page.click("#bench-fold");
+  await until(() => document.querySelector("#bench")?.dataset.folded === "yes", null, "folded");
+  const [strip, waveFolded] = await widths();
+  expect("a strip, the waveform the rest", [strip < 50, waveFolded >= waveUsual + usual - 50], [true, true]);
+  expect("the verdict on the strip", await page.textContent("#bench-brief"), "✓");
+  await page.click("#bench-run");
+  await until(() => document.querySelector("#bench")?.dataset.state === "passed" && !document.querySelector("#bench-run").disabled, null, "run from the strip", 30000);
+  expect("run from the strip: passed", await page.textContent("#bench-brief"), "✓");
+  await page.click("#bench-unfold");
+  await until(() => document.querySelector("#bench")?.dataset.folded === "no", null, "opened again");
+  expect("opened again: its text and width as they were", [await page.inputValue("#bench-text"), (await widths())[0]], [textBefore, usual]);
+
   // A line of the log picked: the waveform's cursor at its time, the
   // sheet then, and its line in the editor.
   await page.click("#bench-log li >> nth=0");

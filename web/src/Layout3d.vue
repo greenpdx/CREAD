@@ -18,7 +18,10 @@ export interface Layer3 {
 const props = defineProps<{ solidOf: (index: number) => Promise<Float32Array>; layers: Layer3[]; shown: boolean[]; bounds: number[]; perMicron: number }>();
 
 const FOV = (40 * Math.PI) / 180;
-const state = ref<"loading" | "ready" | "no-webgl">("loading");
+const state = ref<"loading" | "ready" | "no-webgl" | "broken">("loading");
+// Why it is broken; and, while loading, how many layers are raised of how many.
+const problem = ref("");
+const raising = ref({ done: 0, of: 0 });
 const canvas = ref<HTMLCanvasElement | null>(null);
 const box = ref<HTMLElement | null>(null);
 const stretch = ref(4);
@@ -81,8 +84,17 @@ async function setUp() {
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "program");
   for (const name of ["centre", "perMicron", "bottom", "thickness", "stretch", "matrix", "colour", "light"]) uniforms[name] = gl.getUniformLocation(program, name);
   const point = gl.getAttribLocation(program, "point");
-  const raised = await Promise.all(props.layers.map((layer, index) => (layer.z === null || layer.polygons === 0 ? Promise.resolve(new Float32Array()) : props.solidOf(index))));
-  if (!gl) return;
+  const wanted = props.layers.map((layer) => layer.z !== null && layer.polygons > 0);
+  raising.value = { done: 0, of: wanted.filter(Boolean).length };
+  const raised = await Promise.all(
+    props.layers.map(async (_, index) => {
+      if (!wanted[index]) return new Float32Array();
+      const data = await props.solidOf(index);
+      raising.value = { ...raising.value, done: raising.value.done + 1 };
+      return data;
+    }),
+  );
+  if (!gl || state.value !== "loading") return;
   solids = raised.map((data) => {
     if (!data.length) return null;
     const vao = gl!.createVertexArray()!;
@@ -278,12 +290,17 @@ const said = computed(() => {
 
 let resize: ResizeObserver | null = null;
 onMounted(() => {
-  try {
-    setUp();
-  } catch (error) {
+  const broken = (error: unknown) => {
     console.error(error);
-    state.value = "no-webgl";
-  }
+    problem.value = error instanceof Error ? error.message : String(error);
+    state.value = "broken";
+  };
+  setUp().catch(broken);
+  // The GPU may give up on a big chip: said, not left blank.
+  canvas.value?.addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+    broken(new Error("the GPU dropped the 3D view: too much for it? Zoom the 2D view in, or hide layers, and open 3D again"));
+  });
   resize = new ResizeObserver(() => (fitted ? preset(fitted) : redraw()));
   if (box.value) resize.observe(box.value);
   redraw();
@@ -310,6 +327,8 @@ onBeforeUnmount(() => {
       <label><input id="flow-3d-ortho" v-model="ortho" type="checkbox" /> orthographic</label>
       <span class="spacer" />
       <span v-if="state === 'no-webgl'" class="bad">This browser has no WebGL2 to draw in 3D.</span>
+      <span v-else-if="state === 'broken'" id="flow-3d-problem" class="bad">3D failed: {{ problem }}</span>
+      <span v-else-if="state === 'loading'" id="flow-3d-loading" class="dim">Raising layers into solids: {{ raising.done }} of {{ raising.of }}…</span>
       <span v-else class="dim">{{ drawn.triangles }} triangles on {{ drawn.layers }} layers · drag to turn, right- or shift-drag to move, the wheel to zoom</span>
     </div>
     <div ref="box" class="canvas">

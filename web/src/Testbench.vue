@@ -45,6 +45,67 @@ const editor = ref<HTMLTextAreaElement | null>(null);
 const gutter = ref<HTMLElement | null>(null);
 const opener = ref<HTMLInputElement | null>(null);
 
+// The panel's width, dragged by its left edge, and whether it is folded
+// to a strip so the waveform has the width: both remembered in this
+// browser. No width: as wide as it is laid out to be.
+const WIDTH_KEY = "creda-bench-width";
+const FOLDED_KEY = "creda-bench-folded";
+const NARROWEST = 260;
+function remembered(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function remember(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // Not remembered; it holds for now.
+  }
+}
+const width = ref<number | null>(Number(remembered(WIDTH_KEY)) || null);
+const folded = ref(remembered(FOLDED_KEY) === "1");
+const panel = ref<HTMLElement | null>(null);
+function fold(to: boolean) {
+  folded.value = to;
+  remember(FOLDED_KEY, to ? "1" : null);
+}
+/// Its width as it may be: never so narrow its buttons wrap away, never
+/// so wide nothing is left beside it.
+const fitted = (wanted: number) => Math.round(Math.max(NARROWEST, Math.min(wanted, window.innerWidth - 240)));
+let dragFrom: { x: number; width: number } | null = null;
+function dragStart(event: PointerEvent) {
+  (event.target as Element).setPointerCapture(event.pointerId);
+  dragFrom = { x: event.clientX, width: panel.value?.getBoundingClientRect().width ?? NARROWEST };
+}
+function dragMove(event: PointerEvent) {
+  if (!dragFrom) return;
+  width.value = fitted(dragFrom.width + dragFrom.x - event.clientX);
+}
+function dragEnd() {
+  if (!dragFrom) return;
+  dragFrom = null;
+  remember(WIDTH_KEY, width.value === null ? null : String(width.value));
+}
+/// Back to the width it is laid out to be.
+function unsize() {
+  width.value = null;
+  remember(WIDTH_KEY, null);
+}
+const style = computed(() => (folded.value || width.value === null ? {} : { width: `${fitted(width.value)}px`, minWidth: "0", maxWidth: "none" }));
+/// The verdict in a word or two, for the strip.
+const brief = computed(() => {
+  if (state.value === "running") return "…";
+  if (!props.result) return "";
+  if ("error" in props.result) return "!";
+  if (state.value === "passed") return "✓";
+  const failed = props.result.run.failures.length;
+  return failed > 0 ? `✗ ${failed}` : "✗";
+});
+
 const lines = computed(() => text.value.split("\n").length);
 const badLines = computed(() => {
   const bad = new Map<number, string>();
@@ -207,13 +268,21 @@ onMounted(reload);
 </script>
 
 <template>
-  <section id="bench" :data-state="state" :data-name="name" :data-problems="problems.length" :data-marked="marked ?? ''">
+  <section v-if="folded" id="bench" ref="panel" class="folded" :data-state="state" :data-name="name" :data-problems="problems.length" data-folded="yes">
+    <button id="bench-unfold" type="button" title="Open the testbench panel again" @click="fold(false)">‹</button>
+    <button id="bench-run" type="button" class="go" :disabled="!name || busy || problems.length > 0" :title="`Run ${name}: play it from time zero`" @click="run">▶</button>
+    <span id="bench-brief" :class="state === 'passed' ? 'good' : state === 'idle' || state === 'running' ? 'dim' : 'bad'" :title="state">{{ brief }}</span>
+    <span class="name" :title="name">{{ name }}</span>
+  </section>
+  <section v-else id="bench" ref="panel" :style="style" :data-state="state" :data-name="name" :data-problems="problems.length" :data-marked="marked ?? ''" data-folded="no">
+    <div id="bench-edge" title="Drag to make the testbench wider or narrower; double-click for its usual width" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="dragEnd" @dblclick="unsize" />
     <div class="row">
       <h2>Testbench</h2>
       <select v-if="names.length > 0" id="bench-name" :value="name" title="The project's testbenches" @change="choose(($event.target as HTMLSelectElement).value)">
         <option v-for="each in names" :key="each">{{ each }}</option>
       </select>
       <span class="spacer" />
+      <button id="bench-fold" type="button" title="Fold the panel to a strip, Run kept on it: the waveform gets the width" @click="fold(true)">›</button>
       <button type="button" class="close" title="Close the testbench" @click="emit('close')">×</button>
     </div>
     <div class="row">
@@ -265,6 +334,7 @@ onMounted(reload);
 
 <style scoped>
 #bench {
+  position: relative;
   flex: none;
   width: 38%;
   min-width: 22rem;
@@ -279,6 +349,41 @@ onMounted(reload);
   min-height: 0;
   overflow: hidden;
   font-size: 0.85rem;
+}
+#bench-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 2;
+}
+#bench-edge:hover {
+  background: #1f6feb55;
+}
+#bench.folded {
+  width: 2.6rem;
+  min-width: 0;
+  align-items: center;
+  padding: 0.5rem 0.2rem;
+}
+#bench.folded button {
+  width: 2rem;
+  padding: 0.2rem 0;
+}
+#bench-brief {
+  font-weight: 600;
+  white-space: nowrap;
+}
+#bench.folded .name {
+  writing-mode: vertical-rl;
+  color: #8b949e;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-height: 50%;
 }
 .row {
   display: flex;
