@@ -172,6 +172,12 @@ onMounted(() => {
 }
 header,
 form {
+  /* Their own height, wrapped or not, whatever the page's top bar sets
+     for a header: the window's text takes the rest. */
+  flex: none;
+  height: auto;
+  padding: 0;
+  border: none;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -194,6 +200,7 @@ label {
   flex: 1;
 }
 .dim {
+  flex: none;
   margin: 6px 0;
   color: #8b949e;
   font-size: 12px;
