@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+mod restore;
+
 use creda_core::elab::elaborate;
 use creda_schem::Command;
 use creda_schem::draw::{Values, dump};

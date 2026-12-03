@@ -593,6 +593,19 @@ impl Live {
         }))
     }
 
+    /// Puts a run back as it was: a bench, as `bench` gives it, played
+    /// from time zero to where it was taken. Its history, the waveform's,
+    /// is made again with it.
+    pub fn restore_bench(&mut self, text: &str) -> Result<(), JsError> {
+        let bench = creda_live::bench::read(text).map_err(|error| JsError::new(&error))?;
+        self.session = Session::replay(&self.project, &bench, &mut |_| {})
+            .map_err(|error| JsError::new(&error))?;
+        self.undo.clear();
+        *self.cover.borrow_mut() = None;
+        self.console = None;
+        Ok(())
+    }
+
     /// Puts a breakpoint on a signal: its number. See `creda_live::breaks`
     /// for the conditions.
     pub fn break_add(&mut self, signal: &str, condition: &str) -> Result<u32, JsError> {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from "vue";
 
 import { Project, Wave, version } from "../pkg/creda_web.js";
 import AwsFpga from "./AwsFpga.vue";
@@ -7,6 +7,7 @@ import Flow from "./Flow.vue";
 import { type BenchRun, type BreakHit, type SimInput, type SimState, Simulator } from "./sim";
 import Breakpoints from "./Breakpoints.vue";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
+import { type Snapshot, clearSnapshot, loadSnapshot, saveSnapshot } from "./session";
 import Testbench from "./Testbench.vue";
 import Console, { type ConsoleSetting } from "./Console.vue";
 import BlockDesigner from "./BlockDesigner.vue";
@@ -198,6 +199,35 @@ const notice = ref<{ text: string; bad: boolean } | null>(null);
 // last time, which can be opened again.
 const folder = ref<Folder | null>(null);
 const lastFolder = ref<Folder | null>(null);
+
+// ---- the page as it was left ----
+// Kept in this browser a moment after each change, and put back when the
+// page is opened again: the project with what was not saved, where the
+// sheet was, the panels, and the run to the time it had reached.
+
+const pageAsked = new URLSearchParams(location.search);
+/// `?fresh`: what was kept is forgotten and the page starts as new; the
+/// word is then taken out of the address, so that the next reload keeps
+/// what is done from here.
+const startFresh = pageAsked.has("fresh");
+/// A page opened on a design of its own (`?project=`, `?grid=` and the
+/// rest) neither puts back nor keeps: it is not one's own work.
+const ownStart = ["project", "grid", "registers", "nested"].some((name) => pageAsked.has(name));
+if (startFresh) {
+  pageAsked.delete("fresh");
+  const rest = pageAsked.toString();
+  history.replaceState(null, "", `${location.pathname}${rest ? `?${rest}` : ""}${location.hash}`);
+}
+const keptPage: Promise<Snapshot | null> = startFresh ? clearSnapshot().then(() => null) : ownStart ? Promise.resolve(null) : loadSnapshot();
+/// What is being put back, until it has been. Nothing is kept meanwhile.
+let restoring: Snapshot | null = null;
+/// Whether the page keeps itself: not when opened on a design of its
+/// own, nor once it is starting afresh.
+let keepAllowed = !ownStart;
+/// Starting afresh, which has asked already whether to discard.
+let forgetting = false;
+/// The testbench last played, to play again when the run is put back.
+let lastTestbench: { name: string; text: string } | null = null;
 const folders = hasFolders();
 
 // What is typed to find a block: any part of its name, or of what is
@@ -441,6 +471,11 @@ function resize() {
           : kept
             ? Project.kept(kept, width, height, Date.now())
           : Project.demo(width, height, Date.now());
+    const from = restoring ? projectFrom(restoring, width, height) : null;
+    if (from) {
+      project.free();
+      project = from;
+    }
   }
   repaint();
 }
@@ -875,6 +910,7 @@ const BENCH_LIMIT = 100_000_000;
 /// Plays a testbench from time zero, simulating first if need be: its
 /// run is then what the waveform and the sheet show.
 async function runBench(name: string, text: string) {
+  lastTestbench = { name, text };
   benchBusy.value = true;
   try {
     if (!simulating.value) {
@@ -1255,6 +1291,9 @@ const runSpeed = ref(10);
 /// run, and the simulator's starts, each of which is given them.
 const breaksOpen = ref(false);
 const breakHit = ref<BreakHit | null>(null);
+/// The breakpoints, as the page keeps them: given to each simulator, and
+/// put back with the page.
+const breakList = ref<{ signal: string; condition: string; enabled: boolean }[]>([]);
 const simGeneration = ref(0);
 function atBreak(hit: BreakHit) {
   breakHit.value = hit;
@@ -2120,12 +2159,136 @@ async function save() {
 }
 
 function leaving(event: BeforeUnloadEvent) {
-  if (project?.dirty()) {
+  if (project?.dirty() && !forgetting) {
     event.preventDefault();
   }
 }
 
+/// A project from what was kept, or nothing (and why said) if it cannot
+/// be read now.
+function projectFrom(kept: Snapshot, width: number, height: number): Project | null {
+  try {
+    const next = new Project(
+      kept.files.map(([path]) => path),
+      kept.files.map(([, text]) => text),
+      width,
+      height,
+      Date.now(),
+    );
+    next.set_saved_json(kept.saved);
+    return next;
+  } catch (error) {
+    restoring = null;
+    say(`what this browser kept could not be put back: ${error instanceof Error ? error.message : String(error)}`, true);
+    return null;
+  }
+}
+
+/// The rest of what was kept, once the project is on screen: where the
+/// sheet was, the panels, and the run.
+async function putBack() {
+  const kept = restoring;
+  if (!kept || !project) {
+    restoring = null;
+    return;
+  }
+  try {
+    folder.value = kept.folder;
+    try {
+      if (kept.view.path !== null) project.go(kept.view.path);
+      else project.show_module(kept.view.module);
+    } catch {
+      // A level that is no longer there: the top, as it opened.
+    }
+    project.set_view(kept.view.zoom, kept.view.x, kept.view.y);
+    seen = "";
+    repaint();
+    flowOpen.value = kept.panels.flow;
+    benchOpen.value = kept.panels.bench;
+    breaksOpen.value = kept.panels.breaks;
+    runSpeed.value = kept.panels.speed;
+    let said = `put back ${project.name} as it was left${project.dirty() ? ", not saved" : ""}`;
+    if (kept.panels.simulating && kept.sim) {
+      breakList.value = kept.sim.breakpoints;
+      await toggleSim();
+      if (simulator && simulating.value && !simError.value) {
+        if (kept.sim.testbench) {
+          await runBench(kept.sim.testbench.name, kept.sim.testbench.text);
+        } else if (kept.sim.time > 0 && kept.sim.bench) {
+          say(`putting the run back to time ${inHex(kept.sim.time)}…`);
+          show(await simulator.restore(kept.sim.bench));
+          void refreshWave();
+        }
+        said += `, its run at time ${inHex(sim.value?.time ?? 0)}`;
+      }
+    }
+    say(said);
+  } catch (error) {
+    say(`not all that was kept could be put back: ${error instanceof Error ? error.message : String(error)}`, true);
+  } finally {
+    restoring = null;
+  }
+}
+
+/// What was kept last, as a key: the page is kept again only when it
+/// has changed. The files are written out again only when the project
+/// has.
+let keptKey = "";
+let keptFiles: { key: string; files: [string, string][]; saved: string } = { key: "", files: [], saved: "{}" };
+let keepTimer = 0;
+let keepingNow = false;
+
+async function keepPage() {
+  if (!keepAllowed || restoring || !project || opening || keepingNow) return;
+  const now = status.value;
+  if (!now) return;
+  keepingNow = true;
+  try {
+    const filesKey = `${now.revision} ${dirty.value} ${projectName.value}`;
+    if (filesKey !== keptFiles.key) {
+      const at = project;
+      keptFiles = { key: filesKey, files: at.all_files().map((path): [string, string] => [path, at.file(path) ?? ""]), saved: at.saved_json() };
+    }
+    // Plain data, not the page's reactive copies, which the browser's
+    // database cannot keep.
+    const view = JSON.parse(JSON.stringify({ path: now.path, module: now.module, zoom: zoom.value, x: origin.value[0], y: origin.value[1] })) as Snapshot["view"];
+    const panels = { simulating: simulating.value, flow: flowOpen.value, bench: benchOpen.value, breaks: breaksOpen.value, speed: runSpeed.value };
+    const live = simulating.value && simulator && sim.value ? simulator : null;
+    // A run going is kept when it stops, not every moment it goes on.
+    const time = live ? (running.value ? -1 : (sim.value?.time ?? 0)) : 0;
+    const key = JSON.stringify({ files: filesKey, folder: folder.value?.name ?? "", view, panels, time, breaks: breakList.value, testbench: lastTestbench?.name ?? "" });
+    if (key === keptKey || time < 0) return;
+    const run: Snapshot["sim"] = live
+      ? { bench: lastTestbench ? "" : await live.bench(), time, testbench: lastTestbench, breakpoints: JSON.parse(JSON.stringify(breakList.value)) as { signal: string; condition: string; enabled: boolean }[] }
+      : null;
+    await saveSnapshot({ version: 1, at: Date.now(), files: keptFiles.files, saved: keptFiles.saved, folder: folder.value ? toRaw(folder.value) : null, view, panels, sim: run });
+    keptKey = key;
+  } catch {
+    // Kept next time.
+  } finally {
+    keepingNow = false;
+  }
+}
+
+function keepWhenHidden() {
+  if (document.visibilityState === "hidden") void keepPage();
+}
+
+/// File, Start fresh: forgets what this browser kept, and opens the page
+/// as new.
+async function startAfresh() {
+  if (!mayDiscard()) return;
+  keepAllowed = false;
+  forgetting = true;
+  window.clearInterval(keepTimer);
+  await clearSnapshot();
+  location.replace(`${location.pathname}?fresh`);
+}
+
 onMounted(async () => {
+  // What was kept is read before the sheet is first sized, where the
+  // project is made: it is put back in place of the demo.
+  restoring = await keptPage;
   observer = new ResizeObserver(resize);
   if (canvas.value) {
     observer.observe(canvas.value);
@@ -2142,6 +2305,10 @@ onMounted(async () => {
   if (folders) {
     lastFolder.value = await recall();
   }
+  await putBack();
+  keepTimer = window.setInterval(() => void keepPage(), 2000);
+  document.addEventListener("visibilitychange", keepWhenHidden);
+  window.addEventListener("pagehide", keepPage);
 });
 
 onBeforeUnmount(() => {
@@ -2181,6 +2348,8 @@ onBeforeUnmount(() => {
         <hr />
         <button id="open-zip" type="button" role="menuitem" title="Open a project from a zip file" @click="zipInput?.click()">Open zip…</button>
         <button id="save-zip" type="button" role="menuitem" title="Download the project as a zip file" @click="attempt(saveZip)">Save as zip</button>
+        <hr />
+        <button id="fresh" type="button" role="menuitem" title="Forget the project and the run this browser kept, and start with the demo" @click="attempt(startAfresh)">Start fresh</button>
       </div>
       <input id="zip-input" ref="zipInput" type="file" accept=".zip,application/zip" hidden @change="attempt(() => openZip($event))" />
     </div>
@@ -2390,7 +2559,7 @@ onBeforeUnmount(() => {
         <span class="divider" aria-hidden="true" />
         <button id="sim-breaks-open" type="button" :class="{ on: breaksOpen }" title="Breakpoints: conditions on a signal that stop a run, at any speed" @click="breaksOpen = !breaksOpen">Breakpoints</button>
       </div>
-      <Breakpoints v-if="simulating && sim && !simError" v-show="breaksOpen" :simulator="simulator" :generation="simGeneration" :hit="breakHit" />
+      <Breakpoints v-if="simulating && sim && !simError" v-show="breaksOpen" v-model:kept="breakList" :simulator="simulator" :generation="simGeneration" :hit="breakHit" />
       <div v-if="simulating" v-show="benchWaves || !benchOpen" id="wave" :class="{ full: benchFocus }" :style="benchFocus ? {} : { height: `${waveHeight}px` }">
         <Splitter v-show="!benchFocus" id="wave-divider" axis="y" :grow="-1" :size="waveHeight" :least="90" :most="waveMost()" label="waveform" @size="waveHeight = $event" @done="keep('creda-wave-height', String(waveHeight))" @fold="waveHeight = waveHeight > 90 ? 90 : 190" />
         <div id="wave-bar">

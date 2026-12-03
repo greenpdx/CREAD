@@ -20,6 +20,8 @@ defineEmits<{ close: []; aws: [] }>();
 const SERVER_KEY = "creda.flow.server";
 const TOKEN_KEY = "creda.flow.token";
 const CONFIG_KEY = "creda.flow.config";
+/// The run last picked, picked again when the panel is opened again.
+const PICKED_KEY = "creda.flow.picked";
 const kept = (key: string): string => {
   try {
     return localStorage.getItem(key) ?? "";
@@ -719,7 +721,13 @@ async function startRun() {
   }
 }
 
-onMounted(() => void refresh());
+onMounted(async () => {
+  await refresh();
+  const last = kept(PICKED_KEY);
+  const run = last ? runs.value.find((each) => each.id === last) : undefined;
+  if (run && !picked.value && !starting.value) await pick(run);
+});
+watch(picked, (run) => keep(PICKED_KEY, run?.id ?? ""));
 onBeforeUnmount(() => {
   stopLog();
   window.clearInterval(polling);

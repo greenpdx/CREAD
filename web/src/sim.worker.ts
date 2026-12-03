@@ -23,6 +23,9 @@ export type Request =
   | { id: number; kind: "edges"; count: number }
   | { id: number; kind: "cycles"; count: number }
   | { id: number; kind: "reset"; zero: boolean }
+  /// A run put back: a bench, as `bench` gives it, played from time
+  /// zero to where it was taken.
+  | { id: number; kind: "restore"; text: string }
   /// Runs until paused. `rate` is cycles a second, or 0 for flat out.
   | { id: number; kind: "run"; rate: number }
   | { id: number; kind: "pause" }
@@ -237,6 +240,8 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       hit = live.run_until(request.count);
     } else if (request.kind === "reset") {
       live.reset(request.zero);
+    } else if (request.kind === "restore") {
+      live.restore_bench(request.text);
     } else if (request.kind === "run") {
       // One cycle now, so that what cannot run says so in the answer.
       hit = live.run_until(1);

@@ -14,8 +14,9 @@ const props = defineProps<{
   hit: BreakHit | null;
 }>();
 
-/// What the page keeps of each: enough to give it again.
-const kept = ref<{ signal: string; condition: string; enabled: boolean }[]>([]);
+/// What the page keeps of each: enough to give it again, and to put
+/// back when the page is opened again.
+const kept = defineModel<{ signal: string; condition: string; enabled: boolean }[]>("kept", { default: () => [] });
 const shown = ref<Breakpoint[]>([]);
 const names = ref<[string, number][]>([]);
 const signal = ref("");
@@ -37,7 +38,11 @@ watch(
     const simulator = props.simulator;
     if (!simulator) return;
     names.value = await simulator.signalNames();
+    const there = await simulator.breaks();
     for (const one of kept.value) {
+      // Given already, as when this panel comes back to a simulator
+      // that has them.
+      if (there.some((each) => each.signal === one.signal && each.condition === one.condition)) continue;
       try {
         const list = await simulator.breakAdd(one.signal, one.condition);
         const added = list.at(-1);
@@ -58,7 +63,7 @@ async function add() {
   problem.value = "";
   try {
     shown.value = await simulator.breakAdd(signal.value.trim(), condition.value.trim());
-    kept.value.push({ signal: signal.value.trim(), condition: condition.value.trim(), enabled: true });
+    kept.value = [...kept.value, { signal: signal.value.trim(), condition: condition.value.trim(), enabled: true }];
     condition.value = "";
   } catch (error) {
     problem.value = error instanceof Error ? error.message : String(error);
@@ -68,15 +73,13 @@ async function add() {
 async function remove(one: Breakpoint) {
   if (!props.simulator) return;
   shown.value = await props.simulator.breakRemove(one.id);
-  const at = kept.value.findIndex((each) => each.signal === one.signal && each.condition === one.condition);
-  if (at >= 0) kept.value.splice(at, 1);
+  kept.value = kept.value.filter((each) => each.signal !== one.signal || each.condition !== one.condition);
 }
 
 async function enable(one: Breakpoint, on: boolean) {
   if (!props.simulator) return;
   shown.value = await props.simulator.breakEnable(one.id, on);
-  const found = kept.value.find((each) => each.signal === one.signal && each.condition === one.condition);
-  if (found) found.enabled = on;
+  kept.value = kept.value.map((each) => (each.signal === one.signal && each.condition === one.condition ? { ...each, enabled: on } : each));
 }
 
 const hex = (time: number) => Math.round(time).toString(16).toUpperCase();

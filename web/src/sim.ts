@@ -189,6 +189,12 @@ export class Simulator {
     return (await this.ask({ kind: "bench" })) as string;
   }
 
+  /// A run put back from a bench, as `bench` gave it: played from time
+  /// zero to where it was taken, its waveform with it.
+  async restore(text: string): Promise<SimState> {
+    return (await this.ask({ kind: "restore", text })) as SimState;
+  }
+
   /// Any other request: each answers with the state after it.
   async ask_for(body: { kind: "clock"; input: string; period: number } | { kind: "from"; input: string; time: number; value: string } | { kind: "clock-from"; input: string; time: number; period: number } | { kind: "unfrom" } | { kind: "edges" | "cycles"; count: number } | { kind: "reset"; zero: boolean } | { kind: "run"; rate: number } | { kind: "pause" }): Promise<SimState> {
     return (await this.ask(body)) as SimState;
