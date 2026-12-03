@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CReda manual</title>
+<style>
+:root { color-scheme: dark; }
+body { margin: 0; background: #0b0e11; color: #e6edf3; font: 16px/1.5 system-ui, sans-serif; }
+header { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; padding: 1rem; border-bottom: 1px solid #26303a; }
+h1 { margin: 0; font-size: 1.4rem; }
+a { color: #58a6ff; }
+a:focus-visible { outline: 2px solid #58a6ff; outline-offset: 2px; }
+main { max-width: 1100px; margin: 0 auto; padding: 1rem; }
+p.lead { color: #c9d1d9; }
+figure { margin: 0 0 2.5rem; }
+img { display: block; width: 100%; height: auto; border: 1px solid #30363d; border-radius: 6px; }
+figcaption { margin-top: 0.5rem; color: #c9d1d9; }
+code { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CReda manual</h1>
+  <a href="../">Open CReda</a>
+</header>
+<main>
+  <p class="lead">What each part of CReda looks like. On this site everything from drawing to testbenches and the serial console works in your browser; Transform shows that LibreLane, Vivado and the FPGA are not connected. Press a picture to see it full size.</p>
+    <figure id="01-screen">
+      <a href="01-screen.png"><img src="01-screen.png" alt="The screen" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>The screen.</strong> The header with the File menu, tools, views and Simulate; modules, instances and the palette on the left; the schematic; properties and problems on the right.</figcaption>
+    </figure>
+    <figure id="02-levels">
+      <a href="02-levels.png"><img src="02-levels.png" alt="A design of three levels" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>A design of three levels.</strong> The tree under Instances shows every instance of a module inside another.</figcaption>
+    </figure>
+    <figure id="03-inside">
+      <a href="03-inside.png"><img src="03-inside.png" alt="Inside an instance" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>Inside an instance.</strong> The path above the sheet shows where you are; U, or a step of the path, goes back up.</figcaption>
+    </figure>
+    <figure id="04-blocks">
+      <a href="04-blocks.png"><img src="04-blocks.png" alt="The Blocks panel" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>The Blocks panel.</strong> The project's Verilog blocks and your library of them: pins, edit, to library, delete.</figcaption>
+    </figure>
+    <figure id="05-designer">
+      <a href="05-designer.png"><img src="05-designer.png" alt="The block designer" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>The block designer.</strong> A Verilog block's pins arranged on its symbol, by dragging or with the arrow keys.</figcaption>
+    </figure>
+    <figure id="06-verilog">
+      <a href="06-verilog.png"><img src="06-verilog.png" alt="The Verilog window" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>The Verilog window.</strong> The drawing as Verilog: the top and every module it uses, to read and to save.</figcaption>
+    </figure>
+    <figure id="07-simulate">
+      <a href="07-simulate.png"><img src="07-simulate.png" alt="Simulating" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>Simulating.</strong> Values on every wire, the run controls between the sheet and the waveform, and a probe inside an instance in the waveform.</figcaption>
+    </figure>
+    <figure id="08-testbench">
+      <a href="08-testbench.png"><img src="08-testbench.png" alt="A testbench" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>A testbench.</strong> A Verilog testbench run on the design: its log under the editor, and the rows <code>$dumpvars</code> asked for in the waveform.</figcaption>
+    </figure>
+    <figure id="09-console">
+      <a href="09-console.png"><img src="09-console.png" alt="The serial console" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>The serial console.</strong> A UART's bytes read off an output, and lines typed sent to an input, as the simulation runs.</figcaption>
+    </figure>
+    <figure id="10-flow-new">
+      <a href="10-flow-new.png"><img src="10-flow-new.png" alt="A new LibreLane run" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>A new LibreLane run.</strong> The design sent to a LibreLane server: files, top module, time limit, and LibreLane's settings looked up. Not connected on this site.</figcaption>
+    </figure>
+    <figure id="11-flow-summary">
+      <a href="11-flow-summary.png"><img src="11-flow-summary.png" alt="A run's summary" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>A run's summary.</strong> The verdict, cells, area, slack, power and errors of a finished run.</figcaption>
+    </figure>
+    <figure id="12-flow-log">
+      <a href="12-flow-log.png"><img src="12-flow-log.png" alt="A run's log" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>A run's log.</strong> The flow's steps as it goes, and its log.</figcaption>
+    </figure>
+    <figure id="13-flow-layout">
+      <a href="13-flow-layout.png"><img src="13-flow-layout.png" alt="A run's layout" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>A run's layout.</strong> The chip's layout by layer, drawn from its GDS.</figcaption>
+    </figure>
+    <figure id="14-flow-3d">
+      <a href="14-flow-3d.png"><img src="14-flow-3d.png" alt="A run's layout in 3D" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>A run's layout in 3D.</strong> The same layout with each layer at its height.</figcaption>
+    </figure>
+    <figure id="15-aws">
+      <a href="15-aws.png"><img src="15-aws.png" alt="The FPGA view" loading="lazy" width="1440" height="900" /></a>
+      <figcaption><strong>The FPGA view.</strong> Building the design for an FPGA and running it there. Not connected on this site.</figcaption>
+    </figure>
+</main>
+</body>
+</html>
