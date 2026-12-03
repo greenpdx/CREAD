@@ -4,7 +4,7 @@
 // any file opened, and files picked from it downloaded as a zip. A new
 // run started from here, its log followed as it comes.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import { flow_verdict, zip_files } from "../pkg/creda_web.js";
+import { flow_slow, flow_verdict, zip_files } from "../pkg/creda_web.js";
 import { DEFAULT_SERVER, FlowServer, type Job, type Outputs, RUN_FILES, type RunFile, type RunStatus, finished, jobOf, jobProblems, levelOf, modulesIn, parseLenient, sizeOf, stepOf, topOf, treeRows, changesOf, unknownSettings, type Variable } from "./flow";
 import Layout from "./Layout.vue";
 import { download } from "./storage";
@@ -76,6 +76,49 @@ const summaryTabs = computed(() =>
   SUMMARIES.filter((each) => (each.key === "paths" ? pathCorners.value.length > 0 : files.value.some((file) => file.path === each.path))),
 );
 const pathFiles = computed(() => (pathCorner.value ? [`reports/timing/${pathCorner.value}/max.rpt`, `reports/timing/${pathCorner.value}/min.rpt`] : []));
+/// The failing endpoints of the corner, read with its paths for what is slow.
+const violatorFile = computed(() => (pathCorner.value ? `reports/timing/${pathCorner.value}/violator_list.rpt` : ""));
+
+// ---- why it is slow: the setup report taken apart, in Rust ----
+
+interface SlowPart {
+  0: string;
+  1: number;
+  2: number;
+}
+interface SlowAnalysis {
+  met: boolean;
+  failing: number;
+  total: number;
+  worst: number | null;
+  allowed: number | null;
+  groups: { check: string; start: string; end: string; count: number; worst: number }[];
+  starts: { start: string; count: number; worst: number }[];
+  slowest: {
+    start: string;
+    end: string;
+    slack: number;
+    allowed: number;
+    arrival: number;
+    required: number;
+    parts: SlowPart[];
+    stages: { pin: string; cell: string; net: string; fanout: number | null; delay: number; wire: number; kind: string }[];
+  }[];
+  suggestions: { title: string; why: string; fix: string; setting: { key: string; value: unknown } | null; gain: number | null }[];
+}
+const slow = computed((): SlowAnalysis | null => {
+  const corner = pathCorner.value;
+  if (!corner) return null;
+  const report = summaryTexts.value[`reports/timing/${corner}/max.rpt`];
+  if (report === undefined) return null;
+  const netlist = outputs.value.netlist ? summaryTexts.value[outputs.value.netlist] : undefined;
+  const said = JSON.parse(flow_slow(report, summaryTexts.value[violatorFile.value], netlist)) as SlowAnalysis;
+  return said.worst === null ? null : said;
+});
+const ns = (value: number) => value.toFixed(2);
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+/// How the time of a path is spent, each part as a share of when it arrives.
+const partShare = (part: SlowPart, arrival: number) => `${Math.max(0, Math.min(100, (part[2] / Math.max(arrival, 1e-9)) * 100)).toFixed(1)}%`;
 
 /// Reads the summary's files not read yet, many to a request.
 async function readSummaries(id: string, paths: string[]) {
@@ -91,8 +134,9 @@ async function readSummaries(id: string, paths: string[]) {
 }
 
 watch(pathCorner, (corner) => {
-  if (corner && picked.value) void attempt(() => readSummaries(picked.value!.id, pathFiles.value));
+  if (corner && picked.value) void attempt(() => readSummaries(picked.value!.id, [...pathFiles.value, violatorFile.value]));
 });
+
 
 const attempt = async (what: () => Promise<void>) => {
   try {
@@ -164,7 +208,7 @@ async function results(id: string) {
   files.value = listed;
   pathCorner.value = pathCorners.value[0] ?? "";
   // The summary's files, all in one request.
-  await readSummaries(id, [...SUMMARIES.map((each) => each.path).filter(Boolean), ...pathFiles.value]);
+  await readSummaries(id, [...SUMMARIES.map((each) => each.path).filter(Boolean), ...pathFiles.value, violatorFile.value]);
   if (picked.value.status !== "succeeded") return;
   const where = await server.value.outputs(id);
   if (picked.value?.id !== id) return;
@@ -192,6 +236,11 @@ async function settle(id: string) {
   picked.value = status;
   if (finished(status.status) && !finished(was)) await attempt(() => results(id));
 }
+
+// The netlist, for the registers' own names, once the paths are looked at.
+watch([summaryTab, () => outputs.value.netlist], ([tab, netlist]) => {
+  if (tab === "paths" && netlist && picked.value) void attempt(() => readSummaries(picked.value!.id, [netlist]));
+});
 
 const verdict = computed(() => {
   if (!picked.value) return null;
@@ -505,6 +554,14 @@ async function runAgain() {
   });
 }
 
+/// The run form filled with the run picked, and one setting changed: a
+/// suggestion of why it is slow, to try.
+async function runAgainWith(key: string, value: unknown) {
+  await runAgain();
+  const settings = config.value.value;
+  if (settings) configText.value = JSON.stringify({ ...settings, [key]: value }, null, 2);
+}
+
 /// Stops the run picked, once asked if it should.
 async function stopRun() {
   const run = picked.value;
@@ -794,6 +851,78 @@ onBeforeUnmount(() => {
               <option v-for="corner in pathCorners" :key="corner" :value="corner">{{ corner }}</option>
             </select>
           </label>
+          <section v-if="slow" id="flow-slow" :data-met="slow.met">
+            <p id="flow-slow-verdict" :class="slow.met ? 'ok' : 'bad'">
+              <template v-if="slow.met">Timing met: {{ ns(slow.worst!) }} ns to spare of {{ ns(slow.allowed ?? 0) }} ns</template>
+              <template v-else>Timing not met: {{ plural(slow.failing, "path fails", "paths fail") }}, worst {{ ns(slow.worst!) }} ns<template v-if="slow.allowed"> of {{ ns(slow.allowed) }} ns</template></template>
+            </p>
+            <template v-if="slow.suggestions.length">
+              <h3>What might help</h3>
+              <ol id="flow-slow-help">
+                <li v-for="(one, at) in slow.suggestions" :key="at" class="flow-slow-suggestion">
+                  <b class="title">{{ one.title }}</b><span v-if="one.gain && one.gain > 0.05" class="dim"> · about {{ ns(one.gain) }} ns back</span>
+                  <p>{{ one.why }}</p>
+                  <p>{{ one.fix }}</p>
+                  <p v-if="one.setting" class="setting">
+                    <code>{{ one.setting.key }} = {{ JSON.stringify(one.setting.value) }}</code>
+                    <button type="button" class="link" :data-setting="one.setting.key" title="Run this run again, with this setting changed: its files and settings in the run form, to look over and send" @click="runAgainWith(one.setting.key, one.setting.value)">Run again with this</button>
+                  </p>
+                </li>
+              </ol>
+            </template>
+            <template v-if="slow.groups.length">
+              <h3>Failing paths <span class="dim">{{ slow.failing }} in {{ plural(slow.groups.length, "group", "groups") }}, by where they start and end</span></h3>
+              <div class="flow-slow-table">
+                <table id="flow-slow-groups">
+                  <thead>
+                    <tr><th>paths</th><th>worst, ns</th><th>from</th><th>to</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(group, at) in slow.groups" :key="at" :title="group.check">
+                      <td>{{ group.count }}</td>
+                      <td class="bad">{{ group.worst.toFixed(3) }}</td>
+                      <td>{{ group.start }}</td>
+                      <td>{{ group.end }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
+            <h3>{{ slow.met ? "The slowest paths" : "The slowest failing paths, one of each kind" }}</h3>
+            <details v-for="(path, at) in slow.slowest" :key="at" class="flow-slow-path" :open="at === 0">
+              <summary>{{ path.start }} → {{ path.end }} <span :class="path.slack < 0 ? 'bad' : 'dim'">{{ ns(path.slack) }} ns</span></summary>
+              <table class="flow-slow-parts">
+                <tbody>
+                  <tr v-for="part in path.parts" :key="part[0]" :data-part="part[0]">
+                    <th>{{ part[0] }}</th>
+                    <td>{{ ns(part[2]) }}</td>
+                    <td class="dim">{{ part[1] ? plural(part[1], "cell", "cells") : "" }}</td>
+                    <td class="bar"><span :style="{ width: partShare(part, path.arrival) }"></span></td>
+                  </tr>
+                  <tr><th>arrives</th><td>{{ ns(path.arrival) }}</td><td colspan="2" class="dim">needed by {{ ns(path.required) }}, {{ ns(path.allowed) }} between clock edges</td></tr>
+                </tbody>
+              </table>
+              <details class="flow-slow-stages">
+                <summary>{{ plural(path.stages.length, "cell", "cells") }}, one by one</summary>
+                <table>
+                  <thead>
+                    <tr><th>pin</th><th>cell</th><th>for</th><th>fanout</th><th>wire</th><th>delay</th><th>drives</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(stage, n) in path.stages" :key="n" :class="`kind-${stage.kind.replace(' ', '-')}`">
+                      <td>{{ stage.pin }}</td>
+                      <td>{{ stage.cell }}</td>
+                      <td>{{ stage.kind }}</td>
+                      <td>{{ stage.fanout ?? "" }}</td>
+                      <td>{{ ns(stage.wire) }}</td>
+                      <td>{{ ns(stage.delay) }}</td>
+                      <td>{{ stage.net }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </details>
+            </details>
+          </section>
           <template v-for="(path, at) in pathFiles" :key="path">
             <h3>{{ at === 0 ? "Worst setup paths" : "Worst hold paths" }} <button type="button" class="link dim" @click="reveal(path)">{{ path }}</button></h3>
             <pre class="flow-summary-text" :data-path="path">{{ summaryTexts[path] ?? "…" }}</pre>
@@ -972,6 +1101,54 @@ onBeforeUnmount(() => {
 }
 .dim {
   color: #8b949e;
+}
+#flow-slow-help {
+  padding-left: 1.4rem;
+}
+#flow-slow-help li {
+  margin-bottom: 0.6rem;
+}
+#flow-slow-help p {
+  margin: 0.15rem 0;
+}
+#flow-slow-help .setting code {
+  margin-right: 0.6rem;
+}
+.flow-slow-table {
+  max-height: 18rem;
+  overflow: auto;
+}
+#flow-slow-groups td,
+#flow-slow-groups th,
+.flow-slow-parts td,
+.flow-slow-parts th,
+.flow-slow-stages td,
+.flow-slow-stages th {
+  padding: 0.1rem 0.5rem;
+  text-align: left;
+  white-space: nowrap;
+}
+.flow-slow-path {
+  margin-bottom: 0.5rem;
+}
+.flow-slow-path > summary {
+  cursor: pointer;
+}
+.flow-slow-parts .bar {
+  width: 12rem;
+}
+.flow-slow-parts .bar span {
+  display: block;
+  height: 0.6rem;
+  background: #388bfd;
+  border-radius: 2px;
+}
+.flow-slow-parts tr[data-part="delay cells"] .bar span,
+.flow-slow-parts tr[data-part="hold buffers"] .bar span {
+  background: #f85149;
+}
+.flow-slow-stages tr.kind-delay-cell td:nth-child(3) {
+  color: #f85149;
 }
 .bad {
   color: #f85149;

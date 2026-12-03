@@ -68,6 +68,123 @@ pub fn get(server: &Server, id: &str, path: &str, out: Option<&Path>) -> Result<
     }
 }
 
+/// Where a run's files are read from: its folder, if it was taken back
+/// into one, else the server.
+enum Source<'a> {
+    Folder(PathBuf),
+    Server(&'a Server, &'a str),
+}
+
+impl Source<'_> {
+    /// A file of the run, if it has it.
+    fn text(&self, path: &str) -> Result<Option<String>, String> {
+        match self {
+            Source::Folder(folder) => Ok(std::fs::read(folder.join(path))
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())),
+            Source::Server(server, id) => {
+                if server.files(id, path)?.iter().all(|file| file.path != path) {
+                    return Ok(None);
+                }
+                server
+                    .file(id, path)
+                    .map(|bytes| Some(String::from_utf8_lossy(&bytes).into_owned()))
+            }
+        }
+    }
+
+    /// The corners the run has a setup report for.
+    fn corners(&self) -> Result<Vec<String>, String> {
+        let paths: Vec<String> = match self {
+            Source::Folder(folder) => std::fs::read_dir(folder.join("reports/timing"))
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .map(|entry| {
+                            format!(
+                                "reports/timing/{}/max.rpt",
+                                entry.file_name().to_string_lossy()
+                            )
+                        })
+                        .filter(|path| folder.join(path).is_file())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Source::Server(server, id) => server
+                .files(id, "reports/timing/")?
+                .into_iter()
+                .map(|file| file.path)
+                .collect(),
+        };
+        let mut corners: Vec<String> = paths
+            .iter()
+            .filter_map(|path| {
+                path.strip_prefix("reports/timing/")?
+                    .strip_suffix("/max.rpt")
+                    .map(ToOwned::to_owned)
+            })
+            .collect();
+        corners.sort_by_key(|corner| (!corner.starts_with("nom_tt"), corner.clone()));
+        Ok(corners)
+    }
+
+    /// The final netlist, for the registers' own names.
+    fn netlist(&self) -> Option<String> {
+        match self {
+            Source::Folder(folder) => {
+                let found = std::fs::read_dir(folder.join("project/runs/run/final/nl")).ok()?;
+                let path = found
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .find(|path| path.to_string_lossy().ends_with(".nl.v"))?;
+                std::fs::read_to_string(path).ok()
+            }
+            Source::Server(server, id) => server
+                .netlist(id, false)
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+        }
+    }
+}
+
+/// Why a run is slow, and what might help: see `creda_flow::timing`.
+pub fn slow(
+    server: &Server,
+    id: &str,
+    corner: Option<&str>,
+    every: bool,
+    out: &Path,
+) -> Result<(), String> {
+    let folder = out.join(id);
+    let source = if folder.join("reports/timing").is_dir() {
+        Source::Folder(folder)
+    } else {
+        Source::Server(server, id)
+    };
+    let corners = source.corners()?;
+    let corner = match corner {
+        Some(corner) if corners.iter().any(|one| one == corner) => corner.to_owned(),
+        Some(corner) => {
+            return Err(format!(
+                "run {id} has no setup report for corner {corner}; it has {}",
+                corners.join(", ")
+            ));
+        }
+        None => corners.first().cloned().ok_or_else(|| {
+            format!("run {id} has no setup report (reports/timing/<corner>/max.rpt)")
+        })?,
+    };
+    let report = source
+        .text(&format!("reports/timing/{corner}/max.rpt"))?
+        .ok_or_else(|| format!("run {id}: no reports/timing/{corner}/max.rpt"))?;
+    let violators = source.text(&format!("reports/timing/{corner}/violator_list.rpt"))?;
+    let netlist = source.netlist();
+    let analysis = creda_flow::timing::analyse(&report, violators.as_deref(), netlist.as_deref());
+    println!("run {id}, corner {corner}");
+    print!("{}", creda_flow::timing::to_text(&analysis, every));
+    Ok(())
+}
+
 /// A job from a job file, as the server takes it (`design_name`,
 /// `files`, `config`, `pdk`), with files named on the command line added
 /// and settings over it.

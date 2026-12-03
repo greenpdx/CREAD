@@ -65,6 +65,43 @@ const BROKEN = { id: "0badc0ffee00", name: "", design_name: "alu", pdk: "sky130A
 let runs = [ADDER, BROKEN];
 
 // The four-bit adder as the server hardened it: its GDS and DEF.
+// A setup report of one path, as OpenSTA writes it: a register through a
+// delay cell and a slow gate to a register, 0.88 ns late.
+const SETUP_NOMINAL = [
+  "Startpoint: _5_ (rising edge-triggered flip-flop clocked by clk)",
+  "Endpoint: _9_ (rising edge-triggered flip-flop clocked by clk)",
+  "Path Group: clk",
+  "Path Type: max",
+  "",
+  "Fanout         Cap        Slew       Delay        Time   Description",
+  "---------------------------------------------------------------------------------------------",
+  "                                  0.000000    0.000000   clock clk (rise edge)",
+  "                                  0.000000    0.000000   clock source latency",
+  "                      0.100000    0.000000    0.300000 ^ _5_/CLK (sky130_fd_sc_hd__dfrtp_2)",
+  "     2    0.010000    0.080000    0.400000    0.700000 ^ _5_/Q (sky130_fd_sc_hd__dfrtp_2)",
+  "                                                         count[0] (net)",
+  "                      0.080000    0.010000    0.710000 ^ fanout1/A (sky130_fd_sc_hd__clkdlybuf4s25_1)",
+  "     9    0.050000    0.500000    0.900000    1.610000 ^ fanout1/X (sky130_fd_sc_hd__clkdlybuf4s25_1)",
+  "                                                         net1 (net)",
+  "                      0.500000    0.020000    1.630000 ^ _7_/A (sky130_fd_sc_hd__xor2_1)",
+  "     1    0.003000    0.050000    9.200000   10.830000 v _7_/X (sky130_fd_sc_hd__xor2_1)",
+  "                                                         _3_ (net)",
+  "                      0.050000    0.000000   10.830000 v _9_/D (sky130_fd_sc_hd__dfrtp_2)",
+  "                                             10.830000   data arrival time",
+  "                                 10.000000   10.000000   clock clk (rise edge)",
+  "                                  0.000000   10.000000   clock source latency",
+  "                      0.100000    0.000000   10.300000 ^ _9_/CLK (sky130_fd_sc_hd__dfrtp_2)",
+  "                                 -0.250000   10.050000   clock uncertainty",
+  "                                  0.000000   10.050000   clock reconvergence pessimism",
+  "                                 -0.100000    9.950000   library setup time",
+  "                                              9.950000   data required time",
+  "---------------------------------------------------------------------------------------------",
+  "                                              9.950000   data required time",
+  "                                            -10.830000   data arrival time",
+  "---------------------------------------------------------------------------------------------",
+  "                                             -0.880000   slack (VIOLATED)",
+  "",
+].join("\n");
 const ADDER_FOLDER = new URL("../../tests/flow/adder4/", import.meta.url);
 const GDS = readFileSync(new URL("top.gds", ADDER_FOLDER));
 const DEF = readFileSync(new URL("top.def", ADDER_FOLDER), "utf8");
@@ -88,7 +125,9 @@ const FILES = {
   "reports/synthesis/power.rpt": "Total power 2.994e-05 W\n",
   "reports/floorplan/core_area.rpt": "Die area 100 x 100 um\n",
   "reports/signoff/multi_corner_sta.summary.rpt": "corner  setup  hold\nnom_tt  1.888  4.254\n",
-  "reports/timing/nom_tt_025C_1v80/max.rpt": "setup path, nominal\n",
+  "reports/timing/nom_tt_025C_1v80/max.rpt": SETUP_NOMINAL,
+  "reports/timing/nom_tt_025C_1v80/violator_list.rpt": "Violator List\n[setup reg-reg] _5_/Q -> _9_/D : -0.880000\n",
+  "project/runs/run/final/nl/top.nl.v": "module top ();\n sky130_fd_sc_hd__dfrtp_2 _5_ (.CLK(clk), .D(_1_), .Q(\\count[0] ));\n sky130_fd_sc_hd__dfrtp_2 _9_ (.CLK(clk), .D(_3_), .Q(\\total[1] ));\nendmodule\n",
   "reports/timing/nom_tt_025C_1v80/min.rpt": "hold path, nominal\n",
   "reports/timing/max_ss_100C_1v60/max.rpt": "setup path, slow\n",
   "reports/timing/max_ss_100C_1v60/min.rpt": "hold path, slow\n",
@@ -96,7 +135,7 @@ const FILES = {
 };
 // In the order the server lists them, as the stand-in does: as written.
 const REPORTS = Object.keys(FILES).filter((path) => path.startsWith("reports/"));
-const OUTPUTS = { gds: "project/runs/run/final/gds/top.gds", def: "project/runs/run/final/def/top.def", odb: "project/runs/run/final/odb/top.odb", metrics: "project/runs/run/final/metrics.json", render: "project/runs/run/final/render/top.png" };
+const OUTPUTS = { netlist: "project/runs/run/final/nl/top.nl.v", gds: "project/runs/run/final/gds/top.gds", def: "project/runs/run/final/def/top.def", odb: "project/runs/run/final/odb/top.odb", metrics: "project/runs/run/final/metrics.json", render: "project/runs/run/final/render/top.png" };
 const LOG = [
   "LibreLane 3.0.17",
   "[12:00:00] Running 'Verilator.Lint' at 'runs/run/01-verilator-lint'…",
@@ -355,6 +394,7 @@ try {
     "reports/synthesis/stat.rpt",
     "reports/timing/nom_tt_025C_1v80/max.rpt",
     "reports/timing/nom_tt_025C_1v80/min.rpt",
+    "reports/timing/nom_tt_025C_1v80/violator_list.rpt",
   ]);
   for (const [tab, path] of [["synthesis", "reports/synthesis/stat.rpt"], ["power", "reports/synthesis/power.rpt"], ["area", "reports/floorplan/core_area.rpt"], ["timing", "reports/signoff/multi_corner_sta.summary.rpt"], ["runtime", "reports/runtime.txt"]]) {
     await page.click(`#flow-summary-tabs [data-summary="${tab}"]`);
@@ -365,10 +405,28 @@ try {
   await page.click('#flow-summary-tabs [data-summary="paths"]');
   await until(() => document.querySelectorAll(".flow-summary-text").length === 2, "the paths tab");
   expect("the corners, nominal first", await page.locator("#flow-path-corner option").allTextContents(), ["nom_tt_025C_1v80", "max_ss_100C_1v60"]);
-  expect("setup and hold, nominal", await page.locator(".flow-summary-text").allTextContents(), ["setup path, nominal\n", "hold path, nominal\n"]);
+  expect("setup and hold, nominal", await page.locator(".flow-summary-text").allTextContents(), [SETUP_NOMINAL, "hold path, nominal\n"]);
+  // Why it is slow, worked out from the report, the failing endpoints and
+  // the netlist, which names the registers.
+  await until(() => document.querySelector("#flow-slow-groups td:nth-child(3)")?.textContent === "count[0]", "what is slow, by the registers' names");
+  expect("the verdict", await page.textContent("#flow-slow-verdict"), "Timing not met: 1 path fails, worst -0.88 ns of 10.00 ns");
+  expect("the failing paths, grouped", await page.locator("#flow-slow-groups tbody td").allTextContents(), ["1", "-0.880", "count[0]", "total[1]"]);
+  expect(
+    "what might help",
+    await page.locator("#flow-slow-help .title").allTextContents(),
+    ["Delay cells are used as buffers", "The logic alone is too slow for this clock", "As built, it works at 10.88 ns (91.9 MHz)"],
+  );
+  expect(
+    "the slowest path, part by part",
+    await page.locator(".flow-slow-path[open] .flow-slow-parts th").allTextContents(),
+    ["clock to the start", "start (clock to output)", "logic", "buffers", "delay cells", "wires", "arrives"],
+  );
+  expect("its delay cell", await page.locator(".flow-slow-stages tr.kind-delay-cell td:first-child").allTextContents(), ["fanout1/X"]);
   await page.selectOption("#flow-path-corner", "max_ss_100C_1v60");
   await until(() => document.querySelector(".flow-summary-text")?.textContent === "setup path, slow\n", "the slow corner read");
   expect("setup and hold, slow", await page.locator(".flow-summary-text").allTextContents(), ["setup path, slow\n", "hold path, slow\n"]);
+  expect("a report with no paths: nothing said of them", await page.locator("#flow-slow").count(), 0);
+
   await page.click('#flow-summary-tabs [data-summary="overview"]');
   await until(() => document.querySelector("#flow-reports") !== null, "the overview again");
 
@@ -422,7 +480,8 @@ try {
   await page.check('#flow-tree li[data-path="project/runs/run/final/odb/top.odb"] input');
   const ticked = [...REPORTS, "project/runs/run/final/odb/top.odb"];
   const bytes = ticked.reduce((sum, path) => sum + Buffer.byteLength(FILES[path]), 0);
-  expect("what the button says", (await page.textContent("#flow-download")).trim(), `Download ${ticked.length} (${bytes} B)`);
+  const size = bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} kB`;
+  expect("what the button says", (await page.textContent("#flow-download")).trim(), `Download ${ticked.length} (${size})`);
   const [saved] = await Promise.all([page.waitForEvent("download"), page.click("#flow-download")]);
   const folder = mkdtempSync(join(tmpdir(), "creda-flow-"));
   const zip = join(folder, saved.suggestedFilename());
@@ -895,6 +954,20 @@ try {
   await until(() => /^Clean/.test(document.querySelector("#flow-verdict")?.textContent.trim() ?? ""), "its verdict, once done");
   expect("its outputs asked for once, when done, not while it ran", asked.filter((line) => line === `GET /api/runs/${LIVE_ID}/outputs`).length, 1);
   expect("its log asked for once", asked.filter((line) => line === `GET /api/runs/${LIVE_ID}/log`).length, 1);
+
+  // A suggestion of why it is slow, tried: the run form, its setting
+  // added to the job's config.
+  await page.click(`#flow-list li[data-id="${ADDER.id}"]`);
+  await until(`document.querySelector("#flow")?.dataset.picked === "${ADDER.id}" && document.querySelector("#flow-summary-tabs") !== null`, "the adder picked, for a suggestion");
+  await page.click('#flow-summary-tabs [data-summary="paths"]');
+  await until(() => document.querySelector('#flow-slow-help [data-setting="EXTRA_EXCLUDED_CELLS"]') !== null, "the suggestions");
+  await page.click('#flow-slow-help [data-setting="EXTRA_EXCLUDED_CELLS"]');
+  await until(() => document.querySelector("#flow-config")?.value.includes("EXTRA_EXCLUDED_CELLS"), "the run form with the setting");
+  expect(
+    "run again with the setting, the rest as it was",
+    JSON.parse(await page.inputValue("#flow-config")),
+    { CLOCK_PERIOD: 10, FP_CORE_UTIL: 40, EXTRA_EXCLUDED_CELLS: ["sky130_fd_sc_hd__clkdlybuf4s25*"] },
+  );
 
   // Run again: the adder's job in the form, a setting changed, one looked
   // up and added, one LibreLane has not flagged, a time limit; sent as

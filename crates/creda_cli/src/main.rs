@@ -446,6 +446,23 @@ enum FlowCommand {
     /// default and units, and what it is for. Those with this in their
     /// name or description, if given.
     Variables { matching: Option<String> },
+    /// Why a run is slow: the paths that fail, grouped by the registers
+    /// they start and end at (or the five slowest, when none fails); the
+    /// slowest taken apart into clock, logic, buffers and wires; and what
+    /// might help, each with why. Read from the run's folder under `out`
+    /// if it was taken back, else from the server.
+    Slow {
+        id: String,
+        /// The corner, as `nom_tt_025C_1v80`; the nominal typical one if
+        /// not given.
+        #[arg(long)]
+        corner: Option<String>,
+        /// Every failing endpoint as well, not only the groups.
+        #[arg(long)]
+        every: bool,
+        #[arg(long, default_value = "runs")]
+        out: PathBuf,
+    },
     /// List the server's runs, newest first.
     Runs {
         #[arg(long)]
@@ -661,6 +678,12 @@ fn main() -> ExitCode {
                 FlowCommand::Variables { matching } => {
                     flow::variables(&server, matching.as_deref())
                 }
+                FlowCommand::Slow {
+                    id,
+                    corner,
+                    every,
+                    out,
+                } => flow::slow(&server, &id, corner.as_deref(), every, &out),
                 FlowCommand::Runs {
                     design,
                     status,

@@ -12,6 +12,7 @@
 
 #[cfg(feature = "client")]
 pub mod http;
+pub mod timing;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

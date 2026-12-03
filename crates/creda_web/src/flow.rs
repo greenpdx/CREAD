@@ -20,6 +20,15 @@ pub fn flow_verdict(metrics_json: &str) -> String {
     .to_string()
 }
 
+/// Why a run is slow and what might help, as `creda flow slow` works it
+/// out: from its setup report, its failing endpoints and its netlist (the
+/// two last if it has them), as JSON (see `creda_flow::timing::to_json`).
+#[wasm_bindgen]
+pub fn flow_slow(report: &str, violators: Option<String>, netlist: Option<String>) -> String {
+    let analysis = creda_flow::timing::analyse(report, violators.as_deref(), netlist.as_deref());
+    creda_flow::timing::to_json(&analysis).to_string()
+}
+
 /// A zip of files: their paths, their sizes, and their bytes one after
 /// the other, in that order.
 #[wasm_bindgen]
@@ -63,6 +72,13 @@ mod tests {
                 "wrong": ["timing__setup__ws is -0.25, timing not met"],
             })
         );
+    }
+
+    #[test]
+    fn a_run_with_no_paths_is_said_to_have_none() {
+        let said: Value = serde_json::from_str(&flow_slow("setup path\n", None, None)).unwrap();
+        assert_eq!(said["worst"], Value::Null);
+        assert_eq!(said["slowest"], json!([]));
     }
 
     #[test]
