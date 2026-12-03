@@ -97,7 +97,7 @@ try {
   expect("nothing to undo yet", await page.locator("#wave-undo").count(), 0);
   await page.mouse.dblclick(...(await at(45, 0)));
   await page.waitForSelector("#wave-field", { timeout: 5000 }).catch(() => {});
-  expect("a field on the row of en at 45, holding what en was then", [await page.textContent("#wave-field label"), await page.inputValue("#wave-field-value"), await page.getAttribute("#wave-field", "data-time")], ["en from 45", "1", "45"]);
+  expect("a field on the row of en at 45, holding what en was then", [await page.textContent("#wave-field label"), await page.inputValue("#wave-field-value"), await page.getAttribute("#wave-field", "data-time")], ["en from 2D", "1", "45"]); // the label in hex, the data in decimal
   expect("focused, all of it selected", await page.evaluate(() => {
     const input = document.querySelector("#wave-field-value");
     return [document.activeElement === input, input.selectionStart, input.selectionEnd];

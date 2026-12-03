@@ -167,7 +167,7 @@ try {
   // sheet then, and its line in the editor.
   await page.click("#bench-log li >> nth=0");
   await until(() => JSON.parse(document.querySelector("#waveform")?.dataset.status ?? "{}").cursor === 70, null, "the cursor at 70");
-  expect("the sheet at that time", (await page.textContent("#sim-then"))?.includes("time 70"), true);
+  expect("the sheet at that time", (await page.textContent("#sim-then"))?.includes("time 46"), true); // 70 in hex
   expect("its line marked", await bench("marked"), "18");
   // The sheet's values then: q was 5.
   expect("q at 70", await page.evaluate(() => JSON.parse(document.querySelector("#waveform").dataset.status).cursor), 70);

@@ -1,15 +1,15 @@
 line wave-axis 130,16 130,22
 text wave-axis 133,10 start 11 "0"
-line wave-axis 255.84,16 255.84,22
-text wave-axis 258.84,10 start 11 "500"
-line wave-axis 381.67,16 381.67,22
-text wave-axis 384.67,10 start 11 "1000"
-line wave-axis 507.51,16 507.51,22
-text wave-axis 510.51,10 start 11 "1500"
-line wave-axis 633.34,16 633.34,22
-text wave-axis 636.34,10 start 11 "2000"
-line wave-axis 759.18,16 759.18,22
-text wave-axis 762.18,10 start 11 "2500"
+line wave-axis 258.86,16 258.86,22
+text wave-axis 261.86,10 start 11 "200"
+line wave-axis 387.71,16 387.71,22
+text wave-axis 390.71,10 start 11 "400"
+line wave-axis 516.57,16 516.57,22
+text wave-axis 519.57,10 start 11 "600"
+line wave-axis 645.42,16 645.42,22
+text wave-axis 648.42,10 start 11 "800"
+line wave-axis 774.28,16 774.28,22
+text wave-axis 777.28,10 start 11 "A00"
 line wave-axis 0,22 800,22
 text wave-name 16,33 start 11 "clk"
 rect wave-busy 130,26 657.11x14

@@ -292,7 +292,7 @@ try {
   }
   await page.fill("#sim-many", "20");
   await page.click("#sim-n");
-  await until(() => document.querySelector("#sim-bar-time")?.textContent === "time 200", "twenty cycles run");
+  await until(() => document.querySelector("#sim-bar-time")?.textContent === "time C8", "twenty cycles run"); // 200 in hex
   const waveStatus = () => page.evaluate(() => JSON.parse(document.querySelector("#waveform").dataset.status));
   const rows = (await waveStatus()).rows.map((row) => row.name);
   expect("five rows", rows.length, 5);

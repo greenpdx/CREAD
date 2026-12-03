@@ -1,15 +1,17 @@
 line wave-axis 130,16 130,22
 text wave-axis 133,10 start 11 "0"
-line wave-axis 255,16 255,22
-text wave-axis 258,10 start 11 "5"
-line wave-axis 380,16 380,22
-text wave-axis 383,10 start 11 "10"
-line wave-axis 505,16 505,22
-text wave-axis 508,10 start 11 "15"
+line wave-axis 230,16 230,22
+text wave-axis 233,10 start 11 "4"
+line wave-axis 330,16 330,22
+text wave-axis 333,10 start 11 "8"
+line wave-axis 430,16 430,22
+text wave-axis 433,10 start 11 "C"
+line wave-axis 530,16 530,22
+text wave-axis 533,10 start 11 "10"
 line wave-axis 630,16 630,22
-text wave-axis 633,10 start 11 "20"
-line wave-axis 755,16 755,22
-text wave-axis 758,10 start 11 "25"
+text wave-axis 633,10 start 11 "14"
+line wave-axis 730,16 730,22
+text wave-axis 733,10 start 11 "18"
 line wave-axis 0,22 800,22
 text wave-name 16,33 start 11 "clk"
 text live 124,33 end 11 "0"
@@ -57,4 +59,4 @@ text wave-text 777.5,121 center 11 "2"
 line wave-axis 130,0 130,200
 line wave-marker 755,0 755,200
 line wave-cursor 630,0 630,200
-text wave-cursor 124,10 end 11 "20  Δ 5"
+text wave-cursor 124,10 end 11 "14  Δ 5"

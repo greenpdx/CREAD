@@ -1,19 +1,13 @@
-line wave-axis 186.6,16 186.6,22
-text wave-axis 189.6,10 start 11 "2460"
-line wave-axis 266.6,16 266.6,22
-text wave-axis 269.6,10 start 11 "2480"
-line wave-axis 346.6,16 346.6,22
-text wave-axis 349.6,10 start 11 "2500"
-line wave-axis 426.6,16 426.6,22
-text wave-axis 429.6,10 start 11 "2520"
-line wave-axis 506.6,16 506.6,22
-text wave-axis 509.6,10 start 11 "2540"
+line wave-axis 202.6,16 202.6,22
+text wave-axis 205.6,10 start 11 "9A0"
+line wave-axis 330.6,16 330.6,22
+text wave-axis 333.6,10 start 11 "9C0"
+line wave-axis 458.6,16 458.6,22
+text wave-axis 461.6,10 start 11 "9E0"
 line wave-axis 586.6,16 586.6,22
-text wave-axis 589.6,10 start 11 "2560"
-line wave-axis 666.6,16 666.6,22
-text wave-axis 669.6,10 start 11 "2580"
-line wave-axis 746.6,16 746.6,22
-text wave-axis 749.6,10 start 11 "2600"
+text wave-axis 589.6,10 start 11 "A00"
+line wave-axis 714.6,16 714.6,22
+text wave-axis 717.6,10 start 11 "A20"
 line wave-axis 0,22 800,22
 text wave-name 16,33 start 11 "clk"
 line one 130,26 146.6,26

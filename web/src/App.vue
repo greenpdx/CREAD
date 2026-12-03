@@ -1082,6 +1082,9 @@ function show(state: SimState | null) {
 // The time whose values are on the sheet, when that is not now: the
 // waveform's cursor, where it is anywhere but the present.
 const sheetTime = ref<number | null>(null);
+/// A time as the page writes it: in hex, upper case, as the waveform's
+/// axis writes it.
+const inHex = (time: number) => Math.round(time).toString(16).toUpperCase();
 let showing = 0;
 
 /// Tells the worker which level is on the sheet, and shows what it
@@ -1512,6 +1515,7 @@ interface WaveRow {
 interface WaveStatus {
   from: number;
   scale: number;
+  end: number;
   cursor: number | null;
   marker: number | null;
   selected: string | null;
@@ -1519,6 +1523,26 @@ interface WaveStatus {
 }
 const waveCanvas = ref<HTMLCanvasElement | null>(null);
 const waveStatus = ref<WaveStatus | null>(null);
+/// The width of the waveform's canvas, as last sized: the plot is this
+/// less the names, 130 pixels.
+const waveWidth = ref(0);
+/// The times shown, from the left of the plot to its right.
+function waveSpan(): { from: number; to: number } | null {
+  const status = waveStatus.value;
+  const plot = waveWidth.value - 130;
+  if (!status || plot <= 0 || status.scale <= 0) return null;
+  return { from: status.from, to: status.from + plot / status.scale };
+}
+/// The slider's thumb, as parts of the whole run: where it starts and how
+/// much of it is shown.
+const waveThumb = computed(() => {
+  const span = waveSpan();
+  const end = waveStatus.value?.end ?? 0;
+  if (!span || end <= 0) return null;
+  const from = Math.min(Math.max(span.from / end, 0), 1);
+  const to = Math.min(Math.max(span.to / end, from), 1);
+  return { left: from * 100, width: Math.max((to - from) * 100, 0.5) };
+});
 const waveHeight = ref(Number(remembered("creda-wave-height")) || 190);
 /// The most the waveform may be: three quarters of the window.
 const waveMost = () => Math.max(120, Math.round(window.innerHeight * 0.75));
@@ -1548,6 +1572,10 @@ const wavePaint = ref(0);
 const waveAnswer = ref(0);
 const waveAnswers = ref(0);
 let wave: Wave | null = null;
+/// The label beside the pointer resting on the plot: the row under it,
+/// the time there, and its value in hex; where on the page, and whether
+/// it goes left of the pointer, near the right edge.
+const waveHover = ref<{ x: number; y: number; left: boolean; name: string; time: number; value: string | null; text: string } | null>(null);
 let waveObserver: ResizeObserver | null = null;
 // Whether a request is with the worker, and whether the view has
 // changed since it was made.
@@ -1615,6 +1643,7 @@ function resizeWave() {
     return;
   }
   const { clientWidth: width, clientHeight: height } = element;
+  waveWidth.value = width;
   element.width = Math.round(width * window.devicePixelRatio);
   element.height = Math.round(height * window.devicePixelRatio);
   if (wave) {
@@ -1643,6 +1672,7 @@ watch(simulating, async (on) => {
 });
 
 function waveDown(event: PointerEvent) {
+  waveHover.value = null;
   (document.activeElement as HTMLElement | null)?.blur?.();
   (event.target as Element).setPointerCapture(event.pointerId);
   waveFocus = true;
@@ -1652,9 +1682,92 @@ function waveDown(event: PointerEvent) {
 
 function waveMove(event: PointerEvent) {
   if (event.buttons !== 0) {
+    waveHover.value = null;
     wave?.pointer_move(event.offsetX, event.offsetY);
     void refreshWave();
+  } else {
+    hoverWave(event);
   }
+}
+
+/// The pointer resting on the plot: the value of the row under it, in
+/// hex, as the row is drawn there. Where the row changes more often than
+/// can be shown, it says so. Nothing off the rows, and while the field to
+/// set an input is open.
+function hoverWave(event: PointerEvent) {
+  const found = waveField.value ? undefined : wave?.hover_at(event.offsetX, event.offsetY);
+  if (!found) {
+    waveHover.value = null;
+    return;
+  }
+  const at = JSON.parse(found) as { name: string; time: number; bits: number; hex: string | null };
+  const canvas = event.target as HTMLCanvasElement;
+  waveHover.value = {
+    x: canvas.offsetLeft + event.offsetX,
+    y: canvas.offsetTop + event.offsetY,
+    left: event.offsetX > canvas.clientWidth - 240,
+    name: at.name,
+    time: at.time,
+    value: at.hex,
+    text: `${at.hex ?? "changes too often to show: zoom in"} @ ${at.time.toString(16).toUpperCase()}`,
+  };
+}
+
+// ---- the slider over the time axis ----
+// The whole bar is the whole run; the thumb is what the plot shows. A
+// drag of the thumb moves the view, a drag of either end of it zooms,
+// and a press on the bar beside it takes the thumb there.
+
+let sliderDrag: { mode: "move" | "from" | "to"; x: number; from: number; to: number; width: number } | null = null;
+
+function sliderDown(event: PointerEvent) {
+  const span = waveSpan();
+  const end = waveStatus.value?.end ?? 0;
+  if (!wave || !span || end <= 0) return;
+  const track = event.currentTarget as HTMLElement;
+  track.setPointerCapture(event.pointerId);
+  waveHover.value = null;
+  const part = (event.target as HTMLElement).dataset.part;
+  let { from, to } = span;
+  if (part !== "thumb" && part !== "from" && part !== "to") {
+    // Beside the thumb: centred where pressed, then dragged from there.
+    const box = track.getBoundingClientRect();
+    const at = ((event.clientX - box.left) / box.width) * end;
+    const half = (to - from) / 2;
+    from = at - half;
+    to = at + half;
+    wave.show_span(from, to);
+    void refreshWave();
+  }
+  const mode = part === "from" || part === "to" ? part : "move";
+  sliderDrag = { mode, x: event.clientX, from, to, width: track.clientWidth };
+}
+
+function sliderMove(event: PointerEvent) {
+  const end = waveStatus.value?.end ?? 0;
+  if (!wave || !sliderDrag || end <= 0) return;
+  const drag = sliderDrag;
+  const by = ((event.clientX - drag.x) / Math.max(drag.width, 1)) * end;
+  // No nearer than the waveform goes: 200 pixels to a time unit.
+  const least = Math.max((waveWidth.value - 130) / 200, 1e-3);
+  let { from, to } = drag;
+  if (drag.mode === "move") {
+    from += by;
+    to += by;
+    const room = Math.max(end, drag.to);
+    if (from < 0) [from, to] = [0, to - from];
+    if (to > room) [from, to] = [from - (to - room), room];
+  } else if (drag.mode === "from") {
+    from = Math.min(Math.max(from + by, 0), to - least);
+  } else {
+    to = Math.max(Math.min(to + by, Math.max(end, drag.to)), from + least);
+  }
+  wave.show_span(from, to);
+  void refreshWave();
+}
+
+function sliderUp() {
+  sliderDrag = null;
 }
 
 function waveUp(event: PointerEvent) {
@@ -1682,6 +1795,7 @@ function waveUp(event: PointerEvent) {
 const WAVE_GUTTER = 130;
 
 function waveWheel(event: WheelEvent) {
+  waveHover.value = null;
   // Two fingers: sideways along the time, up and down through the rows.
   // A wheel's notch: over the names, through the rows; with Shift, along
   // the time; else, or a pinch, zooms the time.
@@ -2255,7 +2369,7 @@ onBeforeUnmount(() => {
         <input id="sim-many" v-model.number="manyCycles" type="number" min="1" title="How many cycles the next button runs" aria-label="cycles" />
         <button id="sim-n" type="button" title="That many cycles" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: Math.max(1, Math.floor(manyCycles) || 1) }))">Cycles</button>
         <span class="divider" aria-hidden="true" />
-        <span id="sim-bar-time">time {{ sim.time }}</span>
+        <span id="sim-bar-time">time {{ inHex(sim.time) }}</span>
       </div>
       <div v-if="simulating" v-show="benchWaves || !benchOpen" id="wave" :class="{ full: benchFocus }" :style="benchFocus ? {} : { height: `${waveHeight}px` }">
         <Splitter v-show="!benchFocus" id="wave-divider" axis="y" :grow="-1" :size="waveHeight" :least="90" :most="waveMost()" label="waveform" @size="waveHeight = $event" @done="keep('creda-wave-height', String(waveHeight))" @fold="waveHeight = waveHeight > 90 ? 90 : 190" />
@@ -2277,13 +2391,17 @@ onBeforeUnmount(() => {
           <span class="spacer" />
           <button v-if="(sim?.undo ?? 0) > 0" id="wave-undo" type="button" title="Take back the last input set from a time, and play the run again (Ctrl+Z)" @click="undoFrom">Undo set</button>
           <input v-if="waveStatus && waveStatus.rows.length > 0" id="wave-find" v-model="waveFind" type="search" placeholder="find a row" spellcheck="false" title="Part of a row's name; Enter goes to the next with it" @keydown.enter.prevent="findRow" />
-          <span v-if="waveStatus?.cursor != null" id="wave-cursor">cursor {{ waveStatus.cursor }}<template v-if="waveStatus.marker != null"> · marker {{ waveStatus.marker }} · {{ Math.abs(waveStatus.cursor - waveStatus.marker) }} apart</template></span>
+          <span v-if="waveStatus?.cursor != null" id="wave-cursor">cursor {{ inHex(waveStatus.cursor) }}<template v-if="waveStatus.marker != null"> · marker {{ inHex(waveStatus.marker) }} · {{ inHex(Math.abs(waveStatus.cursor - waveStatus.marker)) }} apart</template></span>
           <button id="wave-span" type="button" :disabled="waveStatus?.cursor == null || waveStatus?.marker == null" title="Show the time from the marker to the cursor (Z); Shift with a press puts the marker" @click="zoomToSpan">Zoom to span</button>
           <button id="wave-fit" type="button" title="Show the whole run, and keep up with it" @click="fitWave">Fit</button>
         </div>
-        <canvas id="waveform" ref="waveCanvas" :data-status="JSON.stringify(waveStatus)" :data-items="waveItems" :data-paint="wavePaint" :data-answer="waveAnswer" :data-answers="waveAnswers" @wheel.prevent="waveWheel" @pointerdown="waveDown" @pointermove="waveMove" @pointerup="waveUp" @pointercancel="waveUp" @dblclick="waveTwice" @contextmenu.prevent />
+        <div v-if="waveThumb" id="wave-slider" title="All of the run: drag the thumb to see another part, drag an end of it to zoom" @pointerdown="sliderDown" @pointermove="sliderMove" @pointerup="sliderUp" @pointercancel="sliderUp">
+          <div id="wave-thumb" data-part="thumb" :style="{ left: `${waveThumb.left}%`, width: `${waveThumb.width}%` }"><span class="end from" data-part="from"></span><span class="end to" data-part="to"></span></div>
+        </div>
+        <canvas id="waveform" ref="waveCanvas" :data-status="JSON.stringify(waveStatus)" :data-items="waveItems" :data-paint="wavePaint" :data-answer="waveAnswer" :data-answers="waveAnswers" @wheel.prevent="waveWheel" @pointerdown="waveDown" @pointermove="waveMove" @pointerup="waveUp" @pointercancel="waveUp" @pointerleave="waveHover = null" @dblclick="waveTwice" @contextmenu.prevent />
+        <div v-if="waveHover" id="wave-hover" :class="{ left: waveHover.left }" :style="{ left: `${waveHover.x}px`, top: `${waveHover.y}px` }" :data-name="waveHover.name" :data-time="waveHover.time" :data-value="waveHover.value">{{ waveHover.text }}</div>
         <form v-if="waveField" id="wave-field" :style="{ left: `${waveField.x}px`, top: `${waveField.y}px` }" :data-input="waveField.name" :data-time="waveField.time" @submit.prevent="commitWaveField">
-          <label for="wave-field-value">{{ waveField.name }} from {{ waveField.time }}<span v-if="waveField.clock" class="note"> · a clock: its period</span></label>
+          <label for="wave-field-value">{{ waveField.name }} from {{ inHex(waveField.time) }}<span v-if="waveField.clock" class="note"> · a clock: its period</span></label>
           <input id="wave-field-value" ref="waveFieldInput" v-model="waveField.text" spellcheck="false" autocomplete="off" :title="waveField.clock ? 'The period from this time, an even number of time units; Enter sets it, Escape leaves it' : 'The value from this time: a number, 0x hex, 0b binary, or x; Enter sets it and plays the run again, Escape leaves it'" @input="waveField.error = ''" @keydown.escape.prevent="waveField = null" @blur="waveFieldBlurred" />
           <p v-if="waveField.error" id="wave-field-error">{{ waveField.error }}</p>
         </form>
@@ -2332,7 +2450,7 @@ onBeforeUnmount(() => {
       </section>
       <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate" :data-history="sim?.history" :data-memory="sim?.memory" :data-look="sim?.look" :data-places="inputPlaces()">
         <h2>
-          Simulation <span v-if="sim" class="count">time {{ sim.time }}</span>
+          Simulation <span v-if="sim" class="count">time {{ inHex(sim.time) }}</span>
           <span v-if="running" id="sim-rate" class="count"> · {{ Math.round(simRate).toLocaleString("en") }} cycles/s</span>
         </h2>
         <div v-if="sim && !simError" id="sim-controls">
@@ -2348,9 +2466,9 @@ onBeforeUnmount(() => {
         <p v-if="simError" id="sim-error">{{ simError }}</p>
         <p v-else-if="sim && status?.path === null" id="sim-nowhere" class="note">{{ status.module }} is shown as no one instance of it, so there are no values on its wires: choose one above the sheet</p>
         <p v-else-if="sim && status && status.path !== null && status.path.length > 0" id="sim-inside" class="note">the wires show the values inside {{ status.trail.slice(1).map((step) => step.name).join(".") }}; the inputs and outputs here are the top module's</p>
-        <p v-if="sim && sim.from > 0" id="sim-from" class="note">the history starts at time {{ sim.from }}: what was before it was dropped to keep it to {{ Math.round(sim.history / 1048576) }} MB</p>
+        <p v-if="sim && sim.from > 0" id="sim-from" class="note">the history starts at time {{ inHex(sim.from) }}: what was before it was dropped to keep it to {{ Math.round(sim.history / 1048576) }} MB</p>
         <p v-if="sheetTime !== null" id="sim-then">
-          the sheet shows time {{ sheetTime }}, where the cursor is
+          the sheet shows time {{ sheetTime === null ? sheetTime : inHex(sheetTime) }}, where the cursor is
           <button id="sim-now" type="button" title="Take the cursor away: the sheet shows the present" @click="backToNow">Now</button>
         </p>
         <template v-if="sim && !simError">
@@ -2501,6 +2619,62 @@ aside {
 #sheet-field input {
   width: 9rem;
   font-family: ui-monospace, monospace;
+}
+#wave-slider {
+  position: relative;
+  flex: none;
+  height: 12px;
+  /* Under the plot, and clear of the divider at the right sidebar. */
+  margin: 3px 8px 1px 130px;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  background: #161b22;
+  cursor: pointer;
+  touch-action: none;
+}
+#wave-thumb {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 10px;
+  border-radius: 5px;
+  background: #388bfd55;
+  border: 1px solid #388bfd;
+  box-sizing: border-box;
+  cursor: grab;
+}
+#wave-thumb .end {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  background: #388bfd;
+  cursor: ew-resize;
+}
+#wave-thumb .end.from {
+  left: 0;
+  border-radius: 4px 0 0 4px;
+}
+#wave-thumb .end.to {
+  right: 0;
+  border-radius: 0 4px 4px 0;
+}
+#wave-hover {
+  position: absolute;
+  z-index: 5;
+  transform: translate(14px, 14px);
+  padding: 0.2rem 0.45rem;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  background: #0d1117;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px #0008;
+}
+#wave-hover.left {
+  transform: translate(calc(-100% - 14px), 14px);
 }
 #wave-field {
   position: absolute;

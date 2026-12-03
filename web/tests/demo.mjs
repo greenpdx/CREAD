@@ -85,6 +85,56 @@ try {
   expect("ADD at first", await at(2), "ADD");
   expect("SLL from the first edge", await at(10), "SLL");
   expect("SUB from the eighth", await at(80), "SUB");
+  // The pointer resting on a row: its value there, in hex. Rows are 22
+  // pixels, under an axis of 22.
+  const hover = async (row, time) => {
+    const { from, scale } = await wave();
+    await page.mouse.move(waveBox.x + 130 + (time - from) * scale, waveBox.y + 22 + 22 * row + 11);
+    await settled();
+    const label = page.locator("#wave-hover");
+    if ((await label.count()) === 0) return null;
+    return [await label.getAttribute("data-name"), await label.getAttribute("data-value"), await label.textContent()];
+  };
+  const number = (shown) => shown && [shown[0], parseInt(shown[1], 16)];
+  expect("a over the plot: 5", number(await hover(1, 40)), ["a", 5]);
+  const y = await hover(3, 82);
+  expect("y while SUB: 5 - 3", number(y), ["y", 2]);
+  expect("written as the value and the time, in hex", y?.[2], "2 @ 52");
+  expect("op at first: ADD is 0", number(await hover(0, 2)), ["op", 0]);
+  await page.mouse.move(waveBox.x + 60, waveBox.y + 22 + 11);
+  await settled();
+  expect("none over the names", await page.locator("#wave-hover").count(), 0);
+
+  // The slider over the axis: all of the run, its thumb what is shown.
+  await page.click("#wave-fit");
+  await settled();
+  const track = await page.locator("#wave-slider").boundingBox();
+  const thumb = () => page.locator("#wave-thumb").boundingBox();
+  const drag = async (from, to) => {
+    await page.mouse.move(from[0], from[1]);
+    await page.mouse.down();
+    await page.mouse.move(to[0], to[1], { steps: 6 });
+    await page.mouse.up();
+    await settled();
+    await settled();
+  };
+  let box = await thumb();
+  expect("fitted: the thumb is the whole bar", Math.abs(box.x - track.x) < 3 && Math.abs(box.width - track.width) < 4, true);
+  const fitted = await wave();
+  // Its right end dragged to the middle: half the run shown, from the
+  // start, about twice as near.
+  const end = await page.locator("#wave-thumb .end.to").boundingBox();
+  await drag([end.x + end.width / 2, end.y + end.height / 2], [track.x + track.width / 2, end.y + end.height / 2]);
+  const near = await wave();
+  expect("an end dragged in: about twice as near", Math.round(near.scale / fitted.scale), 2);
+  expect("from the same time", Math.abs(near.from - fitted.from) < 1, true);
+  // The thumb dragged on by a quarter of the bar: a quarter of the run
+  // later, as near as it was.
+  box = await thumb();
+  await drag([box.x + box.width / 2, box.y + box.height / 2], [box.x + box.width / 2 + track.width / 4, box.y + box.height / 2]);
+  const later = await wave();
+  expect("the thumb dragged: a quarter of the run on", Math.round((later.from - near.from) / (later.end / 4)), 1);
+  expect("as near as before", Math.abs(later.scale - near.scale) / near.scale < 0.01, true);
   if (screenshot) {
     await page.screenshot({ path: screenshot });
   }

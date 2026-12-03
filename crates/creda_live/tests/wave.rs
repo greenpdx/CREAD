@@ -152,7 +152,7 @@ fn the_counter_draws_as_kept_at_three_zooms() {
     );
     assert!(start.contains(&Item::Text {
         at: (GUTTER - 6.0, AXIS / 2.0 - 1.0),
-        text: "20  \u{394} 5".into(),
+        text: "14  \u{394} 5".into(), // cursor 0x14 (20), marker 5 away, in hex
         size: 11.0,
         align: creda_schem::draw::Align::End,
         style: Style::WaveCursor,
@@ -490,4 +490,132 @@ fn rows_scroll_are_found_and_a_span_is_zoomed_to() {
         "{from}..{to} holds {low}..{high}"
     );
     assert!(to - from < (high - low) * 1.1);
+}
+
+#[test]
+fn the_pointer_over_a_row_reads_its_value_as_drawn() {
+    let session = counter();
+    let mut wave = wave();
+    refresh(&mut wave, &session);
+    wave.fit();
+    refresh(&mut wave, &session);
+    let row = |number: f64| AXIS + ROW * (number + 0.5);
+    // The width the wave of these tests is made with.
+    let width = 800.0;
+    // Across the plot, on q (a bus) and en (one bit): where the row is
+    // drawn as one value, the hover reads what a cursor put at that time
+    // reads, written in hex.
+    let mut values = 0;
+    for (number, name) in [(2.0, "q"), (1.0, "en")] {
+        let mut x = GUTTER + 2.0;
+        while x < width - 2.0 {
+            let hover = wave.hover_at(x, row(number)).expect("a row of the plot");
+            assert_eq!(wave.rows()[hover.row].name, name);
+            assert_eq!(hover.bit, None);
+            // Inside a stretch, not at its edge, where a column may hold
+            // the time a change is at.
+            let near = |dx: f64| wave.hover_at(x + dx, row(number)).map(|other| other.what);
+            if let What::Value(bits) = &hover.what
+                && near(-2.0).as_ref() == Some(&hover.what)
+                && near(2.0).as_ref() == Some(&hover.what)
+            {
+                let mut cursor = wave_at(&session, hover.time);
+                refresh(&mut cursor, &session);
+                let at = cursor.at_cursor()[number as usize].clone();
+                assert_eq!(
+                    Some(creda_live::wave::shown(bits, Radix::Hex)),
+                    at,
+                    "{name} at {} (x {x})",
+                    hover.time
+                );
+                values += 1;
+            }
+            x += 5.0;
+        }
+    }
+    assert!(values > 20, "only {values} places read a value");
+    // Nothing in the gutter of names, or below the rows.
+    assert_eq!(wave.hover_at(GUTTER - 5.0, row(2.0)), None);
+    assert_eq!(wave.hover_at(GUTTER + 50.0, row(30.0)), None);
+    // q opened: the line under it reads one bit of it.
+    wave.pointer_down(6.0, row(2.0), false);
+    wave.pointer_up(6.0, row(2.0));
+    assert!(wave.rows()[2].open);
+    let mut x = GUTTER + 2.0;
+    let mut bits_read = 0;
+    while x < width - 2.0 {
+        let (bus, bit) = (wave.hover_at(x, row(2.0)), wave.hover_at(x, row(3.0)));
+        if let (Some(bus), Some(bit)) = (bus, bit)
+            && let (What::Value(all), What::Value(one)) = (&bus.what, &bit.what)
+        {
+            assert_eq!(bit.row, 2);
+            let number = bit.bit.expect("a bit of the bus") as usize;
+            let place = all.len() - 1 - number;
+            assert_eq!(
+                one.as_str(),
+                &all[place..=place],
+                "bit {number} of {all} at x {x}"
+            );
+            bits_read += 1;
+        }
+        x += 5.0;
+    }
+    assert!(bits_read > 10, "only {bits_read} places read a bit");
+}
+
+/// The wave of the counter, fitted to the run, with the cursor at a time.
+fn wave_at(session: &Session, time: u64) -> Wave {
+    let mut wave = wave();
+    refresh(&mut wave, session);
+    wave.fit();
+    wave.set_cursor(Some(time));
+    wave
+}
+
+#[test]
+fn a_span_is_shown_and_its_times_are_written_in_hex() {
+    let session = counter();
+    let mut wave = wave();
+    refresh(&mut wave, &session);
+    // 0x100 time units across the plot of 800 - 130 pixels.
+    wave.show_span(0.0, 256.0);
+    refresh(&mut wave, &session);
+    let plot = 800.0 - GUTTER;
+    assert_eq!(wave.view(), (0.0, plot / 256.0));
+    let request = wave.request();
+    assert_eq!((request.from, request.to), (0, 256));
+    // A tick each 0x20, the first 80 pixels apart or more, written in
+    // hex.
+    let ticks: Vec<String> = wave
+        .items()
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Text {
+                text,
+                style: Style::WaveAxis,
+                at,
+                ..
+            } if at.1 < AXIS => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ticks,
+        ["0", "20", "40", "60", "80", "A0", "C0", "E0", "100"]
+    );
+    // The cursor's time in the corner, in hex too.
+    wave.set_cursor(Some(0xAB));
+    let corner: Vec<String> = wave
+        .items()
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Text {
+                text,
+                style: Style::WaveCursor,
+                ..
+            } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(corner, ["AB"]);
 }

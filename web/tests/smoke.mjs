@@ -507,7 +507,7 @@ try {
   // At 17 the clock is high; at 8 rst is still held.
   // The cursor was left at 45 above, where the clock is high: that is
   // what the sheet has been showing. Now takes the cursor away.
-  expect("the cursor left at 45 is on the sheet", [await pixel(10.5, 10), (await page.textContent("#sim-then")).includes("time 45")], [ONE, true]);
+  expect("the cursor left at 45 is on the sheet", [await pixel(10.5, 10), (await page.textContent("#sim-then")).includes("time 2D")], [ONE, true]); // 45 in hex
   await page.click("#sim-now");
   await settled();
   await settled();
@@ -516,7 +516,7 @@ try {
   await page.waitForSelector("#sim-then", { timeout: 5000 }).catch(() => {});
   await settled();
   expect("the cursor at 17: the clock's wire is high on the sheet", [await pixel(10.5, 10), await pixel(10.5, 14)], [ONE, ZERO]);
-  expect("and the panel says what the sheet shows", (await page.textContent("#sim-then")).trim().replace(/\s+/g, " "), "the sheet shows time 17, where the cursor is Now");
+  expect("and the panel says what the sheet shows", (await page.textContent("#sim-then")).trim().replace(/\s+/g, " "), "the sheet shows time 11, where the cursor is Now"); // 17 in hex
   expect("the panel itself is of the present", [await simTime(), await q()], [80, "07"]);
   await cursorTo(8);
   await settled();

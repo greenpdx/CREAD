@@ -219,6 +219,20 @@ pub struct Row {
     trace: Option<Trace>,
 }
 
+/// What a row shows under a point of the plot: for the page to say
+/// while the pointer rests there.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Hover {
+    /// The row, and the bit of it when the line is a bit of an open bus.
+    pub row: usize,
+    pub bit: Option<u32>,
+    /// The time under the point: a whole unit, within the run.
+    pub time: u64,
+    /// What the row holds there, as it is drawn: one value; more changes
+    /// than the columns there can show; or nothing the history reaches.
+    pub what: What,
+}
+
 /// What a press and release came to, for the page to act on.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Act {
@@ -366,6 +380,45 @@ impl Wave {
         self.from + (x - GUTTER) / self.scale
     }
 
+    /// Where a column of the traces is on screen. The time a column
+    /// starts at is a whole number, worked out as the history works it
+    /// out.
+    fn column_x(&self, column: u32) -> f64 {
+        let (drawn_from, drawn_to, columns) = self.drawn;
+        let span = u128::from(drawn_to - drawn_from);
+        let time = drawn_from + (span * u128::from(column) / u128::from(columns.max(1))) as u64;
+        self.x_of(time as f64).clamp(GUTTER, self.size.0)
+    }
+
+    /// What the row under a point of the plot shows there, from the
+    /// trace it is drawn from: none in the gutter, off the rows, or where
+    /// the row has no trace.
+    pub fn hover_at(&self, x: f64, y: f64) -> Option<Hover> {
+        if x < GUTTER || x > self.size.0 {
+            return None;
+        }
+        let (row, bit) = self.line_at(y)?;
+        let trace = self.rows[row].trace.as_ref()?;
+        let stretch = trace.stretches.iter().find(|stretch| {
+            x >= self.column_x(stretch.from) && x < self.column_x(stretch.from + stretch.count)
+        })?;
+        let what = match (&stretch.what, bit) {
+            (What::Value(bits), Some(bit)) => What::Value(
+                bits.len()
+                    .checked_sub(1 + bit as usize)
+                    .map_or("x".to_owned(), |place| bits[place..=place].to_owned()),
+            ),
+            (what, _) => what.clone(),
+        };
+        let time = self.time_at(x).round().clamp(0.0, self.end as f64) as u64;
+        Some(Hover {
+            row,
+            bit,
+            time,
+            what,
+        })
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
@@ -509,6 +562,16 @@ impl Wave {
         self.scale = (self.plot() / (span * 1.02)).clamp(1e-7, 200.0);
         self.from = self.start as f64;
         self.follow = true;
+    }
+
+    /// Shows the times from `from` to `to` across the plot, as the slider
+    /// over the axis sets them. Showing up to the end of the run keeps up
+    /// with it, as Fit does.
+    pub fn show_span(&mut self, from: f64, to: f64) {
+        let span = (to - from).max(1e-3);
+        self.scale = (self.plot() / span).clamp(1e-7, 200.0);
+        self.from = from;
+        self.follow = to >= self.end as f64;
     }
 
     /// Moves the times shown by a distance on the screen, as a trackpad's
@@ -655,17 +718,17 @@ impl Wave {
                 });
             };
 
-        // The axis: a tick wherever a round number of time units falls,
-        // no closer than 80 pixels.
+        // The axis: a tick wherever a round number of time units in hex
+        // falls, no closer than 80 pixels, written in hex.
         let mut step = 1u64;
         'found: loop {
-            for by in [1, 2, 5] {
+            for by in [1, 2, 4, 8] {
                 if (step * by) as f64 * self.scale >= 80.0 {
                     step *= by;
                     break 'found;
                 }
             }
-            step *= 10;
+            step *= 16;
         }
         let first = (self.from.max(0.0) / step as f64).ceil() as u64 * step;
         let mut tick = first;
@@ -679,7 +742,7 @@ impl Wave {
             text(
                 &mut items,
                 (x + 3.0, AXIS / 2.0 - 1.0),
-                &tick.to_string(),
+                &format!("{tick:X}"),
                 Align::Start,
                 Style::WaveAxis,
             );
@@ -692,14 +755,7 @@ impl Wave {
         });
 
         // Where a column of the traces is on screen.
-        let (drawn_from, drawn_to, columns) = self.drawn;
-        let column_x = |column: u32| {
-            // The time a column starts at is a whole number, worked out
-            // as the history works it out.
-            let span = u128::from(drawn_to - drawn_from);
-            let time = drawn_from + (span * u128::from(column) / u128::from(columns.max(1))) as u64;
-            self.x_of(time as f64).clamp(GUTTER, width)
-        };
+        let column_x = |column: u32| self.column_x(column);
         let at_cursor = self.at_cursor();
         for (line, (number, bit)) in self.lines().into_iter().enumerate() {
             let row = &self.rows[number];
@@ -897,9 +953,9 @@ impl Wave {
         // marker.
         let corner = match (self.cursor, self.marker) {
             (Some(cursor), Some(marker)) => {
-                format!("{cursor}  \u{394} {}", cursor.abs_diff(marker))
+                format!("{cursor:X}  \u{394} {:X}", cursor.abs_diff(marker))
             }
-            (Some(cursor), None) => cursor.to_string(),
+            (Some(cursor), None) => format!("{cursor:X}"),
             (None, _) => String::new(),
         };
         text(

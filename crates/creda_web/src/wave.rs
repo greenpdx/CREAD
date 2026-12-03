@@ -3,7 +3,7 @@
 //! The history is in the worker. The page asks this what it needs,
 //! passes that to the worker, and gives the answer back here to draw.
 
-use creda_live::wave::{Act, Wave as View, Window, shown};
+use creda_live::wave::{Act, Wave as View, What, Window, shown};
 use creda_schem::editor::{RADIXES, radix_name};
 use creda_schem::model::Radix;
 use serde_json::{Value as Json, json};
@@ -166,6 +166,11 @@ impl Wave {
     }
 
     /// Moves the times shown by a distance on the screen, in CSS pixels.
+    /// Shows the times from `from` to `to` across the plot.
+    pub fn show_span(&mut self, from: f64, to: f64) {
+        self.view.show_span(from, to);
+    }
+
     pub fn pan(&mut self, dx: f64) {
         self.view.pan(dx);
     }
@@ -207,6 +212,41 @@ impl Wave {
             json!({"probe": row.probe, "of": row.of, "name": row.name, "time": time, "top": top})
                 .to_string(),
         )
+    }
+
+    /// What the row under the pointer shows there, for the label that
+    /// follows it, as JSON: the row's name (with the bit, for a bit of an
+    /// open bus), the time, how many bits, and the value in hex; or that
+    /// it changes more often than can be shown there. None off a row, and
+    /// where the history does not reach.
+    pub fn hover_at(&self, x: f64, y: f64) -> Option<String> {
+        let hover = self.view.hover_at(x, y)?;
+        let row = &self.view.rows()[hover.row];
+        let name = match hover.bit {
+            Some(bit) => format!("{}[{bit}]", row.name),
+            None => row.name.clone(),
+        };
+        let (bits, hex) = match &hover.what {
+            // Hex digits in upper case; x, z and X say what they say.
+            What::Value(bits) => (
+                bits.len(),
+                Some(
+                    shown(bits, Radix::Hex)
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_hexdigit() {
+                                c.to_ascii_uppercase()
+                            } else {
+                                c
+                            }
+                        })
+                        .collect::<String>(),
+                ),
+            ),
+            What::Busy => (0, None),
+            What::Nothing => return None,
+        };
+        Some(json!({"name": name, "time": hover.time, "bits": bits, "hex": hex}).to_string())
     }
 
     pub fn status(&self) -> String {
