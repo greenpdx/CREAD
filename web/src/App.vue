@@ -2034,6 +2034,7 @@ onBeforeUnmount(() => {
   <header>
     <h1>CReda</h1>
     <span id="version">{{ version() }}</span>
+    <a id="manual-link" href="manual/" target="_blank" rel="noopener" title="Pictures of each part of CReda, in a new tab">Manual</a>
     <span id="dirty" :title="dirty ? 'There are changes that are not saved' : 'Everything is saved'">{{ dirty ? "●" : "" }}</span>
     <input id="project-name" :value="projectName" :data-dirty="dirty" title="The project's name" spellcheck="false" @change="rename" @keydown.enter="($event.target as HTMLElement).blur()" />
     <div id="file" class="menu-button" @keydown.escape.stop="closeFileMenu(true)">
@@ -2798,6 +2799,10 @@ textarea::placeholder {
 }
 #project-name:hover {
   border-color: #26303a;
+}
+#manual-link {
+  color: #58a6ff;
+  font-size: 0.85rem;
 }
 #dirty {
   width: 0.6rem;
