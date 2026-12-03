@@ -86,20 +86,43 @@ export interface BenchRun {
   time: number;
 }
 
+/// A breakpoint, as the simulator has it.
+export interface Breakpoint {
+  id: number;
+  signal: string;
+  condition: string;
+  enabled: boolean;
+  hits: number;
+}
+
+/// A breakpoint that came true and stopped a run: the value in hex.
+export interface BreakHit {
+  id: number;
+  signal: string;
+  condition: string;
+  value: string;
+  time: number;
+}
+
 export class Simulator {
   private worker = new Worker(new URL("./sim.worker.ts", import.meta.url), { type: "module" });
   private waiting = new Map<number, { resolve: (answer: SimState | string | null) => void; reject: (error: Error) => void }>();
   private next = 1;
   /// Told where a run has got to, about once a frame: the state, cycles
   /// a second, whether it has stopped, and why if it stopped by itself.
-  onRun: (state: SimState, rate: number, stopped: boolean, error?: string) => void = () => {};
+  onRun: (state: SimState, rate: number, stopped: boolean, error?: string, hit?: BreakHit) => void = () => {};
+  /// Told when steps or cycles asked for stopped at a breakpoint, before
+  /// the answer.
+  onHit: (hit: BreakHit) => void = () => {};
 
   constructor() {
     this.worker.onmessage = (event: MessageEvent<Answer>) => {
       if ("run" in event.data) {
-        this.onRun(JSON.parse(event.data.state) as SimState, event.data.rate, event.data.stopped, event.data.error);
+        const hit = event.data.hit ? (JSON.parse(event.data.hit) as BreakHit) : undefined;
+        this.onRun(JSON.parse(event.data.state) as SimState, event.data.rate, event.data.stopped, event.data.error, hit);
         return;
       }
+      if ("hit" in event.data && event.data.hit) this.onHit(JSON.parse(event.data.hit) as BreakHit);
       const waiter = this.waiting.get(event.data.id);
       this.waiting.delete(event.data.id);
       if ("error" in event.data) {
@@ -193,6 +216,29 @@ export class Simulator {
   /// What the console has read from its `from`th byte on.
   async consoleRead(from: number): Promise<string> {
     return (await this.ask({ kind: "console-read", from })) as string;
+  }
+
+  /// Breakpoints: each change answered with all of them. A run in hand
+  /// goes on.
+  async breakAdd(signal: string, condition: string): Promise<Breakpoint[]> {
+    return JSON.parse((await this.ask({ kind: "break-add", signal, condition })) as string) as Breakpoint[];
+  }
+
+  async breakRemove(breakId: number): Promise<Breakpoint[]> {
+    return JSON.parse((await this.ask({ kind: "break-remove", breakId })) as string) as Breakpoint[];
+  }
+
+  async breakEnable(breakId: number, on: boolean): Promise<Breakpoint[]> {
+    return JSON.parse((await this.ask({ kind: "break-enable", breakId, on })) as string) as Breakpoint[];
+  }
+
+  async breaks(): Promise<Breakpoint[]> {
+    return JSON.parse((await this.ask({ kind: "breaks" })) as string) as Breakpoint[];
+  }
+
+  /// Every signal a breakpoint can be put on, and its width.
+  async signalNames(): Promise<[string, number][]> {
+    return JSON.parse((await this.ask({ kind: "signal-names" })) as string) as [string, number][];
   }
 
   async close(): Promise<void> {

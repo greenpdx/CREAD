@@ -4,7 +4,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Project, Wave, version } from "../pkg/creda_web.js";
 import AwsFpga from "./AwsFpga.vue";
 import Flow from "./Flow.vue";
-import { type BenchRun, type SimInput, type SimState, Simulator } from "./sim";
+import { type BenchRun, type BreakHit, type SimInput, type SimState, Simulator } from "./sim";
+import Breakpoints from "./Breakpoints.vue";
 import { type Folder, allowed, download, hasFolders, pickFolder, readFolder, recall, remember, writeFolder } from "./storage";
 import Testbench from "./Testbench.vue";
 import Console, { type ConsoleSetting } from "./Console.vue";
@@ -1168,17 +1169,19 @@ async function openSim() {
   try {
     if (!simulator) {
       simulator = new Simulator();
-      simulator.onRun = (state, rate, stopped, error) => {
+      simulator.onRun = (state, rate, stopped, error, hit) => {
         if (!simulating.value) {
           return;
         }
         simRate.value = rate;
         if (stopped) {
           running.value = false;
-          say(error ?? "the run stopped", true);
+          if (hit) atBreak(hit);
+          else say(error ?? "the run stopped", true);
         }
         show(state);
       };
+      simulator.onHit = atBreak;
     }
     running.value = false;
     const circuit = project.circuit();
@@ -1190,6 +1193,9 @@ async function openSim() {
       // As the project says it powers up, the first time.
       show(await simulator.open(paths, texts, sim.value?.zero ?? project?.powers_up_zero() ?? false, keep));
       simError.value = "";
+      // The breakpoints, given to the simulator as it now is.
+      breakHit.value = null;
+      simGeneration.value += 1;
       // An input shown as a clock is one from the start.
       for (const name of JSON.parse(project.shown_clocks()) as string[]) {
         const input = sim.value?.inputs.find((each) => each.name === name);
@@ -1245,6 +1251,16 @@ async function toggleSim() {
 const running = ref(false);
 const simRate = ref(0);
 const runSpeed = ref(10);
+/// Breakpoints: whether their panel is open, the one that last stopped a
+/// run, and the simulator's starts, each of which is given them.
+const breaksOpen = ref(false);
+const breakHit = ref<BreakHit | null>(null);
+const simGeneration = ref(0);
+function atBreak(hit: BreakHit) {
+  breakHit.value = hit;
+  breaksOpen.value = true;
+  say(`Stopped at a breakpoint: ${hit.signal} ${hit.condition}, ${hit.signal} = ${hit.value}, at time ${inHex(hit.time)}`);
+}
 const manyCycles = ref(100);
 
 /// Asks the worker for something that ends a run in hand, and shows
@@ -2360,7 +2376,8 @@ onBeforeUnmount(() => {
           <option :value="1">1/s</option>
           <option :value="10">10/s</option>
           <option :value="100">100/s</option>
-          <option :value="0">flat out</option>
+          <option :value="1000">1000/s</option>
+          <option :value="0">full speed</option>
         </select>
         <button id="sim-reset" type="button" title="Back to time zero, the inputs as they are" @click="attempt(() => control({ kind: 'reset', zero: sim?.zero ?? false }))">Reset</button>
         <span class="divider" aria-hidden="true" />
@@ -2370,7 +2387,10 @@ onBeforeUnmount(() => {
         <button id="sim-n" type="button" title="That many cycles" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: Math.max(1, Math.floor(manyCycles) || 1) }))">Cycles</button>
         <span class="divider" aria-hidden="true" />
         <span id="sim-bar-time">time {{ inHex(sim.time) }}</span>
+        <span class="divider" aria-hidden="true" />
+        <button id="sim-breaks-open" type="button" :class="{ on: breaksOpen }" title="Breakpoints: conditions on a signal that stop a run, at any speed" @click="breaksOpen = !breaksOpen">Breakpoints</button>
       </div>
+      <Breakpoints v-if="simulating && sim && !simError" v-show="breaksOpen" :simulator="simulator" :generation="simGeneration" :hit="breakHit" />
       <div v-if="simulating" v-show="benchWaves || !benchOpen" id="wave" :class="{ full: benchFocus }" :style="benchFocus ? {} : { height: `${waveHeight}px` }">
         <Splitter v-show="!benchFocus" id="wave-divider" axis="y" :grow="-1" :size="waveHeight" :least="90" :most="waveMost()" label="waveform" @size="waveHeight = $event" @done="keep('creda-wave-height', String(waveHeight))" @fold="waveHeight = waveHeight > 90 ? 90 : 190" />
         <div id="wave-bar">

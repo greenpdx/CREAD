@@ -8,6 +8,7 @@
 use creda_core::value::Value;
 use creda_live::Session;
 use creda_live::bench::write_value;
+use creda_live::breaks::{Breakpoints, Hit};
 use creda_live::console::Console;
 use creda_live::session::Drive;
 use creda_schem::draw::written;
@@ -46,6 +47,8 @@ pub struct Live {
     undo: Vec<Vec<creda_live::bench::Step>>,
     /// A serial console on the top module's lines, if one is attached.
     console: Option<Console>,
+    /// What stops a run: see `creda_live::breaks`.
+    breaks: Breakpoints,
 }
 
 impl Live {
@@ -77,7 +80,57 @@ impl Live {
             cover: std::cell::RefCell::new(None),
             undo: Vec::new(),
             console: None,
+            breaks: Breakpoints::default(),
         })
+    }
+
+    /// Runs `cycles` periods of the fastest clock, looking at the
+    /// breakpoints after each: the one that came true, if one did, and
+    /// the run stopped there.
+    pub fn cycles_until(&mut self, cycles: u32) -> Result<Option<Hit>, String> {
+        if !self.breaks.any() {
+            self.cycles(cycles)?;
+            return Ok(None);
+        }
+        self.breaks.prime(&self.session);
+        for _ in 0..cycles {
+            self.cycles(1)?;
+            if let Some(hit) = self.breaks.check(&self.session) {
+                return Ok(Some(hit));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The breakpoints, as JSON: `[{id, signal, condition, enabled, hits}]`.
+    pub fn breaks_json(&self) -> Json {
+        self.breaks
+            .list()
+            .iter()
+            .map(|one| json!({"id": one.id, "signal": one.signal, "condition": one.condition, "enabled": one.enabled, "hits": one.hits}))
+            .collect()
+    }
+
+    /// Every signal a breakpoint can be put on, by name, with its width:
+    /// the drawn ones and the wires inside Verilog blocks.
+    pub fn signal_names_json(&self) -> Json {
+        let mut names: Vec<(String, u32)> = self
+            .session
+            .signals()
+            .iter()
+            .map(|signal| (signal.name.clone(), signal.width))
+            .chain(
+                self.session
+                    .nets()
+                    .map(|(name, width)| (name.to_owned(), width)),
+            )
+            .collect();
+        names.sort();
+        names.dedup_by(|a, b| a.0 == b.0);
+        names
+            .into_iter()
+            .map(|(name, width)| json!([name, width]))
+            .collect()
     }
 
     /// See [`Live::play_testbench`].
@@ -519,6 +572,51 @@ impl Live {
     /// Runs `cycles` periods of the fastest clock.
     pub fn run_cycles(&mut self, cycles: u32) -> Result<(), JsError> {
         self.cycles(cycles).map_err(|error| JsError::new(&error))
+    }
+
+    /// Runs `cycles` periods of the fastest clock, or until a breakpoint
+    /// comes true: that one, as JSON `{id, signal, condition, value,
+    /// time}` (the value in hex), or nothing if none did.
+    pub fn run_until(&mut self, cycles: u32) -> Result<String, JsError> {
+        let hit = self
+            .cycles_until(cycles)
+            .map_err(|error| JsError::new(&error))?;
+        Ok(hit.map_or(String::new(), |hit| {
+            json!({
+                "id": hit.id,
+                "signal": hit.signal,
+                "condition": hit.condition,
+                "value": creda_live::breaks::hex(&hit.value),
+                "time": hit.time,
+            })
+            .to_string()
+        }))
+    }
+
+    /// Puts a breakpoint on a signal: its number. See `creda_live::breaks`
+    /// for the conditions.
+    pub fn break_add(&mut self, signal: &str, condition: &str) -> Result<u32, JsError> {
+        self.breaks
+            .add(&self.session, signal, condition)
+            .map_err(|error| JsError::new(&error))
+    }
+
+    pub fn break_remove(&mut self, id: u32) -> bool {
+        self.breaks.remove(id)
+    }
+
+    pub fn break_enable(&mut self, id: u32, on: bool) -> bool {
+        self.breaks.enable(id, on)
+    }
+
+    /// The breakpoints, as JSON: see [`Live::breaks_json`].
+    pub fn breakpoints(&self) -> String {
+        self.breaks_json().to_string()
+    }
+
+    /// Every signal a breakpoint can be put on, as JSON `[[name, width]]`.
+    pub fn signal_names(&self) -> String {
+        self.signal_names_json().to_string()
     }
 
     /// Plays a testbench in Verilog from time zero, registers powered up

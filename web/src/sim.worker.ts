@@ -50,16 +50,26 @@ export type Request =
   /// in hand goes on.
   | { id: number; kind: "console"; tx: string; rx: string; cycles: number }
   | { id: number; kind: "console-send"; text: string }
-  | { id: number; kind: "console-read"; from: number };
+  | { id: number; kind: "console-read"; from: number }
+  /// Breakpoints put, taken away, turned on or off, or listed; each
+  /// answered with the list, as JSON. A run in hand goes on, and stops
+  /// at them from the next cycle.
+  | { id: number; kind: "break-add"; signal: string; condition: string }
+  | { id: number; kind: "break-remove"; breakId: number }
+  | { id: number; kind: "break-enable"; breakId: number; on: boolean }
+  | { id: number; kind: "breaks" }
+  /// Every signal a breakpoint can be put on, as JSON `[[name, width]]`.
+  | { id: number; kind: "signal-names" };
 
 export type Answer =
-  | { id: number; state: string | null }
+  /// `hit`, if steps or cycles stopped at a breakpoint: which, as JSON.
+  | { id: number; state: string | null; hit?: string }
   | { id: number; window: string }
   | { id: number; error: string }
   /// Not an answer to anything: where a run has got to, how fast it is
   /// going in cycles a second, and whether it has stopped, with why if
   /// it stopped by itself.
-  | { run: true; state: string; rate: number; stopped: boolean; error?: string };
+  | { run: true; state: string; rate: number; stopped: boolean; error?: string; hit?: string };
 
 const ready = init();
 const post = (answer: Answer) => (self as unknown as Worker).postMessage(answer);
@@ -93,6 +103,7 @@ async function run(rate: number) {
   let done = 0;
   let owed = 0;
   let last = told;
+  let hit = "";
   try {
     while (running === mine && live) {
       const start = performance.now();
@@ -102,15 +113,21 @@ async function run(rate: number) {
         last = start;
         const now = Math.min(Math.floor(owed), Math.max(1, Math.ceil(rate / 30)));
         if (now > 0) {
-          live.run_cycles(now);
+          hit = live.run_until(now);
           owed -= now;
           done += now;
         }
       } else {
-        live.run_cycles(chunk);
+        hit = live.run_until(chunk);
         done += chunk;
         const took = performance.now() - start;
         chunk = Math.max(1, Math.min(1 << 20, Math.round((chunk * SLICE) / Math.max(took, 0.05))));
+      }
+      if (hit) {
+        // A breakpoint came true: the run stops there.
+        running += 1;
+        post({ run: true, state: live.state(), rate: 0, stopped: true, hit });
+        return;
       }
       const now = performance.now();
       if (now - told >= TELL) {
@@ -170,6 +187,20 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       post({ id: request.id, state: live.state() });
       return;
     }
+    if (request.kind.startsWith("break") || request.kind === "signal-names") {
+      if (!live) {
+        throw new Error("nothing is being simulated");
+      }
+      if (request.kind === "signal-names") {
+        post({ id: request.id, window: live.signal_names() });
+        return;
+      }
+      if (request.kind === "break-add") live.break_add(request.signal, request.condition);
+      else if (request.kind === "break-remove") live.break_remove(request.breakId);
+      else if (request.kind === "break-enable") live.break_enable(request.breakId, request.on);
+      post({ id: request.id, window: live.breakpoints() });
+      return;
+    }
     if (request.kind === "look") {
       if (!live) {
         throw new Error("nothing is being simulated");
@@ -180,6 +211,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
     }
     // Whatever else is asked, a run in hand ends first.
     running += 1;
+    let hit = "";
     if (request.kind === "open") {
       live?.free();
       live = null;
@@ -202,15 +234,17 @@ self.onmessage = async (event: MessageEvent<Request>) => {
     } else if (request.kind === "edges") {
       live.step_edges(request.count);
     } else if (request.kind === "cycles") {
-      live.run_cycles(request.count);
+      hit = live.run_until(request.count);
     } else if (request.kind === "reset") {
       live.reset(request.zero);
     } else if (request.kind === "run") {
       // One cycle now, so that what cannot run says so in the answer.
-      live.run_cycles(1);
-      void run(request.rate);
+      hit = live.run_until(1);
     }
-    post({ id: request.id, state: live ? live.state() : null });
+    post({ id: request.id, state: live ? live.state() : null, ...(hit ? { hit } : {}) });
+    // The run goes on after its answer, so that a breakpoint it meets at
+    // once is told after the page has heard that it is running.
+    if (request.kind === "run" && !hit) void run(request.rate);
   } catch (error) {
     post({ id: request.id, error: error instanceof Error ? error.message : String(error) });
   }
