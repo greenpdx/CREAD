@@ -1898,7 +1898,7 @@ function pick(name: string) {
 
 /// This build has no backend: Transform only says so.
 function backendMissing() {
-  window.alert("Backend not avalible\nLibreLane, Vivado and FPGA not connected\nContact Owner");
+  window.alert("Backend not available\nLibreLane, Vivado and FPGA not connected\nContact Owner");
 }
 
 /// The Keys list, opened and closed by `?` as well as by its heading.
