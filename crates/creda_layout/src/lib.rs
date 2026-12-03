@@ -1,7 +1,7 @@
 //! A chip's layout: its GDS read, each cell kept once and a view of it
-//! found through an index (`scene`), its layers named as the PDK names
-//! them, and its DEF's components and pins found in it, to say what is
-//! where.
+//! found through an index (`scene`), its layers named and drawn as its
+//! process (`tech`) has them, and its DEF's components and pins found in
+//! it, to say what is where.
 
 pub mod def;
 pub mod gds;
@@ -9,6 +9,7 @@ pub mod scene;
 pub mod sky130;
 pub mod solid;
 pub mod stack;
+pub mod tech;
 
 use std::collections::HashMap;
 
@@ -16,29 +17,7 @@ pub use def::Def;
 pub use gds::{Flat, Library, Shapes, Spec};
 pub use scene::{Drawn, Scene};
 pub use solid::{solid, triangles};
-pub use stack::height;
-
-/// A layer's name, colours and fill pattern in sky130, if it has one
-/// there: the pattern a place in `sky130::PATTERNS`.
-pub fn layer(spec: Spec) -> Option<(&'static str, u32, u32, usize)> {
-    sky130::LAYERS
-        .binary_search_by_key(&spec, |&(layer, datatype, ..)| (layer, datatype))
-        .ok()
-        .map(|at| {
-            let (_, _, name, fill, frame, pattern) = sky130::LAYERS[at];
-            (name, fill, frame, usize::from(pattern))
-        })
-}
-
-/// A fill pattern's rows, `*` drawn; solid if there is no such pattern.
-pub fn pattern(at: usize) -> &'static [&'static str] {
-    sky130::PATTERNS
-        .get(at)
-        .map_or(sky130::PATTERNS[1].1, |found| found.1)
-}
-
-/// The layer standard cells mark their own box with.
-pub const CELL_AREA: Spec = (81, 4);
+pub use tech::{Look, Tech};
 
 /// A thing with a name, and where it is, in GDS units.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,18 +35,32 @@ pub struct Named {
 pub struct Layout {
     pub library: Library,
     pub scene: Scene,
+    tech: Tech,
     cell_boxes: HashMap<String, Option<[i32; 4]>>,
 }
 
 impl Layout {
-    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+    /// A GDS read, drawn as `tech` has its process.
+    pub fn read(bytes: &[u8], tech: Tech) -> Result<Self, String> {
         let library = Library::read(bytes)?;
         let scene = Scene::new(&library)?;
         Ok(Self {
             library,
             scene,
+            tech,
             cell_boxes: HashMap::new(),
         })
+    }
+
+    /// Its process.
+    pub fn tech(&self) -> &Tech {
+        &self.tech
+    }
+
+    /// Drawn as another process has it.
+    pub fn set_tech(&mut self, tech: Tech) {
+        self.tech = tech;
+        self.cell_boxes.clear();
     }
 
     /// GDS units to a micron.
@@ -82,8 +75,9 @@ impl Layout {
             return *found;
         }
         let found = self
-            .library
-            .cell_box(cell, Some(CELL_AREA))
+            .tech
+            .cell_area
+            .and_then(|area| self.library.cell_box(cell, Some(area)))
             .or_else(|| self.library.cell_box(cell, None));
         self.cell_boxes.insert(cell.to_owned(), found);
         found

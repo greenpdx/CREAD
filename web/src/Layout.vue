@@ -2,8 +2,10 @@
 // A run's layout in 2D: its GDS read in Rust in a worker (layout.worker),
 // each cell kept once; each view asks it for what the view shows, its
 // cells too small to see as boxes, so however big the chip, the page never
-// waits on it. Drawn layer by layer as KLayout colours sky130's; the
-// layers listed by name, each shown or hidden; what the DEF names under
+// waits on it. Drawn layer by layer as KLayout colours the run's process
+// (sky130's built in; another's from its files, the page's own in
+// public/tech or ones given); the layers listed by name, each shown or
+// hidden; what the DEF names under
 // the mouse (the DEF read when first asked); and the run's own picture
 // beside it. Or in 3D, the layers shown raised into their stack, as much
 // as the 2D view shows (Layout3d).
@@ -12,7 +14,7 @@ import type { FlowServer, Outputs, RunFile } from "./flow";
 import Layout3d from "./Layout3d.vue";
 import type { LayoutAnswer, LayoutRequest } from "./layout.worker";
 
-const props = defineProps<{ server: FlowServer; id: string; outputs: Outputs; files: RunFile[] }>();
+const props = defineProps<{ server: FlowServer; id: string; outputs: Outputs; files: RunFile[]; pdk?: string }>();
 
 interface Layer {
   spec: string;
@@ -54,6 +56,28 @@ const opened = ref(false);
 // What the 3D view raises: the 2D view's area, and its pixel's size.
 const area3d = ref<number[]>([0, 0, 1, 1]);
 let perPixel3d = 1;
+
+// What is known of the run's process: whether its layers are named, and
+// whether it has a stack to raise them into for 3D; where that came from;
+// and what was wrong with files given for it.
+interface Tech {
+  pdk: string;
+  named: boolean;
+  stacked: boolean;
+}
+const tech = ref<Tech>({ pdk: "", named: false, stacked: false });
+const techFrom = ref("");
+const techProblem = ref("");
+// Counted up as the process changes, for the 3D view to raise it again.
+const techCount = ref(0);
+const techSaid = computed(() => {
+  const { named, stacked } = tech.value;
+  const from = techFrom.value ? ` (${techFrom.value})` : "";
+  if (named && stacked) return `layers named and stacked${from}`;
+  if (named) return `layers named${from}; no stack, so not in 3D`;
+  if (stacked) return `stacked${from}; layers not named`;
+  return "no layer table: colours made up, and no 3D";
+});
 
 // ---- the worker ----
 
@@ -133,8 +157,11 @@ async function load() {
   try {
     const bytes = await props.server.file(props.id, gds);
     if (mine !== reading) return;
-    const read = await ask({ kind: "open", gds: bytes }, [bytes.buffer]);
+    const read = await ask({ kind: "open", gds: bytes, pdk: props.pdk ?? "" }, [bytes.buffer]);
     if (mine !== reading) return;
+    tech.value = JSON.parse(read.tech!) as Tech;
+    techFrom.value = tech.value.named ? "built in" : "";
+    techProblem.value = "";
     perMicron = read.perMicron!;
     const found = read.bounds!;
     bounds = found.length === 4 ? (found as Rect) : [0, 0, perMicron, perMicron];
@@ -145,6 +172,7 @@ async function load() {
     state.value = "ready";
     await nextTick();
     fit();
+    if (!tech.value.named && !tech.value.stacked) await bundled(mine);
   } catch (error) {
     problem.value = error instanceof Error ? error.message : String(error);
     state.value = "broken";
@@ -158,6 +186,53 @@ async function load() {
     } catch {
       picturePath.value = "";
     }
+  }
+}
+
+// A process the page has files for, in public/tech: `index.json` names
+// each PDK's `.lyp` and stack.
+async function bundled(mine: number) {
+  const pdk = tech.value.pdk;
+  if (!pdk) return;
+  const base = `${import.meta.env.BASE_URL}tech/`;
+  try {
+    const index = (await (await fetch(`${base}index.json`)).json()) as Record<string, { lyp?: string; stack?: string }>;
+    const files = index[pdk];
+    if (!files) return;
+    const text = async (name?: string) => (name ? await (await fetch(`${base}${name}`)).text() : "");
+    const [lyp, stack] = await Promise.all([text(files.lyp), text(files.stack)]);
+    if (mine !== reading) return;
+    await useTech(lyp, stack, [files.lyp, files.stack].filter(Boolean).join(", "));
+  } catch {
+    // None to be had: drawn as it is.
+  }
+}
+
+// The process read from its files; the layers drawn again as it has them.
+async function useTech(lyp: string, stack: string, from: string) {
+  const answer = await ask({ kind: "tech", lyp, stack });
+  layers.value = JSON.parse(answer.layers!) as Layer[];
+  fills = layers.value.map((layer) => fillOf(layer));
+  tech.value = JSON.parse(answer.tech!) as Tech;
+  techFrom.value = from;
+  techProblem.value = "";
+  techCount.value += 1;
+  paintSnapshot();
+  redraw();
+}
+
+// Files given for the process: a `.lyp`, a stack, or both.
+async function giveTech(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const given = Array.from(input.files ?? []);
+  input.value = "";
+  if (!given.length) return;
+  const lyp = given.find((file) => file.name.toLowerCase().endsWith(".lyp"));
+  const stack = given.find((file) => file !== lyp);
+  try {
+    await useTech((await lyp?.text()) ?? "", (await stack?.text()) ?? "", given.map((file) => file.name).join(", "));
+  } catch (error) {
+    techProblem.value = error instanceof Error ? error.message : String(error);
   }
 }
 
@@ -540,6 +615,11 @@ onBeforeUnmount(() => {
         <strong>Layers</strong>
         <input id="flow-layers-all" type="checkbox" title="Show or hide every layer" :checked="allShown" :indeterminate="someShown && !allShown" @change="toggleAll" />
       </div>
+      <p id="flow-tech" class="dim tech" :data-pdk="tech.pdk" :data-named="tech.named ? 'yes' : 'no'" :data-stacked="tech.stacked ? 'yes' : 'no'">
+        <strong>{{ tech.pdk || "process not named" }}</strong>: {{ techSaid }}
+        <label class="button" title="The process's KLayout layer properties (.lyp) and its stack: a line a layer, its name or layer/datatype, then its bottom and thickness in µm">Process files… <input id="flow-tech-files" type="file" accept=".lyp,.stack,.txt" multiple @change="giveTech" /></label>
+      </p>
+      <p v-if="techProblem" id="flow-tech-problem" class="bad tech">{{ techProblem }}</p>
       <ul id="flow-layers">
         <li
           v-for="(layer, index) in layers"
@@ -567,7 +647,7 @@ onBeforeUnmount(() => {
       <div class="row bar">
         <span class="modes">
           <button id="flow-layout-2d" type="button" :class="{ on: mode === '2d' }" @click="mode = '2d'">2D</button>
-          <button id="flow-layout-3d" type="button" :class="{ on: mode === '3d' }" :disabled="state !== 'ready'" @click="mode = '3d'">3D</button>
+          <button id="flow-layout-3d" type="button" :class="{ on: mode === '3d' }" :disabled="state !== 'ready' || !tech.stacked" :title="tech.stacked ? 'The layers raised into their stack' : 'No stack known for this process: give its stack with Process files…'" @click="mode = '3d'">3D</button>
         </span>
         <button v-show="mode === '2d'" type="button" title="The whole layout (or double-click it)" @click="fit">Fit</button>
         <label v-if="picturePath"><input v-model="showPicture" type="checkbox" /> picture</label>
@@ -585,7 +665,7 @@ onBeforeUnmount(() => {
         <span v-if="pointer" class="dim">{{ pointer[0].toFixed(3) }}, {{ pointer[1].toFixed(3) }} µm</span>
       </div>
       <div class="views">
-        <Layout3d v-if="mode === '3d' && opened" :solid-of="solidOf" :layers="layers" :shown="shown" :bounds="area3d" :per-micron="perMicron" />
+        <Layout3d v-if="mode === '3d' && opened" :key="techCount" :solid-of="solidOf" :layers="layers" :shown="shown" :bounds="area3d" :per-micron="perMicron" />
         <div v-show="mode === '2d'" ref="box" class="canvas">
           <canvas ref="canvas" @mousedown="down" @mousemove="move" @mouseup="up" @mouseleave="leave" @wheel.prevent="wheel" @dblclick="fit" />
         </div>
@@ -620,6 +700,26 @@ onBeforeUnmount(() => {
 }
 .bad {
   color: #f85149;
+}
+.tech {
+  margin: 0.2rem 0 0.4rem;
+  line-height: 1.5;
+}
+label.button {
+  display: inline-block;
+  margin-left: 0.3rem;
+  padding: 0 0.5rem;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  cursor: pointer;
+  background: #21262d;
+  color: #c9d1d9;
+}
+label.button:focus-within {
+  outline: 2px solid #58a6ff;
+}
+label.button input {
+  display: none;
 }
 .layers {
   width: 17rem;

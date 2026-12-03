@@ -446,6 +446,10 @@ try {
   expect("all drawn, as KLayout counts their polygons", [layout.drawnLayers, layout.drawnPolygons], ["30", "61175"]);
   const named = (spec) => page.getAttribute(`#flow-layers li[data-spec="${spec}"]`, "data-name");
   expect("named as sky130 names them", [await named("68/20"), await named("122/16"), await named("81/4"), await named("236/0")], ["met1.drawing", "pwell.pin", "areaid.standardc", "OUTLINE"]);
+  {
+    const said = await data("#flow-tech");
+    expect("the run's process, built in: named and stacked", [said.pdk, said.named, said.stacked], ["sky130A", "yes", "yes"]);
+  }
   expect("the DEF not read until something is pointed at", (await page.textContent("#flow-layout .bar")).includes("DEF:"), false);
   expect("the whole adder in view, every cell gone into", (await data("#flow-layout")).boxes, "0");
   expect("the flow's own SVG beside it, before the render", (await page.textContent("#flow-layout-picture figcaption")).trim(), "results/top.svg");
@@ -780,6 +784,20 @@ try {
     );
   }
   await page.click("#flow-layout-2d");
+
+  // Another process's files given: its .lyp names and colours the layers,
+  // its stack raises them; a stack with a mistake said, and nothing changed.
+  await page.setInputFiles("#flow-tech-files", [
+    { name: "mine.lyp", mimeType: "application/xml", buffer: Buffer.from('<?xml version="1.0"?><layer-properties><properties><fill-color>#123456</fill-color><source>M1 68/20@1</source></properties></layer-properties>') },
+    { name: "mine.stack", mimeType: "text/plain", buffer: Buffer.from("# mine\nM1 2 0.25\n") },
+  ]);
+  await until(() => document.querySelector('#flow-layers li[data-spec="68/20"]')?.dataset.name === "M1", "the layers named by the .lyp given");
+  expect("met1 as the files given have it", [await named("68/20"), await page.getAttribute('#flow-layers li[data-spec="68/20"]', "data-z"), await named("69/20")], ["M1", "2", ""]);
+  expect("where the process came from", (await page.textContent("#flow-tech")).includes("mine.lyp, mine.stack"), true);
+  await page.setInputFiles("#flow-tech-files", [{ name: "wrong.stack", mimeType: "text/plain", buffer: Buffer.from("M9 1 1\n") }]);
+  await until(() => !!document.querySelector("#flow-tech-problem"), "the stack's mistake said");
+  expect("the mistake, by line", (await page.textContent("#flow-tech-problem")).includes("stack line 1: no layer `M9`"), true);
+  expect("nothing changed by it", await page.getAttribute('#flow-layers li[data-spec="68/20"]', "data-z"), "2");
 
   // The failed run: said so, then deleted, after asking.
   await page.click(`#flow-list li[data-id="${BROKEN.id}"]`);

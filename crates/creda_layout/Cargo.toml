@@ -1,6 +1,6 @@
 [package]
 name = "creda_layout"
-description = "A chip's layout: GDS read and flattened by layer, sky130's layers named, DEF components found in it"
+description = "A chip's layout: GDS read and flattened by layer, its layers named and stacked as its process has them (sky130 built in, others from KLayout's .lyp and a stack), DEF components found in it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

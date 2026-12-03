@@ -1,10 +1,11 @@
 //! A run's layout for the page: its GDS read in Rust, each cell once, and
 //! what a view of it shows given to the page to draw (see
-//! `creda_layout::scene`), its layers named and coloured as KLayout shows
-//! sky130's, and what the DEF names under a point. The page holds it in a
-//! worker; nothing here is ever as large as the chip.
+//! `creda_layout::scene`), its layers named, coloured and stacked as its
+//! process has them (`creda_layout::tech`), and what the DEF names under a
+//! point. The page holds it in a worker; nothing here is ever as large as
+//! the chip.
 
-use creda_layout::{Def, Layout, Named, Spec, height, layer, pattern, solid};
+use creda_layout::{Def, Layout, Named, Spec, Tech, solid};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 
@@ -22,20 +23,14 @@ fn colour(value: u32) -> String {
     format!("#{value:06x}")
 }
 
-/// A layer with no name in sky130, a colour of its own all the same.
-fn fallback(spec: Spec) -> u32 {
-    let hash = (u32::from(spec.0).wrapping_mul(2_654_435_761)
-        ^ u32::from(spec.1).wrapping_mul(40_503))
-        >> 8;
-    0x40_40_40 | (hash & 0xbf_bf_bf)
-}
-
 #[wasm_bindgen]
 impl LayoutView {
-    /// A GDS read: an error if it is not one.
+    /// A GDS read, drawn as `pdk` is (sky130's built in; any other
+    /// drawn in colours of its own and flat until `read_tech`): an error
+    /// if it is not one.
     #[wasm_bindgen(constructor)]
-    pub fn new(gds: &[u8]) -> Result<LayoutView, String> {
-        let layout = Layout::read(gds)?;
+    pub fn new(gds: &[u8], pdk: &str) -> Result<LayoutView, String> {
+        let layout = Layout::read(gds, Tech::for_pdk(pdk))?;
         let order = layout.scene.specs.clone();
         Ok(Self {
             layout,
@@ -43,6 +38,35 @@ impl LayoutView {
             named: Vec::new(),
             labels: Vec::new(),
         })
+    }
+
+    /// Its process read from its files, either left empty to keep what
+    /// is known: its KLayout layer properties (`.lyp`) and its stack (see
+    /// `Tech::read_stack`). An error says what is wrong, and changes
+    /// nothing.
+    pub fn read_tech(&mut self, lyp: &str, stack: &str) -> Result<(), String> {
+        let mut tech = self.layout.tech().clone();
+        if !lyp.trim().is_empty() {
+            tech.read_lyp(lyp)
+                .map_err(|why| format!("the .lyp: {why}"))?;
+        }
+        if !stack.trim().is_empty() {
+            tech.read_stack(stack)?;
+        }
+        self.layout.set_tech(tech);
+        Ok(())
+    }
+
+    /// What is known of its process, as JSON: `{pdk, named, stacked}`,
+    /// whether its layers are named and whether it has a stack for 3D.
+    pub fn tech(&self) -> String {
+        let tech = self.layout.tech();
+        json!({
+            "pdk": tech.pdk,
+            "named": self.order.iter().any(|&spec| tech.layer(spec).is_some()),
+            "stacked": tech.has_stack(),
+        })
+        .to_string()
     }
 
     /// The top cell's name.
@@ -63,26 +87,26 @@ impl LayoutView {
 
     /// The layers, as JSON: `[{spec, name, fill, frame, pattern, polygons,
     /// texts, z, thickness}]`, `spec` as `68/20`, `pattern` the fill's rows
-    /// (`*` drawn, as KLayout's dither): a layer sky130 does not name,
-    /// dotted. `z` and `thickness` in microns, null for a layer with no
+    /// (`*` drawn, as KLayout's dither): a layer the process does not
+    /// name, dotted, in a colour of its own. `z` and `thickness` in microns, null for a layer with no
     /// height in the stack; a pin's thickness nought.
     pub fn layers(&self) -> String {
+        let tech = self.layout.tech();
         let rows: Vec<_> = self
             .order
             .iter()
             .enumerate()
             .map(|(at, &spec)| {
-                let (name, fill, frame, fills) =
-                    layer(spec).unwrap_or(("", fallback(spec), fallback(spec), 2));
-                let stacked = height(spec);
+                let look = tech.look(spec);
+                let stacked = tech.height(spec);
                 json!({
                     "z": stacked.map(|found| found.0),
                     "thickness": stacked.map(|found| found.1),
                     "spec": format!("{}/{}", spec.0, spec.1),
-                    "name": name,
-                    "fill": colour(fill),
-                    "frame": colour(frame),
-                    "pattern": pattern(fills),
+                    "name": look.name,
+                    "fill": colour(look.fill),
+                    "frame": colour(look.frame),
+                    "pattern": tech.pattern(look.pattern),
                     "polygons": self.layout.scene.polygons[at],
                     "texts": self.layout.scene.labels[at],
                 })
@@ -147,7 +171,7 @@ impl LayoutView {
         let Some(&spec) = self.order.get(index) else {
             return Vec::new();
         };
-        let Some((_, thickness)) = height(spec) else {
+        let Some((_, thickness)) = self.layout.tech().height(spec) else {
             return Vec::new();
         };
         let drawn = self.layout.scene.draw([x0, y0, x1, y1], per_pixel, false);
@@ -208,7 +232,7 @@ mod tests {
     #[test]
     fn the_adder_as_the_page_has_it() {
         let gds = std::fs::read(format!("{FOLDER}top.gds")).unwrap();
-        let mut view = LayoutView::new(&gds).unwrap();
+        let mut view = LayoutView::new(&gds, "sky130A").unwrap();
         assert_eq!(view.top(), "top");
         assert!((view.per_micron() - 1000.0).abs() < 1e-9);
         let layers: serde_json::Value = serde_json::from_str(&view.layers()).unwrap();
@@ -314,7 +338,51 @@ mod tests {
         let here: serde_json::Value = serde_json::from_str(&view.at(middle.0, middle.1)).unwrap();
         assert_eq!(here[0]["name"], first.name.as_str());
         assert_eq!(view.at(-1e9, -1e9), "[]");
-        assert!(LayoutView::new(b"not a GDS").is_err());
-        assert_eq!(fallback((68, 99)) & 0x40_40_40, 0x40_40_40);
+        assert!(LayoutView::new(b"not a GDS", "sky130A").is_err());
+        assert_eq!(
+            view.tech(),
+            r#"{"named":true,"pdk":"sky130A","stacked":true}"#
+        );
+    }
+
+    #[test]
+    fn another_process_drawn_flat_until_its_files_are_read() {
+        let gds = std::fs::read(format!("{FOLDER}top.gds")).unwrap();
+        let mut view = LayoutView::new(&gds, "gf180mcuD").unwrap();
+        assert_eq!(
+            view.tech(),
+            r#"{"named":false,"pdk":"gf180mcuD","stacked":false}"#
+        );
+        let layers: serde_json::Value = serde_json::from_str(&view.layers()).unwrap();
+        let rows = layers.as_array().unwrap();
+        assert!(
+            rows.iter()
+                .all(|row| row["name"] == "" && row["z"].is_null())
+        );
+        let met1 = rows.iter().position(|row| row["spec"] == "68/20").unwrap();
+        let b = view.bounds();
+        let whole = [b[0], b[1], b[2], b[3]].map(f64::from);
+        let raise =
+            |view: &LayoutView| view.solid(met1, whole[0], whole[1], whole[2], whole[3], 1e-3);
+        assert!(raise(&view).is_empty());
+
+        // Its files: a stack alone, then a .lyp; what is wrong changes nothing.
+        assert!(view.read_tech("", "68/20 1 0.5\n").is_ok());
+        assert!(!raise(&view).is_empty());
+        let said = view.read_tech("<layer-properties>", "").unwrap_err();
+        assert!(said.starts_with("the .lyp: "), "{said}");
+        assert!(view.read_tech("", "met9 1 1").is_err());
+        assert!(!raise(&view).is_empty());
+        let lyp = "<layer-properties><properties><fill-color>#123456</fill-color>\
+                   <source>M1 68/20@1</source></properties></layer-properties>";
+        view.read_tech(lyp, "M1 2 0.25").unwrap();
+        let layers: serde_json::Value = serde_json::from_str(&view.layers()).unwrap();
+        assert_eq!(layers[met1]["name"], "M1");
+        assert_eq!(layers[met1]["fill"], "#123456");
+        assert_eq!(layers[met1]["z"], 2.0);
+        assert_eq!(
+            view.tech(),
+            r#"{"named":true,"pdk":"gf180mcuD","stacked":true}"#
+        );
     }
 }

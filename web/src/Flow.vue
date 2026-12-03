@@ -909,7 +909,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <Layout v-else-if="tab === 'layout'" :server="server" :id="picked.id" :outputs="outputs" :files="files" />
+      <Layout v-else-if="tab === 'layout'" :server="server" :id="picked.id" :outputs="outputs" :files="files" :pdk="picked.pdk" />
 
       <div v-else id="flow-files" class="pane split">
         <div class="tree">

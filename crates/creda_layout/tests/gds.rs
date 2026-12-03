@@ -3,7 +3,7 @@
 
 use creda_layout::def::{orientation, placed};
 use creda_layout::gds::{covered_area, path_outline, real, twice_area};
-use creda_layout::{Def, Layout, Library};
+use creda_layout::{Def, Layout, Library, Tech};
 
 /// A GDS real, as eight bytes.
 fn encode(value: f64) -> [u8; 8] {
@@ -278,7 +278,7 @@ fn what_is_not_gds_is_said() {
             .unwrap_err()
             .contains("places itself")
     );
-    assert!(Layout::read(&Writer::default().begin().end()).is_err());
+    assert!(Layout::read(&Writer::default().begin().end(), Tech::generic("")).is_err());
 }
 
 #[test]

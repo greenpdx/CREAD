@@ -1,0 +1,26 @@
+# gf180mcuD's stack (5 metals): where each layer sits and how thick it is,
+# in microns above the substrate, as magic extracts it (open_pdks,
+# gf180mcu/magic/gf180mcu-extract.tech, METALS5; Apache-2.0). Layers by
+# their GDS layer/datatype, as gf180mcu.map and gf180mcu-cifout.tech have
+# them. A layer's labels are a sheet on its top; the rest (implants,
+# markers, boundaries) have no height.
+#
+# The layer the standard cells mark their box with: PR_bndry.
+cell-area 0/0
+
+# layer   bottom   thickness
+12/0      -0.1     0.1       # DNWELL
+21/0      0.0      0.0145    # Nwell
+204/0     0.0      0.0145    # LVPWELL
+22/0      0.0145   0.30      # COMP: diffusion
+30/0      0.32     0.2       # Poly2
+33/0      0.3145   0.9155    # Contact: diffusion to Metal1
+34/0      1.23     0.55      # Metal1
+35/0      1.78     0.60      # Via1
+36/0      2.38     0.55      # Metal2
+38/0      2.93     0.60      # Via2
+42/0      3.53     0.55      # Metal3
+40/0      4.08     0.60      # Via3
+46/0      4.68     0.55      # Metal4
+41/0      5.23     0.60      # Via4
+81/0      5.83     1.0025    # Metal5, the top

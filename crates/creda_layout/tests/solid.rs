@@ -2,7 +2,7 @@
 //! exactly their area, walled on every edge.
 
 use creda_layout::gds::twice_area;
-use creda_layout::{Layout, height, layer, solid, triangles};
+use creda_layout::{Layout, Tech, solid, triangles};
 
 const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/flow/adder4/");
 
@@ -74,7 +74,11 @@ fn shapes_cut_into_triangles_of_their_area() {
 fn every_polygon_of_the_adder_cut_into_its_area() {
     // KLayout's file has its vias as cells, so more polygons flat.
     for (file, count) in [("top.gds", 61_175), ("top.klayout.gds", 61_645)] {
-        let layout = Layout::read(&std::fs::read(format!("{FOLDER}{file}")).unwrap()).unwrap();
+        let layout = Layout::read(
+            &std::fs::read(format!("{FOLDER}{file}")).unwrap(),
+            Tech::sky130("sky130A"),
+        )
+        .unwrap();
         let layout_flat = layout.library.flatten().unwrap();
         let mut polygons = 0;
         for shapes in layout_flat.shapes.values() {
@@ -90,7 +94,11 @@ fn every_polygon_of_the_adder_cut_into_its_area() {
 
 #[test]
 fn a_solid_a_top_a_bottom_and_a_wall_on_each_edge() {
-    let layout = Layout::read(&std::fs::read(format!("{FOLDER}top.gds")).unwrap()).unwrap();
+    let layout = Layout::read(
+        &std::fs::read(format!("{FOLDER}top.gds")).unwrap(),
+        Tech::sky130("sky130A"),
+    )
+    .unwrap();
     let layout_flat = layout.library.flatten().unwrap();
     let met1 = &layout_flat.shapes[&(68, 20)];
     let (mut cut_into, mut edges) = (0, 0);
@@ -116,12 +124,11 @@ fn a_solid_a_top_a_bottom_and_a_wall_on_each_edge() {
 
 #[test]
 fn the_stack_as_magic_extracts_it() {
+    let tech = Tech::sky130("sky130A");
+    let height = |spec| tech.height(spec);
     let by_name = |name: &str| {
-        let row = creda_layout::sky130::LAYERS
-            .iter()
-            .find(|row| row.2 == name)
-            .unwrap_or_else(|| panic!("{name}"));
-        height((row.0, row.1))
+        let spec = tech.named(name).unwrap_or_else(|| panic!("{name}"));
+        height(spec)
     };
     for (name, z, thickness) in [
         ("nwell.drawing", 0.0, 0.2062),
@@ -179,5 +186,5 @@ fn the_stack_as_magic_extracts_it() {
         assert_eq!(by_name(name), None, "{name}");
     }
     assert_eq!(height((999, 0)), None);
-    assert!(layer((68, 20)).is_some());
+    assert!(tech.layer((68, 20)).is_some());
 }

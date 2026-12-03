@@ -10,7 +10,11 @@ import init, { LayoutView } from "../pkg/creda_web.js";
 type Rect = [number, number, number, number];
 
 export type LayoutRequest =
-  | { id: number; kind: "open"; gds: Uint8Array }
+  /// The GDS, drawn as `pdk` is (see `tech`).
+  | { id: number; kind: "open"; gds: Uint8Array; pdk: string }
+  /// Its process read from its files: its KLayout `.lyp` and its stack,
+  /// either empty to keep what is known.
+  | { id: number; kind: "tech"; lyp: string; stack: string }
   /// What a view shows: its rectangle in GDS units, how many of them a
   /// pixel is, and its labels too if asked for.
   | { id: number; kind: "draw"; view: Rect; perPixel: number; labels: boolean }
@@ -28,6 +32,8 @@ export interface LayoutAnswer {
   bounds?: number[];
   /// The layers, as JSON.
   layers?: string;
+  /// What is known of its process, as JSON: `{pdk, named, stacked}`.
+  tech?: string;
   /// What a view shows, as `LayoutView.draw` packs it.
   packed?: Int32Array;
   /// Its labels, as JSON.
@@ -52,11 +58,18 @@ self.onmessage = async (event: MessageEvent<LayoutRequest>) => {
       case "open":
         view?.free();
         view = null;
-        view = new LayoutView(asked.gds);
+        view = new LayoutView(asked.gds, asked.pdk);
         answer.top = view.top();
         answer.perMicron = view.per_micron();
         answer.bounds = Array.from(view.bounds());
         answer.layers = view.layers();
+        answer.tech = view.tech();
+        break;
+      case "tech":
+        if (!view) throw new Error("no layout read");
+        view.read_tech(asked.lyp, asked.stack);
+        answer.layers = view.layers();
+        answer.tech = view.tech();
         break;
       case "draw": {
         if (!view) throw new Error("no layout read");

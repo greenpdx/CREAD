@@ -1896,9 +1896,13 @@ function pick(name: string) {
   repaint();
 }
 
-/// This build has no backend: Transform only says so.
-function backendMissing() {
-  window.alert("Backend not available\nLibreLane, Vivado and FPGA not connected\nContact Owner");
+/// A build with no backend (built with neither server set, as the
+/// published page is, and opened with neither `?flow=` nor `?aws=`):
+/// Transform only says so.
+const noBackend = import.meta.env.PROD && !import.meta.env.VITE_FLOW_SERVER && !import.meta.env.VITE_AWS_AGENT && flowServer === "" && awsAgent === "";
+function transform() {
+  if (noBackend) window.alert("Backend not available\nLibreLane, Vivado and FPGA not connected\nContact Owner");
+  else flowOpen.value = !flowOpen.value;
 }
 
 /// The Keys list, opened and closed by `?` as well as by its heading.
@@ -2064,7 +2068,7 @@ onBeforeUnmount(() => {
       <button id="blocks-toggle" type="button" :class="{ on: blocksOpen }" :aria-pressed="blocksOpen" title="The Verilog blocks: the project's (pins, edit, delete) and your library of them (add, place, edit, delete)" @click="blocksOpen = !blocksOpen">Blocks</button>
       <button id="verilog-toggle" type="button" :class="{ on: verilogOpen }" :aria-pressed="verilogOpen" title="The drawing as Verilog: the top and every module it uses, to read and to save" @click="verilogOpen = !verilogOpen">Verilog</button>
       <button id="bench-toggle" type="button" :class="{ on: benchOpen }" :aria-pressed="benchOpen" title="A testbench in Verilog: written, run on the top module, what it printed and what failed" @click="benchOpen = !benchOpen">Testbench</button>
-      <button id="flow-toggle" type="button" title="Transform the design: into a chip using LibreLane or FPGA development" @click="backendMissing">Transform</button>
+      <button id="flow-toggle" type="button" :class="{ on: flowOpen }" :aria-pressed="flowOpen" title="Transform the design: into a chip using LibreLane or FPGA development" @click="transform">Transform</button>
     </nav>
     <span class="divider" aria-hidden="true" />
     <button id="sim-toggle" type="button" :class="{ on: simulating }" :aria-pressed="simulating" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
