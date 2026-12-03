@@ -261,10 +261,13 @@ pub fn lay_out(module: &mut Module, symbols: &dyn Symbols) -> Result<(), String>
 
     // The driving pins in each column, by row, with their nets: a wire
     // that turns at a row where another net leaves its column would
-    // touch it.
+    // touch it. A net that nothing reads has no wire, so no track, and
+    // leaves nothing to touch.
     let mut leaving: BTreeMap<(usize, i32), Vec<Id>> = BTreeMap::new();
     for (signal, from) in &out_of {
-        if let Some(c) = column_of(signal) {
+        if let Some(c) = column_of(signal)
+            && sources[c].contains(signal)
+        {
             leaving.entry((c, from.1)).or_default().push(signal.clone());
         }
     }
