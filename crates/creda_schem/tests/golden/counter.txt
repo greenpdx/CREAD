@@ -22,26 +22,43 @@ line wire 320,206.24 332.49,206.24
 line wire 482.34,268.68 557.27,268.68
 rect body 438.63,259.32 37.46x18.73
 text name 457.37,253.07 center 8.74 "all_ones"
+text kind 457.37,283.04 center 7 "reduce_and"
 line pin 432.39,268.68 438.63,268.68
+text pin-name 440.51,268.68 start 7 "A"
 line pin 482.34,268.68 476.1,268.68
+text pin-name 474.22,268.68 end 7 "Y"
 rect body 213.85,146.93 37.46x43.71
 text name 232.59,140.68 center 8.74 "inc"
+text kind 232.59,195.63 center 7 "add"
 line pin 207.61,156.29 213.85,156.29
+text pin-name 215.73,156.29 start 7 "A"
 line pin 207.61,168.78 213.85,168.78
+text pin-name 215.73,168.78 start 7 "B"
 line pin 207.61,181.27 213.85,181.27
+text pin-name 215.73,181.27 start 7 "CIN"
 line pin 257.56,156.29 251.32,156.29
+text pin-name 249.44,156.29 end 7 "Y"
 line pin 257.56,168.78 251.32,168.78
+text pin-name 249.44,168.78 end 7 "COUT"
 rect body 113.95,159.41 37.46x18.73
 text name 132.68,153.17 center 8.74 "step"
+text kind 132.68,183.14 center 7 "const"
 text value 132.68,168.78 center 8.74 "1"
 line pin 157.66,168.78 151.41,168.78
+text pin-name 149.54,168.78 end 7 "Y"
 rect body 338.73,159.41 37.46x56.2
 text name 357.46,153.17 center 8.74 "count"
+text kind 357.46,220.6 center 7 "reg"
 line pin 332.49,168.78 338.73,168.78
+text pin-name 340.6,168.78 start 7 "CLK"
 line pin 332.49,181.27 338.73,181.27
+text pin-name 340.6,181.27 start 7 "D"
 line pin 332.49,193.76 338.73,193.76
+text pin-name 340.6,193.76 start 7 "EN"
 line pin 332.49,206.24 338.73,206.24
+text pin-name 340.6,206.24 start 7 "RST"
 line pin 382.44,168.78 376.2,168.78
+text pin-name 374.32,168.78 end 7 "Q"
 line port 82.73,193.76 70.24,193.76
 text port-name 67.12,193.76 end 8.74 "clk"
 line port 82.73,243.71 70.24,243.71

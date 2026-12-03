@@ -281,6 +281,8 @@ pub const SMALLEST_TEXT: f64 = 7.0;
 pub const SMALLEST_PINS: f64 = 3.0;
 /// Grid dots are never closer together than this many pixels.
 pub const CLOSEST_DOTS: f64 = 8.0;
+/// How wide a character of a label is, for its size.
+const TEXT_WIDTH: f64 = 0.6;
 
 /// How far the body of a symbol is in from its pins, and from its top
 /// and bottom, in grid units.
@@ -961,6 +963,31 @@ impl Scene {
                 });
             }
         };
+        // A label of a symbol: drawn at its size, or when that is too
+        // small to read, at the smallest that can be read, if it fits in
+        // `room` grid units across.
+        let label = |items: &mut Vec<Item>,
+                     at: (f64, f64),
+                     text: &str,
+                     size: f64,
+                     room: f64,
+                     align: Align,
+                     style: Style| {
+            let mut size = size * zoom;
+            if size < SMALLEST_TEXT {
+                size = SMALLEST_TEXT;
+                if text.chars().count() as f64 * size * TEXT_WIDTH > room * zoom {
+                    return;
+                }
+            }
+            items.push(Item::Text {
+                at: view.to_screen(at),
+                text: text.to_owned(),
+                size,
+                align,
+                style,
+            });
+        };
         let line = |items: &mut Vec<Item>, from: (f64, f64), to: (f64, f64), style: Style| {
             items.push(Item::Line {
                 from: view.to_screen(from),
@@ -1022,20 +1049,23 @@ impl Scene {
                         height: (body.y1 - body.y0) * zoom,
                         style: Style::Body,
                     });
-                    text(
+                    let across = body.x1 - body.x0;
+                    label(
                         &mut items,
                         ((body.x0 + body.x1) / 2.0, body.y0 - above),
                         name,
                         0.7,
+                        across + 2.0 * stub,
                         Align::Center,
                         Style::Name,
                     );
                     if !small {
-                        text(
+                        label(
                             &mut items,
                             ((body.x0 + body.x1) / 2.0, body.y1 + above - 0.1),
                             kind,
                             0.45,
+                            across + 2.0 * stub,
                             Align::Center,
                             Style::Kind,
                         );
@@ -1110,7 +1140,19 @@ impl Scene {
                             true => turned(place, dx + inward * 0.15, dy - 0.3),
                             false => turned(place, dx + inward * (STUB + reach), dy),
                         };
-                        text(&mut items, at, &pin.name, 0.45, align, Style::PinName);
+                        // Grown to be read only beside pins far enough
+                        // apart for it, and across half the body, or all
+                        // of it when no pin is across from it.
+                        if small || align == Align::Center || zoom < SMALLEST_TEXT + 1.0 {
+                            text(&mut items, at, &pin.name, 0.45, align, Style::PinName);
+                        } else {
+                            let across_from = symbol
+                                .pins
+                                .iter()
+                                .any(|other| other.dy == pin.dy && other.dx != pin.dx);
+                            let room = across / if across_from { 2.0 } else { 1.0 } - reach;
+                            label(&mut items, at, &pin.name, 0.45, room, align, Style::PinName);
+                        }
                     }
                 }
                 Thing::Port {
@@ -1215,14 +1257,15 @@ impl Scene {
                             Style::Live,
                         );
                     }
-                    text(
-                        &mut items,
-                        (x + reach * 1.25, y),
-                        name,
-                        0.7,
-                        align,
-                        Style::PortName,
-                    );
+                    // Grown to be read where ports a unit apart are far
+                    // enough apart for it; nothing is out beyond a port.
+                    let at = (x + reach * 1.25, y);
+                    if zoom < SMALLEST_TEXT + 1.0 {
+                        text(&mut items, at, name, 0.7, align, Style::PortName);
+                    } else {
+                        let room = f64::INFINITY;
+                        label(&mut items, at, name, 0.7, room, align, Style::PortName);
+                    }
                 }
                 Thing::Junction { at } => {
                     items.push(Item::Marker {

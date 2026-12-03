@@ -300,13 +300,17 @@ fn detail_follows_the_zoom() {
             .map(|style| count(&items, style));
         (texts, count(&items, Style::Pin), count(&items, Style::Body))
     };
-    // Close in, everything. Further out the small text goes first, then
-    // the names, then the pins. The bodies and wires are always there.
-    // The adder's carry in and out are two of the pins.
+    // Close in, everything. Further out the labels stay big enough to
+    // read while they fit, so they go one by one; the pins' names and
+    // the ports' when pins are too close for them; then the pins. The
+    // bodies and wires are always there. The adder's carry in and out
+    // are two of the pins.
     assert_eq!(at(40.0), ([4, 4, 13, 5], 13, 4));
     assert_eq!(at(16.0), ([4, 4, 13, 5], 13, 4));
-    assert_eq!(at(12.0), ([4, 0, 0, 5], 13, 4));
-    assert_eq!(at(6.0), ([0, 0, 0, 0], 13, 4));
+    assert_eq!(at(12.0), ([4, 4, 12, 5], 13, 4));
+    assert_eq!(at(8.0), ([3, 3, 11, 5], 13, 4));
+    assert_eq!(at(6.0), ([3, 3, 0, 0], 13, 4));
+    assert_eq!(at(4.0), ([1, 2, 0, 0], 13, 4));
     assert_eq!(at(2.0), ([0, 0, 0, 0], 0, 4));
     assert_eq!(at(0.5), ([0, 0, 0, 0], 0, 4));
 

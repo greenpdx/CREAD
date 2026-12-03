@@ -2005,12 +2005,20 @@ mod tests {
             project.editor().items().len() < before,
             "zoomed in, less is on screen"
         );
+        project.resize(640.0, 400.0);
+        project.fit();
+        let text = |project: &Project| -> f64 {
+            let items = project.editor().items();
+            let sizes = items.iter().filter_map(|item| match item {
+                creda_schem::draw::Item::Text { size, .. } => Some(*size),
+                _ => None,
+            });
+            sizes.sum()
+        };
+        let small = text(&project);
         project.resize(1280.0, 720.0);
         project.fit();
-        assert!(
-            project.editor().items().len() > before,
-            "larger, so more text is readable"
-        );
+        assert!(text(&project) > small, "larger, so the text is larger");
     }
 
     #[test]

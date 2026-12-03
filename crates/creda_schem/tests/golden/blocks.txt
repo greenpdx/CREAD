@@ -4,7 +4,10 @@ rect body 5,4.5 6x3
 == const at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x12
+text name 32,14 center 7 "u1"
+text kind 32,33.2 center 7 "const"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == const at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x24
@@ -27,9 +30,13 @@ rect body 5,4.5 6x3
 == not at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x12
+text name 32,14 center 7 "u1"
+text kind 32,33.2 center 7 "not"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 48,24 44,24
 marker bubble 45.6,24 r1.5
+text pin-name 42.8,24 end 7 "Y"
 == not at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x24
@@ -56,8 +63,12 @@ rect body 5,4.5 6x3
 == buf at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x12
+text name 32,14 center 7 "u1"
+text kind 32,33.2 center 7 "buf"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == buf at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x24
@@ -82,9 +93,14 @@ rect body 5,4.5 6x5
 == and at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "and"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == and at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -113,9 +129,14 @@ rect body 5,4.5 6x5
 == or at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "or"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == or at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -144,9 +165,14 @@ rect body 5,4.5 6x5
 == xor at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "xor"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == xor at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -175,10 +201,15 @@ rect body 5,4.5 6x5
 == nand at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "nand"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
 marker bubble 45.6,24 r1.5
+text pin-name 42.8,24 end 7 "Y"
 == nand at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -209,10 +240,15 @@ rect body 5,4.5 6x5
 == nor at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "nor"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
 marker bubble 45.6,24 r1.5
+text pin-name 42.8,24 end 7 "Y"
 == nor at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -243,10 +279,15 @@ rect body 5,4.5 6x5
 == xnor at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "xnor"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
 marker bubble 45.6,24 r1.5
+text pin-name 42.8,24 end 7 "Y"
 == xnor at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -277,9 +318,13 @@ rect body 5,4.5 6x5
 == tristate at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "EN"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == tristate at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -308,8 +353,11 @@ rect body 5,4.5 6x3
 == reduce_and at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x12
+text name 32,14 center 7 "u1"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == reduce_and at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x24
@@ -334,8 +382,11 @@ rect body 5,4.5 6x3
 == reduce_or at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x12
+text name 32,14 center 7 "u1"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == reduce_or at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x24
@@ -360,8 +411,11 @@ rect body 5,4.5 6x3
 == reduce_xor at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x12
+text name 32,14 center 7 "u1"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == reduce_xor at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x24
@@ -386,10 +440,16 @@ rect body 5,4.5 6x7
 == add at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x28
+text name 32,14 center 7 "u1"
+text kind 32,49.2 center 7 "add"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin 16,40 20,40
+text pin-name 21.2,40 start 7 "CIN"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 line pin 48,32 44,32
 == add at 16 pixels a unit
 grid 0,0 every 16
@@ -427,10 +487,16 @@ rect body 5,4.5 6x7
 == sub at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x28
+text name 32,14 center 7 "u1"
+text kind 32,49.2 center 7 "sub"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin 16,40 20,40
+text pin-name 21.2,40 start 7 "BIN"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 line pin 48,32 44,32
 == sub at 16 pixels a unit
 grid 0,0 every 16
@@ -468,8 +534,12 @@ rect body 5,4.5 6x3
 == neg at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x12
+text name 32,14 center 7 "u1"
+text kind 32,33.2 center 7 "neg"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == neg at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x24
@@ -494,9 +564,14 @@ rect body 5,4.5 6x5
 == mul at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "mul"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == mul at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -525,9 +600,14 @@ rect body 5,4.5 6x5
 == shl at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "shl"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == shl at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -556,9 +636,14 @@ rect body 5,4.5 6x5
 == shr at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "shr"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == shr at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -587,11 +672,17 @@ rect body 5,4.5 6x11
 == alu at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x44
+text name 32,14 center 7 "u1"
+text kind 32,65.2 center 7 "alu"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 16,40 20,40
+text pin-name 21.2,40 start 7 "OP"
 line pin 16,48 20,48
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 line pin-open 48,32 44,32
 line pin-open 48,40 44,40
 line pin-open 48,48 44,48
@@ -648,9 +739,14 @@ rect body 5,4.5 6x5
 == eq at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "eq"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == eq at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -679,9 +775,14 @@ rect body 5,4.5 6x5
 == ne at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "ne"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == ne at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -710,9 +811,14 @@ rect body 5,4.5 6x5
 == lt at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "lt"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == lt at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -741,9 +847,14 @@ rect body 5,4.5 6x5
 == le at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "le"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == le at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -772,10 +883,16 @@ rect body 5,4.5 6x7
 == mux at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x28
+text name 32,14 center 7 "u1"
+text kind 32,49.2 center 7 "mux"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 16,40 20,40
+text pin-name 21.2,40 start 7 "S"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == mux at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x56
@@ -808,10 +925,16 @@ rect body 5,4.5 6x5
 == decoder at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "decoder"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin 16,32 20,32
+text pin-name 21.2,32 start 7 "EN"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y0"
 line pin-open 48,32 44,32
+text pin-name 42.8,32 end 7 "Y1"
 == decoder at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -844,9 +967,14 @@ rect body 5,4.5 6x5
 == encoder at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "encoder"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "B"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 line pin-open 48,32 44,32
 == encoder at 16 pixels a unit
 grid 0,0 every 16
@@ -880,11 +1008,17 @@ rect body 5,4.5 6x9
 == reg at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x36
+text name 32,14 center 7 "u1"
+text kind 32,57.2 center 7 "reg"
 line pin-open 16,24 20,24
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "D"
 line pin 16,40 20,40
+text pin-name 21.2,40 start 7 "EN"
 line pin 16,48 20,48
+text pin-name 21.2,48 start 7 "RST"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Q"
 == reg at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x72
@@ -921,9 +1055,14 @@ rect body 5,4.5 6x5
 == latch at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
+text kind 32,41.2 center 7 "latch"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "D"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "EN"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Q"
 == latch at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -952,9 +1091,13 @@ rect body 5,4.5 6x5
 == sr_latch at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x20
+text name 32,14 center 7 "u1"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "S"
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "R"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Q"
 == sr_latch at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x40
@@ -983,11 +1126,17 @@ rect body 5,4.5 6x13
 == ram at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x52
+text name 32,14 center 7 "u1"
+text kind 32,73.2 center 7 "ram"
 line pin-open 16,24 20,24
 line pin-open 16,32 20,32
+text pin-name 21.2,32 start 7 "WE"
 line pin-open 16,40 20,40
+text pin-name 21.2,40 start 7 "WADDR"
 line pin-open 16,48 20,48
+text pin-name 21.2,48 start 7 "WDATA"
 line pin-open 16,56 20,56
+text pin-name 21.2,56 start 7 "RADDR"
 line pin 16,64 20,64
 line pin-open 48,24 44,24
 line pin-open 48,32 44,32
@@ -1039,6 +1188,8 @@ rect body 5,4.5 6x3
 == rom at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x12
+text name 32,14 center 7 "u1"
+text kind 32,33.2 center 7 "rom"
 line pin-open 16,24 20,24
 line pin-open 48,24 44,24
 == rom at 16 pixels a unit
@@ -1065,6 +1216,7 @@ rect body 6.2,4.5 3.6x3
 == slice at 8 pixels a unit
 grid 0,0 every 8
 rect body 24.8,18 14.4x12
+text name 32,14 center 7 "u1"
 line pin-open 16,24 24.8,24
 line pin-open 48,24 39.2,24
 == slice at 16 pixels a unit
@@ -1087,6 +1239,7 @@ rect body 6.2,4.5 3.6x5
 == join at 8 pixels a unit
 grid 0,0 every 8
 rect body 24.8,18 14.4x20
+text name 32,14 center 7 "u1"
 line pin-open 16,24 24.8,24
 line pin-open 16,32 24.8,32
 line pin-open 48,24 39.2,24
@@ -1116,8 +1269,12 @@ rect body 5,4.5 6x3
 == extend at 8 pixels a unit
 grid 0,0 every 8
 rect body 20,18 24x12
+text name 32,14 center 7 "u1"
+text kind 32,33.2 center 7 "extend"
 line pin-open 16,24 20,24
+text pin-name 21.2,24 start 7 "A"
 line pin-open 48,24 44,24
+text pin-name 42.8,24 end 7 "Y"
 == extend at 16 pixels a unit
 grid 0,0 every 16
 rect body 40,36 48x24
