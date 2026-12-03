@@ -1896,6 +1896,11 @@ function pick(name: string) {
   repaint();
 }
 
+/// This build has no backend: Transform only says so.
+function backendMissing() {
+  window.alert("Backend not available\nLibreLane, Vivado and FPGA not connected\nContact Owner");
+}
+
 /// The Keys list, opened and closed by `?` as well as by its heading.
 const keysOpen = ref(false);
 
@@ -2029,6 +2034,7 @@ onBeforeUnmount(() => {
   <header>
     <h1>CReda</h1>
     <span id="version">{{ version() }}</span>
+    <a id="manual-link" href="manual/" target="_blank" rel="noopener" title="Pictures of each part of CReda, in a new tab">Manual</a>
     <span id="dirty" :title="dirty ? 'There are changes that are not saved' : 'Everything is saved'">{{ dirty ? "●" : "" }}</span>
     <input id="project-name" :value="projectName" :data-dirty="dirty" title="The project's name" spellcheck="false" @change="rename" @keydown.enter="($event.target as HTMLElement).blur()" />
     <div id="file" class="menu-button" @keydown.escape.stop="closeFileMenu(true)">
@@ -2058,7 +2064,7 @@ onBeforeUnmount(() => {
       <button id="blocks-toggle" type="button" :class="{ on: blocksOpen }" :aria-pressed="blocksOpen" title="The Verilog blocks: the project's (pins, edit, delete) and your library of them (add, place, edit, delete)" @click="blocksOpen = !blocksOpen">Blocks</button>
       <button id="verilog-toggle" type="button" :class="{ on: verilogOpen }" :aria-pressed="verilogOpen" title="The drawing as Verilog: the top and every module it uses, to read and to save" @click="verilogOpen = !verilogOpen">Verilog</button>
       <button id="bench-toggle" type="button" :class="{ on: benchOpen }" :aria-pressed="benchOpen" title="A testbench in Verilog: written, run on the top module, what it printed and what failed" @click="benchOpen = !benchOpen">Testbench</button>
-      <button id="flow-toggle" type="button" :class="{ on: flowOpen }" :aria-pressed="flowOpen" title="Transform the design: into a chip using LibreLane or FPGA development" @click="flowOpen = !flowOpen">Transform</button>
+      <button id="flow-toggle" type="button" title="Transform the design: into a chip using LibreLane or FPGA development" @click="backendMissing">Transform</button>
     </nav>
     <span class="divider" aria-hidden="true" />
     <button id="sim-toggle" type="button" :class="{ on: simulating }" :aria-pressed="simulating" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
@@ -2793,6 +2799,10 @@ textarea::placeholder {
 }
 #project-name:hover {
   border-color: #26303a;
+}
+#manual-link {
+  color: #58a6ff;
+  font-size: 0.85rem;
 }
 #dirty {
   width: 0.6rem;
