@@ -1,6 +1,7 @@
 //! Project folders: reading them, checking them, and rewriting them in
 //! the form creda writes.
 
+use creda_sim::PowerUp;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -616,5 +617,135 @@ pub fn lay_out(dir: &Path, again: &[String]) -> Result<(), String> {
         drawn += 1;
     }
     println!("{drawn} modules drawn");
+    Ok(())
+}
+
+/// What `creda run` is asked: clocks and inputs to give the top, a reset
+/// to hold first, how many cycles at most, breakpoints and signals to
+/// show at the end.
+pub struct Run {
+    /// `NAME=PERIOD`.
+    pub clocks: Vec<String>,
+    /// `NAME=VALUE`.
+    pub set: Vec<String>,
+    /// `NAME`, `NAME=CYCLES`, or with `!` before it for one active low.
+    pub reset: Option<String>,
+    pub cycles: u64,
+    /// `SIGNAL CONDITION`, as `cpu.pc == 0x100` or `done rises`.
+    pub breaks: Vec<String>,
+    pub watch: Vec<String>,
+    pub zero: bool,
+}
+
+/// Runs a project's top module by hand: its clocks and inputs given,
+/// a reset held, then cycles until a breakpoint comes true or there have
+/// been as many as asked; says where it stopped and what the signals
+/// watched are.
+pub fn run(dir: &Path, asked: &Run) -> Result<(), String> {
+    use creda_live::breaks::{Breakpoints, hex};
+    let (_, project) = read(dir)?;
+    let power_up = if asked.zero {
+        PowerUp::Zero
+    } else {
+        PowerUp::X
+    };
+    let mut session = creda_live::Session::new(&project, power_up)?;
+    let pair = |text: &str, what: &str| {
+        text.split_once('=')
+            .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+            .ok_or_else(|| format!("`{text}`: write it as NAME={what}"))
+    };
+    for clock in &asked.clocks {
+        let (name, period) = pair(clock, "PERIOD")?;
+        let period: u64 = period
+            .parse()
+            .map_err(|_| format!("`{clock}`: the period is a whole number of time units"))?;
+        session.set_clock(&name, period)?;
+    }
+    for setting in &asked.set {
+        let (name, value) = pair(setting, "VALUE")?;
+        session.set_text(&name, &value)?;
+    }
+    let period = session
+        .cycle()
+        .ok_or("no input is a clock: give one with --clock NAME=PERIOD")?;
+    if let Some(reset) = &asked.reset {
+        let (low, reset) = match reset.strip_prefix('!') {
+            Some(rest) => (true, rest),
+            None => (false, reset.as_str()),
+        };
+        let (name, cycles) = match reset.split_once('=') {
+            Some((name, cycles)) => (
+                name.trim(),
+                cycles
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("`{reset}`: cycles is a whole number"))?,
+            ),
+            None => (reset.trim(), 2),
+        };
+        let (on, off) = if low { ("0", "1") } else { ("1", "0") };
+        session.set_text(name, on)?;
+        session.wait(period * cycles)?;
+        session.set_text(name, off)?;
+        println!("reset: {name} held at {on} for {cycles} cycles, then {off}");
+    }
+    let mut breaks = Breakpoints::default();
+    for spec in &asked.breaks {
+        let spec = spec.trim();
+        let (signal, condition) = spec.split_once(char::is_whitespace).ok_or_else(|| {
+            format!("`{spec}`: write a breakpoint as SIGNAL CONDITION, as `cpu.pc == 0x100`")
+        })?;
+        breaks.add(&session, signal, condition)?;
+    }
+    breaks.prime(&session);
+    let started = session.time();
+    let mut ran = 0;
+    let mut hit = None;
+    while ran < asked.cycles {
+        session.wait(period)?;
+        ran += 1;
+        if let Some(found) = breaks.check(&session) {
+            hit = Some(found);
+            break;
+        }
+    }
+    match &hit {
+        Some(hit) => println!(
+            "ran {ran} cycles, time {started} to {}: stopped at breakpoint {}, {} {} ({} = {})",
+            session.time(),
+            hit.id,
+            hit.signal,
+            hit.condition,
+            hit.signal,
+            hex(&hit.value)
+        ),
+        None => println!(
+            "ran {ran} cycles, time {started} to {}{}",
+            session.time(),
+            if breaks.any() {
+                "; no breakpoint came true"
+            } else {
+                ""
+            }
+        ),
+    }
+    let watched: Vec<String> = if asked.watch.is_empty() {
+        // The top module's own ports, as `play` shows them.
+        session
+            .signals()
+            .iter()
+            .filter(|signal| signal.path.is_empty())
+            .map(|signal| signal.name.clone())
+            .collect()
+    } else {
+        asked.watch.clone()
+    };
+    for name in &watched {
+        match session.value_of(name) {
+            Some(value) => println!("  {name} = {} (hex {})", value, hex(&value)),
+            None => println!("  {name}: no such signal"),
+        }
+    }
     Ok(())
 }

@@ -199,7 +199,7 @@ pub struct Request {
     pub timeout: Option<u64>,
 }
 
-fn job_of(request: &Request) -> Result<Job, String> {
+pub(crate) fn job_of(request: &Request) -> Result<Job, String> {
     let mut job = Job::default();
     if let Some(path) = &request.job_file {
         let text = std::fs::read_to_string(path)

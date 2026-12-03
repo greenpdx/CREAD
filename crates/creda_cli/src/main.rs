@@ -2,6 +2,7 @@
 
 mod flow;
 mod info;
+mod mcp;
 mod power_up;
 mod project;
 
@@ -76,6 +77,48 @@ enum Command {
         /// The latest time a testbench may reach without `$finish`.
         #[arg(long, default_value_t = 100_000_000)]
         limit: u64,
+    },
+    /// Run a project's top module by hand: clocks and inputs given, a
+    /// reset held, then cycles until a breakpoint comes true or there
+    /// have been as many as asked. Says where it stopped, and what the
+    /// signals watched (or the top's ports) are then.
+    Run {
+        /// The project folder, which holds `creda.toml`.
+        project: PathBuf,
+        /// An input made a clock, as `clk=10`: its period in time units.
+        #[arg(long = "clock", value_name = "NAME=PERIOD")]
+        clocks: Vec<String>,
+        /// An input given a value, as `en=1` or `op=0x3`.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// An input held at 1 for 2 cycles before the run, then 0;
+        /// `NAME=CYCLES` for another count, `!NAME` for one active low.
+        #[arg(long)]
+        reset: Option<String>,
+        /// At most this many cycles.
+        #[arg(long, default_value_t = 1000)]
+        cycles: u64,
+        /// A breakpoint, as `"cpu.pc == 0x100"` or `"done rises"`: a
+        /// signal, then `== V`, `!= V`, `> V`, `< V`, `>= V`, `<= V`,
+        /// `unknown`, `changes`, `rises` or `falls`.
+        #[arg(long = "break", value_name = "SIGNAL CONDITION")]
+        breaks: Vec<String>,
+        /// A signal to show at the end; the top module's ports and nets if none is.
+        #[arg(long)]
+        watch: Vec<String>,
+        /// Registers powered up as 0, not X.
+        #[arg(long)]
+        zero: bool,
+    },
+    /// Serve creda's tools over the Model Context Protocol, on standard
+    /// input and output: check, play and run projects, with
+    /// breakpoints, and read what the LibreLane server has run and why
+    /// a run is slow.
+    Mcp {
+        /// Also start, run again and stop runs on the LibreLane server,
+        /// each hours of its time.
+        #[arg(long)]
+        allow_runs: bool,
     },
     /// Put a design behind AXI4-Lite for an FPGA on AWS: write
     /// `creda_axil.v`, the wrapper, and `map.json`, where each input,
@@ -564,6 +607,28 @@ fn main() -> ExitCode {
             simulate(&design, &run, delay, vcd.as_deref(), false)
         }
         Command::Compare { design, run } => simulate(&design, &run, Delay::Zero, None, true),
+        Command::Run {
+            project,
+            clocks,
+            set,
+            reset,
+            cycles,
+            breaks,
+            watch,
+            zero,
+        } => project::run(
+            &project,
+            &project::Run {
+                clocks,
+                set,
+                reset,
+                cycles,
+                breaks,
+                watch,
+                zero,
+            },
+        ),
+        Command::Mcp { allow_runs } => mcp::serve(allow_runs),
         Command::Play {
             project,
             bench,
