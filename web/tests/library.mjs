@@ -120,7 +120,7 @@ try {
 
   // ---- Another project has the library's own ----
 
-  await page.click("#new");
+  await page.click("#file-menu").then(() => page.click("#new"));
   await settled();
   expect("a new project", await modules(), ["main"]);
   expect("offered from the library again", (await trimmed('#palette [data-group="Library"] button')).includes("clock_divider"), true);

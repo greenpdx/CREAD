@@ -118,7 +118,7 @@ try {
 
   const name = "crossing";
   await page.evaluate((name) => localStorage.setItem("folder", name), name);
-  await page.click("#new");
+  await page.click("#file-menu").then(() => page.click("#new"));
   await page.waitForFunction(() => document.querySelector("#project-name")?.value === "untitled", null, { timeout: 5000 });
   await page.fill("#project-name", name);
   await page.press("#project-name", "Enter");
@@ -175,7 +175,7 @@ try {
   expect("the files saved", Object.keys(saved).sort(), ["creda.toml", "modules/clock_divider.ron", "modules/counter_mod.ron", "modules/crossing.ron", "modules/traffic_light.ron"]);
   await page.reload();
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
-  await page.click("#reopen");
+  await page.click("#file-menu").then(() => page.click("#reopen"));
   await page.waitForFunction((name) => JSON.parse(document.querySelector("#schematic").dataset.status).module === name, name, { timeout: 5000 });
   await settled();
   expect("opened again, unchanged", await page.getAttribute("#project-name", "data-dirty"), "false");

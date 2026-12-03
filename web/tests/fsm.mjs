@@ -114,7 +114,7 @@ try {
 
   const name = "detector";
   await page.evaluate((name) => localStorage.setItem("folder", name), name);
-  await page.click("#new");
+  await page.click("#file-menu").then(() => page.click("#new"));
   // The new project's name is in its field before another is typed.
   await page.waitForFunction(() => document.querySelector("#project-name")?.value === "untitled", null, { timeout: 5000 });
   await page.fill("#project-name", name);
@@ -179,7 +179,7 @@ try {
   expect("format 6", saved["creda.toml"]?.includes("format = 6"), true);
   await page.reload();
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
-  await page.click("#reopen");
+  await page.click("#file-menu").then(() => page.click("#reopen"));
   await page.waitForFunction((name) => JSON.parse(document.querySelector("#schematic").dataset.status).module === name, name, { timeout: 5000 });
   await settled();
   expect("opened again, unchanged", await page.getAttribute("#project-name", "data-dirty"), "false");

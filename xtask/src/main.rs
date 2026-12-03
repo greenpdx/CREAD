@@ -753,6 +753,8 @@ fn web() -> Result<()> {
     run(Command::new("node").arg("tests/demo.mjs").current_dir(&app))?;
     println!("web: the menu of a right click in a browser");
     run(Command::new("node").arg("tests/menu.mjs").current_dir(&app))?;
+    println!("web: the page held to good practice: boxes, keys, trackpad, panels, focus");
+    run(Command::new("node").arg("tests/ui.mjs").current_dir(&app))?;
     println!("web: the ALU in a browser");
     run(Command::new("node").arg("tests/alu.mjs").current_dir(&app))?;
     println!("web: the Flow view against a stand-in LibreLane server, in a browser");

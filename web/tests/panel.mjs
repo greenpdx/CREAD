@@ -127,7 +127,7 @@ try {
 
   // ---- A panel, drawn ----
 
-  await page.click("#new");
+  await page.click("#file-menu").then(() => page.click("#new"));
   await settled();
   await port("in", 4, 4, "sw", "switch");
   await port("in", 4, 8, "btn", "button");
@@ -201,7 +201,7 @@ try {
 
   // ---- The files: ports ----
 
-  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#file-menu").then(() => page.click("#save-zip"))]);
   const zip = Buffer.concat(await (await download.createReadStream()).toArray());
   expect("the zip has the project and its two modules", ["creda.toml", "modules/main.ron", "modules/counter.ron"].every((name) => zip.includes(name)), true);
   // Read back in a fresh page: each is a port, shown as it was.

@@ -398,7 +398,7 @@ try {
 
   // ---- Saved and opened again ----
 
-  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#file-menu").then(() => page.click("#save-zip"))]);
   const bytes = await (await download.createReadStream()).toArray();
   const zip = Buffer.concat(bytes);
   // The top module's file has the probe with the way to it, and the

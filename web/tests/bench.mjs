@@ -238,20 +238,26 @@ try {
   await page.keyboard.press("Escape");
   await until(() => document.querySelector("#verilog-view") === null, null, "closed by Escape");
 
-  // Fit: the schematic again, out from under the Testbench, the Transform
-  // view and the Verilog; a run being simulated goes on.
+  // Fit only fits: the panels stay. Escape closes the one opened last,
+  // then the next; a run being simulated goes on.
   const simulated = await page.locator("#sim").count();
   await page.click("#verilog-toggle");
   await page.click("#flow-toggle");
   await until(() => document.querySelector("#flow") !== null && document.querySelector("#bench") !== null, null, "the Transform view over the sheet, the Testbench beside it");
   await page.click("#fit");
-  await until(() => ["#flow", "#bench", "#verilog-view"].every((each) => document.querySelector(each) === null), null, "Fit: the schematic, nothing over it");
+  expect("Fit: the panels stay open", await page.evaluate(() => ["#flow", "#bench", "#verilog-view"].map((each) => document.querySelector(each) !== null)), [true, true, true]);
+  await page.locator("#flow-toggle").focus();
+  await page.keyboard.press("Escape");
+  await until(() => document.querySelector("#flow") === null, null, "Escape: the Transform view, opened last, closed");
+  expect("the others still open", await page.evaluate(() => ["#bench", "#verilog-view"].map((each) => document.querySelector(each) !== null)), [true, true]);
+  await page.locator("#fit").focus();
+  await page.keyboard.press("Escape");
+  await until(() => document.querySelector("#verilog-view") === null, null, "Escape again: the Verilog closed");
   expect("the run goes on", await page.locator("#sim").count(), simulated);
-  await page.click("#bench-toggle");
-  await until(() => document.querySelector("#bench") !== null, null, "the Testbench open again");
+  expect("the Testbench still open", await page.locator("#bench").count(), 1);
 
   // The project's zip has it.
-  const [zip] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);
+  const [zip] = await Promise.all([page.waitForEvent("download"), page.click("#file-menu").then(() => page.click("#save-zip"))]);
   const bytes = await readFile(await zip.path());
   expect("the zip has testbench/testbench.v", bytes.includes(Buffer.from("testbench/testbench.v")), true);
   await writeFile(join(out, "bench-page.txt"), await text());
@@ -272,7 +278,7 @@ try {
   expect("said", (await page.textContent("#hint")).includes("$dumpvars: 7 probes"), true);
 
   // Another project on screen: its testbenches, none.
-  await page.click("#new");
+  await page.click("#file-menu").then(() => page.click("#new"));
   await until(() => document.querySelector("#bench .note")?.textContent.startsWith("No testbench yet."), null, "a new project's none");
   expect("asked before the changes were let go", dialogs, 3);
 

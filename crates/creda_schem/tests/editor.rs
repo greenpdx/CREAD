@@ -1137,13 +1137,121 @@ fn the_view_moves_under_any_tool() {
         );
         *editor.view_mut() = before;
     }
-    // With the select tool, so does a drag that starts on nothing.
+    // With the select tool a left drag on nothing draws a box and does
+    // not move the sheet; the right button drags it.
     editor.set_tool(Tool::Select);
+    let before = *editor.view();
     drag(&mut editor, at(30.0, 30.0), at(31.0, 32.0));
-    assert_eq!(editor.view().origin, (-1.0, -2.0));
+    assert_eq!(editor.view().origin, before.origin);
+    editor.pointer_down(300.0, 300.0, Button::Right, false);
+    editor.pointer_move(340.0, 280.0);
+    editor.pointer_up(340.0, 280.0);
+    assert_eq!(
+        editor.view().origin,
+        (before.origin.0 - 2.5, before.origin.1 + 1.25)
+    );
     assert!(editor.key("f", false, false));
-    assert!(editor.view().origin != (-1.0, -2.0));
-    assert!(!editor.key("q", false, false) && !editor.key("a", true, false));
+    assert!(!editor.key("q", false, false) && !editor.key("q", true, false));
+}
+
+#[test]
+fn a_box_selects_what_it_holds() {
+    let mut editor = counter();
+    // Left to right: what is wholly inside. Around the adder and the
+    // register, and the wire between them.
+    drag(&mut editor, at(11.0, 5.0), at(28.0, 16.0));
+    let held = selection(&editor)
+        .iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        held.contains(&"u_inc".to_owned()) && held.contains(&"u_reg".to_owned()),
+        "{held:?}"
+    );
+    assert!(
+        !held.contains(&"u_one".to_owned()) && !held.contains(&"p_clk".to_owned()),
+        "{held:?}"
+    );
+    // While dragged: the box solid, what it would take outlined.
+    editor.pointer_down(at(11.0, 5.0).0, at(11.0, 5.0).1, Button::Left, false);
+    editor.pointer_move(at(28.0, 16.0).0, at(28.0, 16.0).1);
+    assert!(count(&editor.items(), Style::Hover) >= 2);
+    editor.pointer_up(at(28.0, 16.0).0, at(28.0, 16.0).1);
+    // Right to left, the same box from the other side: what it touches,
+    // more than that.
+    let inside = held.len();
+    drag(&mut editor, at(28.5, 2.0), at(11.0, 16.0));
+    assert!(
+        selection(&editor).len() > inside,
+        "{:?}",
+        selection(&editor)
+    );
+    // A box over the adder alone, left to right, then over the constant
+    // with Shift: both. With Ctrl over the adder again: the constant.
+    drag(&mut editor, at(11.0, 5.0), at(19.0, 12.0));
+    assert_eq!(selection(&editor), ["u_inc"]);
+    let held_down =
+        |editor: &mut Editor, from: (f64, f64), to: (f64, f64), shift: bool, ctrl: bool| {
+            editor.pointer_down_with(
+                from.0,
+                from.1,
+                Button::Left,
+                creda_schem::editor::Held { shift, ctrl },
+            );
+            editor.pointer_move(to.0, to.1);
+            editor.pointer_up(to.0, to.1);
+        };
+    held_down(&mut editor, at(3.0, 5.0), at(10.0, 10.0), true, false);
+    assert_eq!(selection(&editor), ["u_inc", "u_one"]);
+    held_down(&mut editor, at(11.0, 5.0), at(19.0, 12.0), false, true);
+    assert_eq!(selection(&editor), ["u_one"]);
+    // Ctrl with a click takes one out, or puts it in.
+    held_down(&mut editor, at(24.0, 9.5), at(24.0, 9.5), false, true);
+    assert_eq!(selection(&editor), ["u_one", "u_reg"]);
+    held_down(&mut editor, at(24.0, 9.5), at(24.0, 9.5), false, true);
+    assert_eq!(selection(&editor), ["u_one"]);
+    // A click on nothing, no drag: nothing selected.
+    click(&mut editor, at(30.0, 30.0));
+    assert_eq!(selection(&editor), [] as [&str; 0]);
+    // Nothing was edited by any of it.
+    assert!(!editor.status().can_undo);
+}
+
+#[test]
+fn ctrl_a_selects_everything() {
+    let mut editor = counter();
+    assert!(editor.key("a", true, false));
+    let module = editor.module();
+    let all = module.instances.len() + module.ports.len() + module.geometry.wires.len();
+    assert_eq!(selection(&editor).len(), all);
+    // Deleted, all of it; one undo brings it back.
+    let before = write_module(editor.module());
+    assert!(editor.key("Delete", false, false));
+    assert!(editor.module().instances.is_empty() && editor.module().geometry.wires.is_empty());
+    assert!(editor.key("z", true, false));
+    assert_eq!(write_module(editor.module()), before);
+}
+
+#[test]
+fn arrow_keys_move_the_selection() {
+    let mut editor = counter();
+    click(&mut editor, at(24.0, 9.5));
+    let (x, y, _) = place_of(&editor, "u_reg").unwrap();
+    let clk = path_of(&editor, "w_clk").to_vec();
+    assert!(editor.key("ArrowRight", false, false));
+    assert_eq!(place_of(&editor, "u_reg").unwrap(), (x + 1, y, 0));
+    // The wires to it follow.
+    assert_ne!(path_of(&editor, "w_clk"), clk.as_slice());
+    assert!(editor.key("ArrowDown", false, true));
+    assert_eq!(place_of(&editor, "u_reg").unwrap(), (x + 1, y + 10, 0));
+    assert!(editor.key("ArrowUp", false, true) && editor.key("ArrowLeft", false, false));
+    assert_eq!(place_of(&editor, "u_reg").unwrap(), (x, y, 0));
+    // Each press one step of undo.
+    assert!(editor.key("z", true, false));
+    assert_eq!(place_of(&editor, "u_reg").unwrap(), (x + 1, y, 0));
+    // With nothing selected they mean nothing here.
+    assert!(editor.key("Escape", false, false));
+    assert!(!editor.key("ArrowRight", false, false));
 }
 
 /// SplitMix64.

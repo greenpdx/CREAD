@@ -161,7 +161,7 @@ try {
   /// A new project of one module with the project's name.
   const begin = async (name) => {
     await page.evaluate((name) => localStorage.setItem("folder", name), name);
-    await page.click("#new");
+    await page.click("#file-menu").then(() => page.click("#new"));
     // The new project's name is in its field before another is typed.
     await page.waitForFunction(() => document.querySelector("#project-name")?.value === "untitled", null, { timeout: 5000 });
     await page.fill("#project-name", name);
@@ -215,7 +215,7 @@ try {
 
     await page.reload();
     await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
-    await page.click("#reopen");
+    await page.click("#file-menu").then(() => page.click("#reopen"));
     await page.waitForFunction((name) => JSON.parse(document.querySelector("#schematic").dataset.status).module === name, name, { timeout: 5000 });
     await settled();
     const again = await status();
@@ -478,7 +478,7 @@ try {
   expect("probes: in the file, in order, with how they are written", [module.match(/^    Probe\(/gm)?.length, /Probe\(id: "b_[a-z0-9]{4}", of: "p_[a-z0-9]{4}", radix: Dec\),\n    Probe\(id: "b_[a-z0-9]{4}", of: "p_[a-z0-9]{4}", radix: Hex\),/.test(module)], [2, true]);
   await page.reload();
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
-  await page.click("#reopen");
+  await page.click("#file-menu").then(() => page.click("#reopen"));
   await page.waitForFunction(() => JSON.parse(document.querySelector("#schematic").dataset.status).module === "mini_alu", null, { timeout: 5000 });
   expect("probes: opened again, nothing to save", await page.getAttribute("#project-name", "data-dirty"), "false");
   await page.click("#sim-toggle");

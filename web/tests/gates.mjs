@@ -182,7 +182,7 @@ try {
   await tool("select");
   await press(12, 6.5);
   await set("pin:C", "");
-  expect("C cleared in the properties", [await field("pin:C"), await hint()], ["", "1 selected: drag to move, R turns, Delete removes"]);
+  expect("C cleared in the properties", [await field("pin:C"), await hint()], ["", "1 selected: drag or the arrow keys to move, R turns, Delete removes"]);
   await set("param:INPUTS", "2");
   expect("and now it can be a NAND of two", [await field("param:INPUTS"), await field("pin:C")], ["", null]);
   await set("pin:B", "nothing");

@@ -76,6 +76,7 @@ interface Problem {
 }
 
 const SHORTCUTS: [string, string][] = [
+  ["?", "show or hide this list"],
   ["S", "select and move"],
   ["W", "draw a wire"],
   ["R", "turn what is selected, or what is being placed"],
@@ -84,10 +85,15 @@ const SHORTCUTS: [string, string][] = [
   ["U", "go up, out of the instance"],
   ["Delete", "remove what is selected"],
   ["Enter", "end a wire in the open"],
-  ["Escape, or the right button", "give up the wire, then the tool"],
+  ["Escape, or the right button", "give up the wire, then the tool; with neither, close the panel on top"],
   ["drag from the palette", "put a block or a port on the sheet; R turns it on the way, Escape gives it up"],
   ["a state, from the palette", "into a module with nothing in it, makes it a state machine; W then draws a transition from state to state"],
-  ["Shift with a press", "add to the selection"],
+  ["Shift with a press", "add to the selection, or take out"],
+  ["Ctrl with a press", "take one out of the selection, or put it in"],
+  ["drag on nothing", "a box: left to right selects what is wholly in it, right to left what it touches; Shift adds, Ctrl toggles"],
+  ["Ctrl+A", "select everything in the module"],
+  ["arrow keys", "move what is selected a grid step; with Shift, ten"],
+  ["click in the palette", "pick a block up; press on the sheet to put it down, with Shift to keep it for another"],
   ["F", "show everything"],
   ["Ctrl+C, Ctrl+V", "copy what is selected; paste it where the pointer is, in any module"],
   ["Ctrl+D", "duplicate what is selected, beside it"],
@@ -95,7 +101,9 @@ const SHORTCUTS: [string, string][] = [
   ["Ctrl+Z, Ctrl+Shift+Z", "undo, redo"],
   ["Ctrl+S", "save"],
   ["Ctrl+O", "open a folder"],
-  ["wheel, drag on nothing", "zoom, move the sheet"],
+  ["wheel, or pinch", "zoom about the pointer"],
+  ["two fingers on a trackpad", "move the sheet"],
+  ["middle or right button drag, or Space with a drag", "move the sheet"],
 ];
 
 const canvas = ref<HTMLCanvasElement | null>(null);
@@ -220,12 +228,17 @@ const hint = computed(() => {
     return now.hover ? `start at ${now.hover}` : "press on a pin or a wire to start";
   }
   if (now.tool !== "select") {
-    return `let go on the sheet to put ${now.tool.replace("port:", "a port ")} down; R turns it; Escape gives it up`;
+    const what = now.tool.replace("port:", "a port ");
+    return draggingNow.value
+      ? `let go on the sheet to put ${what} down; R turns it; Escape gives it up`
+      : `press on the sheet to put ${what} down, with Shift to keep it for another; R turns it; Escape gives it up`;
   }
   if (now.selection.length === 1 && now.selection[0].startsWith("w_")) {
     return "drag a segment to move it; a double click adds a point, or on a bend removes it; Delete removes the wire";
   }
-  return now.selection.length > 0 ? `${now.selection.length} selected: drag to move, R turns, Delete removes` : "";
+  return now.selection.length > 0
+    ? `${now.selection.length} selected: drag or the arrow keys to move, R turns, Delete removes`
+    : "drag on the sheet to select an area, Ctrl+A for everything; drag from the palette, or click it, to add a block";
 });
 
 // The project is Rust's. The page tells it what the pointer and keys
@@ -305,6 +318,10 @@ function paint() {
 
 /// What is being dragged from the palette, until the button is let go.
 let dragging: string | null = null;
+/// Whether the drag has been over the sheet: let go without, back on
+/// its entry, it was a click, and the block stays as the tool.
+let reachedSheet = false;
+const draggingNow = ref(false);
 
 /// Where an event is on the sheet, if it is on it.
 function onSheet(event: PointerEvent): [number, number] | null {
@@ -327,6 +344,8 @@ function grab(name: string, event: PointerEvent) {
   (event.target as Element).releasePointerCapture?.(event.pointerId);
   closeMenu();
   dragging = name;
+  draggingNow.value = true;
+  reachedSheet = false;
   project.set_tool(name);
   project.pointer_away();
   window.addEventListener("pointermove", dragMove);
@@ -343,6 +362,7 @@ function dragMove(event: PointerEvent) {
   }
   const at = onSheet(event);
   if (at) {
+    reachedSheet = true;
     project?.pointer_move(...at);
   } else {
     project?.pointer_away();
@@ -356,17 +376,22 @@ function drop(event: PointerEvent) {
   window.removeEventListener("pointercancel", drop);
   const name = dragging;
   dragging = null;
+  draggingNow.value = false;
   if (!project || name === null) {
     return;
   }
   const at = event.type === "pointerup" ? onSheet(event) : null;
   // Escape, or the right button, may have given it up on the way.
   const still = (JSON.parse(project.status()) as { tool: string }).tool === name;
+  // Let go on its own entry, never over the sheet: a click, and the
+  // block stays as the tool, to be put down by a press on the sheet.
+  const entry = (event.target as Element | null)?.closest?.("[data-tool]") as HTMLElement | null;
+  const clicked = event.type === "pointerup" && !reachedSheet && entry?.dataset.tool === name;
   if (at && still) {
     project.pointer_move(...at);
-    project.pointer_down(at[0], at[1], 0, false);
+    project.pointer_down(at[0], at[1], 0, false, false);
     project.pointer_up(at[0], at[1]);
-  } else {
+  } else if (!(clicked && still)) {
     project.set_tool("select");
   }
   repaint();
@@ -438,18 +463,39 @@ async function attempt(what: () => void | Promise<void>) {
 
 // ---- the canvas ----
 
+/// A scroll with two fingers on a trackpad, not the notch of a mouse's
+/// wheel: sideways, or in small steps of pixels. A notch is about 100.
+function fromTrackpad(event: WheelEvent): boolean {
+  return !event.ctrlKey && event.deltaMode === 0 && (event.deltaX !== 0 || Math.abs(event.deltaY) < 40);
+}
+
+/// How much a wheel event zooms: a pinch on a trackpad comes as small
+/// steps with Ctrl, and is made as quick as a wheel's notch.
+function zoomOf(event: WheelEvent): number {
+  const rate = event.ctrlKey && Math.abs(event.deltaY) < 40 ? 0.01 : 0.002;
+  return Math.exp(-event.deltaY * rate);
+}
+
 function wheel(event: WheelEvent) {
-  // A notch of a wheel is about 100; a trackpad sends many small ones.
-  project?.wheel(event.offsetX, event.offsetY, Math.exp(-event.deltaY * 0.002));
+  if (fromTrackpad(event)) {
+    project?.pan(-event.deltaX, -event.deltaY);
+  } else {
+    project?.wheel(event.offsetX, event.offsetY, zoomOf(event));
+  }
   repaint();
 }
+
+/// Space held: a drag with the left button moves the sheet, for a
+/// trackpad or a mouse with one button.
+const spaceHeld = ref(false);
 
 function down(event: PointerEvent) {
   waveFocus = false;
   (document.activeElement as HTMLElement | null)?.blur?.();
   (event.target as Element).setPointerCapture(event.pointerId);
   notice.value = null;
-  project?.pointer_down(event.offsetX, event.offsetY, event.button, event.shiftKey);
+  const button = spaceHeld.value && event.button === 0 ? 1 : event.button;
+  project?.pointer_down(event.offsetX, event.offsetY, button, event.shiftKey, event.ctrlKey || event.metaKey);
   // A button of what is being simulated is 1 while it is held down.
   const held = project?.held_input();
   if (held && sim.value?.inputs.some((each) => each.name === held)) {
@@ -620,7 +666,18 @@ function twice(event: MouseEvent) {
   }
 }
 
+function keyUp(event: KeyboardEvent) {
+  if (event.key === " ") spaceUp();
+}
+function spaceUp() {
+  spaceHeld.value = false;
+}
+
 function key(event: KeyboardEvent) {
+  // A panel that took the key for itself.
+  if (event.defaultPrevented) {
+    return;
+  }
   const control = event.ctrlKey || event.metaKey;
   if (menu.value) {
     // Escape puts the menu away; up and down go through its items.
@@ -648,9 +705,37 @@ function key(event: KeyboardEvent) {
     void attempt(event.key === "s" ? save : openFolder);
     return;
   }
+  // Alt+F: the File menu, as a desktop application has it.
+  if (event.altKey && !control && (event.key === "f" || event.key === "F")) {
+    event.preventDefault();
+    void openFileMenu();
+    return;
+  }
   const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement;
   if (typing || event.altKey) {
     return;
+  }
+  // Space held moves the sheet with a drag; not a press of the focused
+  // button, nor a scroll of the page.
+  if (event.key === " ") {
+    event.preventDefault();
+    spaceHeld.value = true;
+    return;
+  }
+  if (event.key === "?") {
+    event.preventDefault();
+    keysOpen.value = !keysOpen.value;
+    return;
+  }
+  // Escape gives up what is in hand on the sheet first; with nothing in
+  // hand, it closes the panel opened last.
+  if (event.key === "Escape" && !control) {
+    const now = status.value;
+    const inHand = now && (now.wiring || now.tool !== "select");
+    if (!inHand && closeTopPanel()) {
+      event.preventDefault();
+      return;
+    }
   }
   notice.value = null;
   // With the wave last pressed on, Delete takes the selected row's
@@ -685,19 +770,22 @@ function act(what: "undo" | "redo" | "fit") {
 /// Fit: the schematic on screen, out from under whatever is over it (the
 /// Transform view, the Testbench, the Verilog, the block designer), and
 /// all of it in view. A run being simulated goes on, its values on it.
-async function fit() {
-  flowOpen.value = false;
-  benchOpen.value = false;
-  verilogOpen.value = false;
-  blocksOpen.value = false;
-  designing.value = null;
-  // The sheet as wide as it is now that they are gone, then fitted.
-  await nextTick();
-  resize();
+/// The whole module in view, as F does; the panels stay as they are.
+function fit() {
   act("fit");
 }
 
 // ---- around the canvas ----
+
+/// Why the last value typed in a property was refused, under its field
+/// (by the selection and the field's key), until a value is given again
+/// or the selection changes. Not cleared as each key is typed: drawing
+/// the field again would put back its old value over what is typed.
+const fieldError = ref<{ id: string; key: string; text: string } | null>(null);
+watch(
+  () => properties.value?.id,
+  () => (fieldError.value = null),
+);
 
 function setField(field: Field, event: Event) {
   const input = event.target as HTMLInputElement | HTMLSelectElement;
@@ -705,9 +793,12 @@ function setField(field: Field, event: Event) {
     return;
   }
   notice.value = null;
+  fieldError.value = null;
   if (!project.set(properties.value.id, field.key, input.value)) {
-    // Refused: the field shows again what is so.
+    // Refused: the field shows again what is so, and why beside it.
     input.value = field.value;
+    const said = (JSON.parse(project.status()) as { message: string | null }).message;
+    fieldError.value = { id: properties.value.id, key: field.key || field.label, text: said ?? "not taken" };
   } else if (field.key === "new-param") {
     input.value = "";
   }
@@ -1560,7 +1651,13 @@ function waveUp(event: PointerEvent) {
 }
 
 function waveWheel(event: WheelEvent) {
-  wave?.wheel(event.offsetX, Math.exp(-event.deltaY * 0.002));
+  // Two fingers move along the time, the larger way they go; a wheel's
+  // notch or a pinch zooms it.
+  if (fromTrackpad(event)) {
+    wave?.pan(-(Math.abs(event.deltaX) >= Math.abs(event.deltaY) ? event.deltaX : event.deltaY));
+  } else {
+    wave?.wheel(event.offsetX, zoomOf(event));
+  }
   void refreshWave();
 }
 
@@ -1682,6 +1779,72 @@ async function importVerilog(event: Event) {
 /// The Verilog block in the block designer, if one is.
 const designing = ref<string | null>(null);
 
+// ---- the panels over and beside the sheet: Escape closes the one on top ----
+
+/// The panels open, the one opened last at the end.
+const openOrder = ref<string[]>([]);
+const PANELS: [string, () => boolean, () => void][] = [
+  ["flow", () => flowOpen.value, () => (flowOpen.value = false)],
+  ["bench", () => benchOpen.value, () => (benchOpen.value = false)],
+  ["verilog", () => verilogOpen.value, () => (verilogOpen.value = false)],
+  ["blocks", () => blocksOpen.value, () => (blocksOpen.value = false)],
+  ["console", () => consoleOpen.value, () => (consoleOpen.value = false)],
+  ["tables", () => tablesOpen.value, () => toggleTables()],
+  ["designer", () => designing.value !== null, () => (designing.value = null)],
+];
+for (const [name, isOpen] of PANELS) {
+  watch(isOpen, (open) => {
+    openOrder.value = openOrder.value.filter((each) => each !== name);
+    if (open) openOrder.value.push(name);
+  }, { immediate: true });
+}
+/// Closes the panel opened last, if one is open; says whether one was.
+function closeTopPanel(): boolean {
+  const name = openOrder.value.at(-1);
+  const panel = PANELS.find(([each]) => each === name);
+  if (!panel) return false;
+  panel[2]();
+  return true;
+}
+
+// ---- the File menu, a menu button (WAI-ARIA): arrows move in it,
+// Escape closes it and gives the focus back, a press elsewhere closes it ----
+
+const fileOpen = ref(false);
+const fileButton = ref<HTMLButtonElement | null>(null);
+const fileBox = ref<HTMLElement | null>(null);
+const fileItems = () => [...(fileBox.value?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+async function openFileMenu() {
+  fileOpen.value = true;
+  await nextTick();
+  fileItems()[0]?.focus();
+}
+function closeFileMenu(focusBack: boolean) {
+  fileOpen.value = false;
+  if (focusBack) fileButton.value?.focus();
+}
+/// Moves the focus in the menu: 1 down, -1 up, 0 the first, else the last.
+function stepFileMenu(step: number) {
+  const items = fileItems();
+  const at = items.indexOf(document.activeElement as HTMLButtonElement);
+  const next = step === 0 ? 0 : step === 1 || step === -1 ? (at + step + items.length) % items.length : items.length - 1;
+  items[next]?.focus();
+}
+function outsideFile(event: PointerEvent) {
+  if (fileOpen.value && !(event.target as Element).closest?.("#file")) closeFileMenu(false);
+}
+
+/// A block picked from the palette by the keyboard: the tool, put down
+/// by a press on the sheet, as a click on its entry does.
+function pick(name: string) {
+  project?.set_tool(name);
+  project?.pointer_away();
+  repaint();
+}
+
+/// The Keys list, opened and closed by `?` as well as by its heading.
+const keysOpen = ref(false);
+
 /// From the designer: the block to put down with the next click.
 function placeBlock(name: string) {
   designing.value = null;
@@ -1775,7 +1938,10 @@ onMounted(async () => {
     observer.observe(canvas.value);
   }
   window.addEventListener("keydown", key);
+  window.addEventListener("keyup", keyUp);
+  window.addEventListener("blur", spaceUp);
   window.addEventListener("pointerdown", outsideMenu, true);
+  window.addEventListener("pointerdown", outsideFile, true);
   window.addEventListener("blur", closeMenu);
   window.addEventListener("beforeunload", leaving);
   document.addEventListener("visibilitychange", hidden);
@@ -1788,7 +1954,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   observer?.disconnect();
   window.removeEventListener("keydown", key);
+  window.removeEventListener("keyup", keyUp);
+  window.removeEventListener("blur", spaceUp);
   window.removeEventListener("pointerdown", outsideMenu, true);
+  window.removeEventListener("pointerdown", outsideFile, true);
   window.removeEventListener("blur", closeMenu);
   window.removeEventListener("beforeunload", leaving);
   document.removeEventListener("visibilitychange", hidden);
@@ -1808,28 +1977,37 @@ onBeforeUnmount(() => {
     <span id="version">{{ version() }}</span>
     <span id="dirty" :title="dirty ? 'There are changes that are not saved' : 'Everything is saved'">{{ dirty ? "●" : "" }}</span>
     <input id="project-name" :value="projectName" :data-dirty="dirty" title="The project's name" spellcheck="false" @change="rename" @keydown.enter="($event.target as HTMLElement).blur()" />
-    <nav id="files">
-      <button id="new" type="button" title="A new, empty project" @click="newProject">New</button>
-      <button v-if="folders" id="open" type="button" title="Open a project's folder (Ctrl+O)" @click="attempt(openFolder)">Open</button>
-      <button v-if="lastFolder" id="reopen" type="button" :title="`Open the folder ${lastFolder.name} again`" @click="attempt(reopen)">Reopen {{ lastFolder.name }}</button>
-      <button id="save" type="button" :title="folders ? (folder ? `Save to the folder ${folder.name} (Ctrl+S)` : 'Save to a folder (Ctrl+S)') : 'Save as a zip (Ctrl+S)'" @click="attempt(save)">Save</button>
-      <button id="open-zip" type="button" title="Open a project from a zip file" @click="zipInput?.click()">Open zip</button>
-      <button id="save-zip" type="button" title="Download the project as a zip file" @click="attempt(saveZip)">Save zip</button>
-      <button id="blocks-toggle" type="button" :class="{ on: blocksOpen }" title="The Verilog blocks: the project's (pins, edit, delete) and your library of them (add, place, edit, delete)" @click="blocksOpen = !blocksOpen">Blocks</button>
-      <button id="verilog-toggle" type="button" :class="{ on: verilogOpen }" title="The drawing as Verilog: the top and every module it uses, to read and to save" @click="verilogOpen = !verilogOpen">Verilog</button>
+    <div id="file" class="menu-button" @keydown.escape.stop="closeFileMenu(true)">
+      <button id="file-menu" ref="fileButton" type="button" aria-haspopup="menu" :aria-expanded="fileOpen" aria-controls="files" title="New, open and save the project (Alt+F)" @click="fileOpen ? closeFileMenu(false) : openFileMenu()" @keydown.down.prevent="openFileMenu()">File ▾</button>
+      <div v-show="fileOpen" id="files" ref="fileBox" role="menu" aria-labelledby="file-menu" @keydown.down.prevent="stepFileMenu(1)" @keydown.up.prevent="stepFileMenu(-1)" @keydown.home.prevent="stepFileMenu(0)" @keydown.end.prevent="stepFileMenu(-0.5)" @keydown.tab="closeFileMenu(false)" @click="closeFileMenu(false)">
+        <button id="new" type="button" role="menuitem" title="A new, empty project" @click="newProject">New</button>
+        <button v-if="folders" id="open" type="button" role="menuitem" title="Open a project's folder" @click="attempt(openFolder)">Open folder…<kbd>Ctrl+O</kbd></button>
+        <button v-if="lastFolder" id="reopen" type="button" role="menuitem" :title="`Open the folder ${lastFolder.name} again`" @click="attempt(reopen)">Reopen {{ lastFolder.name }}</button>
+        <button id="save" type="button" role="menuitem" :title="folders ? (folder ? `Save to the folder ${folder.name}` : 'Save to a folder') : 'Save as a zip'" @click="attempt(save)">Save<kbd>Ctrl+S</kbd></button>
+        <hr />
+        <button id="open-zip" type="button" role="menuitem" title="Open a project from a zip file" @click="zipInput?.click()">Open zip…</button>
+        <button id="save-zip" type="button" role="menuitem" title="Download the project as a zip file" @click="attempt(saveZip)">Save as zip</button>
+      </div>
       <input id="zip-input" ref="zipInput" type="file" accept=".zip,application/zip" hidden @change="attempt(() => openZip($event))" />
-    </nav>
+    </div>
     <span class="spacer" />
-    <nav id="tools">
-      <button type="button" data-tool="select" :class="{ on: status?.tool === 'select' }" title="Select and move (S)" @click="tool('select')">Select</button>
-      <button type="button" data-tool="wire" :class="{ on: status?.tool === 'wire' }" title="Draw a wire (W)" @click="tool('wire')">Wire</button>
+    <nav id="tools" aria-label="Tools">
+      <button type="button" data-tool="select" :class="{ on: status?.tool === 'select' }" :aria-pressed="status?.tool === 'select'" title="Select and move (S)" @click="tool('select')">Select</button>
+      <button type="button" data-tool="wire" :class="{ on: status?.tool === 'wire' }" :aria-pressed="status?.tool === 'wire'" title="Draw a wire (W)" @click="tool('wire')">Wire</button>
     </nav>
+    <span class="divider" aria-hidden="true" />
     <button id="undo" type="button" title="Undo (Ctrl+Z)" :disabled="!status?.canUndo" @click="act('undo')">Undo</button>
     <button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" :disabled="!status?.canRedo" @click="act('redo')">Redo</button>
-    <button id="fit" type="button" title="The schematic, all of it in view (F): the Transform view, the Testbench and the Verilog closed" @click="fit">Fit</button>
-    <button id="flow-toggle" type="button" :class="{ on: flowOpen }" title="Transform the design: into a chip using LibreLane or FPGA development" @click="flowOpen = !flowOpen">Transform</button>
-    <button id="bench-toggle" type="button" :class="{ on: benchOpen }" title="A testbench in Verilog: written, run on the top module, what it printed and what failed" @click="benchOpen = !benchOpen">Testbench</button>
-    <button id="sim-toggle" type="button" :class="{ on: simulating }" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
+    <button id="fit" type="button" title="Show everything in the module (F)" @click="fit">Fit</button>
+    <span class="divider" aria-hidden="true" />
+    <nav id="views" aria-label="Views">
+      <button id="blocks-toggle" type="button" :class="{ on: blocksOpen }" :aria-pressed="blocksOpen" title="The Verilog blocks: the project's (pins, edit, delete) and your library of them (add, place, edit, delete)" @click="blocksOpen = !blocksOpen">Blocks</button>
+      <button id="verilog-toggle" type="button" :class="{ on: verilogOpen }" :aria-pressed="verilogOpen" title="The drawing as Verilog: the top and every module it uses, to read and to save" @click="verilogOpen = !verilogOpen">Verilog</button>
+      <button id="bench-toggle" type="button" :class="{ on: benchOpen }" :aria-pressed="benchOpen" title="A testbench in Verilog: written, run on the top module, what it printed and what failed" @click="benchOpen = !benchOpen">Testbench</button>
+      <button id="flow-toggle" type="button" :class="{ on: flowOpen }" :aria-pressed="flowOpen" title="Transform the design: into a chip using LibreLane or FPGA development" @click="flowOpen = !flowOpen">Transform</button>
+    </nav>
+    <span class="divider" aria-hidden="true" />
+    <button id="sim-toggle" type="button" :class="{ on: simulating }" :aria-pressed="simulating" title="Simulate the top module: values on the wires, inputs that can be pressed" @click="attempt(toggleSim)">Simulate</button>
   </header>
   <main>
     <Flow v-if="flowOpen && transformKind === 'librelane'" :server="flowServer" :project-verilog="projectVerilog" :project-design="projectDesign" @close="flowOpen = false" @aws="transformTo('aws')" />
@@ -1843,7 +2021,7 @@ onBeforeUnmount(() => {
             <span v-if="entry.top" class="top" title="The top module: simulation starts here">top</span>
             <template v-else>
               <span v-if="entry.verilog" class="top" data-verilog title="A Verilog block, imported: click its name to arrange its pins, and place it from the palette. It has no drawing">verilog</span>
-              <button v-else type="button" class="small" data-act="top" :title="`Make ${entry.name} the top module`" @click="setTop(entry.name)">top</button>
+              <button v-else type="button" class="small" data-act="top" :title="`Make ${entry.name} the top module`" @click="setTop(entry.name)">make top</button>
               <button type="button" class="small" data-act="remove" :title="`Remove ${entry.name}`" @click="removeModule(entry.name)">×</button>
             </template>
           </li>
@@ -1872,7 +2050,7 @@ onBeforeUnmount(() => {
         <details v-for="group in groups" :key="group.name" open :data-group="group.name">
           <summary>{{ group.name }}</summary>
           <div class="entries">
-            <button v-for="entry in group.entries" :key="entry.tool" type="button" :data-tool="entry.tool" :class="{ on: status?.tool === entry.tool }" :title="entry.summary" @pointerdown="grab(entry.tool, $event)">
+            <button v-for="entry in group.entries" :key="entry.tool" type="button" :data-tool="entry.tool" :class="{ on: status?.tool === entry.tool }" :aria-pressed="status?.tool === entry.tool" :title="entry.summary" @pointerdown="grab(entry.tool, $event)" @keydown.enter.prevent="pick(entry.tool)" @keydown.space.prevent="pick(entry.tool)">
               {{ entry.label }}
             </button>
           </div>
@@ -1885,7 +2063,7 @@ onBeforeUnmount(() => {
         v-show="!benchFocus"
         id="schematic"
         ref="canvas"
-        :class="status?.tool === 'select' ? 'select' : 'draw'"
+        :class="[status?.tool === 'select' ? 'select' : 'draw', { panning: spaceHeld }]"
         :data-drawn="drawn"
         :data-zoom="zoom"
         :data-origin-x="origin[0]"
@@ -1907,7 +2085,7 @@ onBeforeUnmount(() => {
         <p v-if="sheetField.error" id="sheet-field-error">{{ sheetField.error }}</p>
       </form>
       <section v-if="tablesOpen && tables" id="tables">
-        <button type="button" class="close" title="Close the tables" @click="toggleTables">×</button>
+        <button type="button" class="close" title="Close the tables (Escape)" @click="toggleTables">Close</button>
         <h3>State table</h3>
         <p v-if="tables.ways.length > MOST_WAYS" class="note">{{ tables.ways.length }} ways of the inputs: too many to set out.</p>
         <table v-else id="state-table">
@@ -2053,14 +2231,15 @@ onBeforeUnmount(() => {
     <aside id="right">
       <section id="properties">
         <h2>{{ properties?.title }}</h2>
-        <button v-if="status?.machine" id="machine-tables" type="button" :class="{ on: tablesOpen }" title="The state table, the Karnaugh maps and their equations, the encodings side by side, and the codes no state has" @click="toggleTables">Tables and maps</button>
+        <button v-if="status?.machine" id="machine-tables" type="button" :class="{ on: tablesOpen }" :aria-pressed="tablesOpen" title="The state table, the Karnaugh maps and their equations, the encodings side by side, and the codes no state has" @click="toggleTables">Tables and maps</button>
         <label v-for="field in properties?.fields" :key="`${properties?.id} ${field.key} ${field.label}`" :data-field="field.key || field.label">
           <span>{{ field.label }}</span>
           <output v-if="field.fixed">{{ field.value }}</output>
           <select v-else-if="field.choices.length > 0" :value="field.value" @change="setField(field, $event)">
             <option v-for="choice in field.choices" :key="choice">{{ choice }}</option>
           </select>
-          <input v-else :value="field.value" :placeholder="field.hint" spellcheck="false" @change="setField(field, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
+          <input v-else :value="field.value" :placeholder="field.hint" spellcheck="false" :aria-invalid="fieldError?.id === properties?.id && fieldError?.key === (field.key || field.label)" @change="setField(field, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
+          <span v-if="fieldError && fieldError.id === properties?.id && fieldError.key === (field.key || field.label)" class="field-error" role="alert">{{ fieldError.text }}</span>
         </label>
       </section>
       <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate" :data-history="sim?.history" :data-memory="sim?.memory" :data-look="sim?.look" :data-places="inputPlaces()">
@@ -2092,7 +2271,7 @@ onBeforeUnmount(() => {
           </select>
           <button id="sim-vcd" type="button" title="The run so far as a VCD file, for GTKWave or Surfer" @click="attempt(saveVcd)">Save VCD</button>
           <button id="sim-bench" type="button" title="What has been done to the inputs, as a file that `creda play` runs again" @click="attempt(saveBench)">Save bench</button>
-          <button id="console-toggle" type="button" :class="{ on: consoleOpen }" title="A serial console: a UART's bytes read off an output, and lines typed sent to an input" @click="consoleOpen = !consoleOpen">Console</button>
+          <button id="console-toggle" type="button" :class="{ on: consoleOpen }" :aria-pressed="consoleOpen" title="A serial console: a UART's bytes read off an output, and lines typed sent to an input" @click="consoleOpen = !consoleOpen">Console</button>
           <p v-if="sim.cycle === null" class="note">make an input a clock to step or run</p>
         </div>
         <p v-if="simError" id="sim-error">{{ simError }}</p>
@@ -2109,7 +2288,7 @@ onBeforeUnmount(() => {
             <span v-if="input.width === 1" class="bit">
               <button v-if="input.clock === null" type="button" data-act="value" :class="{ on: input.bits === '1' }" :title="`Turn ${input.name} over`" @click="pressInput(input)">{{ input.bits }}</button>
               <input v-else v-shown="String(input.clock)" data-act="period" type="number" min="2" step="2" :title="`The period of ${input.name}, in time units`" @change="setPeriod(input, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
-              <button type="button" data-act="clock" :class="{ on: input.clock !== null }" :title="input.clock === null ? `Make ${input.name} a clock` : `Stop ${input.name} being a clock`" @click="toggleClock(input)">clock</button>
+              <button type="button" data-act="clock" :class="{ on: input.clock !== null }" :aria-pressed="input.clock !== null" :title="input.clock === null ? `Make ${input.name} a clock` : `Stop ${input.name} being a clock`" @click="toggleClock(input)">clock</button>
             </span>
             <input v-else v-shown="input.text" :title="`${input.width} bits: a number, 0x hex, 0b binary, or x`" spellcheck="false" @change="typeInput(input, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
           </label>
@@ -2126,7 +2305,7 @@ onBeforeUnmount(() => {
           <li v-if="problems.length === 0" class="none">nothing unfinished or wrong</li>
         </ul>
       </section>
-      <details id="keys">
+      <details id="keys" :open="keysOpen" @toggle="keysOpen = ($event.target as HTMLDetailsElement).open">
         <summary>Keys</summary>
         <dl>
           <template v-for="[keys, what] in SHORTCUTS" :key="keys">
@@ -2199,6 +2378,10 @@ button {
 }
 button:hover {
   border-color: #6e7f91;
+}
+header button {
+  min-height: 28px;
+  white-space: nowrap;
 }
 main {
   position: relative;
@@ -2422,7 +2605,7 @@ aside {
 }
 #tree .top {
   color: #8b949e;
-  font-size: 0.75rem;
+  font-size: 0.8rem;
   padding-right: 0.25rem;
 }
 #sheet > canvas {
@@ -2485,7 +2668,7 @@ section {
 }
 h2 {
   margin: 0.25rem 0 0.4rem;
-  font-size: 0.75rem;
+  font-size: 0.8rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -2513,10 +2696,14 @@ select:focus {
   outline: none;
   border-color: #58a6ff;
 }
-input::placeholder {
-  color: #5c6773;
+/* At least 4.5:1 on the page's background (WCAG 1.4.3). */
+input::placeholder,
+textarea::placeholder {
+  color: #8b949e;
+  opacity: 1;
 }
 #project-name {
+  flex: none;
   width: 11rem;
   border-color: transparent;
   background: transparent;
@@ -2528,11 +2715,81 @@ input::placeholder {
   width: 0.6rem;
   margin-right: -0.6rem;
   color: #f0b72f;
-  font-size: 0.7rem;
+  font-size: 0.8rem;
+}
+/* The File menu: a button, and below it the menu while it is open. */
+#file {
+  position: relative;
+  flex: none;
 }
 #files {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 13rem;
+  padding: 4px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
+}
+#files button {
+  display: flex;
+  justify-content: space-between;
+  gap: 1.5rem;
+  min-height: 28px;
+  text-align: left;
+  border-color: transparent;
+  background: none;
+}
+#files button:hover,
+#files button:focus-visible {
+  background: #1f2937;
+}
+#files hr {
+  width: 100%;
+  margin: 4px 0;
+  border: none;
+  border-top: 1px solid #30363d;
+}
+kbd {
+  color: #8b949e;
+  font: inherit;
+  font-size: 0.8rem;
+}
+header .divider {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  background: #26303a;
+}
+#views {
   display: flex;
   gap: 0.25rem;
+}
+/* Every control shows where the keyboard is (WCAG 2.4.7). */
+:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: 2px;
+}
+canvas:focus-visible {
+  outline-offset: -2px;
+}
+canvas.panning {
+  cursor: grab;
+}
+#properties label .field-error {
+  grid-column: 1 / -1;
+  overflow: visible;
+  color: #f85149;
+  font-size: 0.8rem;
+  white-space: normal;
+}
+[aria-invalid="true"] {
+  border-color: #f85149;
 }
 #modules li {
   display: flex;
@@ -2560,12 +2817,12 @@ input::placeholder {
 }
 #modules .top {
   color: #8b949e;
-  font-size: 0.75rem;
+  font-size: 0.8rem;
 }
 #modules .small {
   visibility: hidden;
   padding: 0 0.3rem;
-  font-size: 0.75rem;
+  font-size: 0.8rem;
 }
 #modules li:hover .small,
 #modules .small:focus {
@@ -2592,7 +2849,7 @@ input::placeholder {
 #palette summary {
   margin: 0 0 0.3rem;
   color: #8b949e;
-  font-size: 0.72rem;
+  font-size: 0.8rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -2674,7 +2931,6 @@ canvas.draw {
 #tools {
   display: flex;
   gap: 0.25rem;
-  margin-right: 0.5rem;
 }
 button.on {
   border-color: #f0b72f;
@@ -2723,7 +2979,7 @@ footer {
   width: 3.5rem;
 }
 #sim .bit [data-act="clock"] {
-  font-size: 0.75rem;
+  font-size: 0.8rem;
 }
 #sim-controls {
   display: flex;

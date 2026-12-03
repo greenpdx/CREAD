@@ -283,7 +283,7 @@ onMounted(reload);
       </select>
       <span class="spacer" />
       <button id="bench-fold" type="button" title="Fold the panel to a strip, Run kept on it: the waveform gets the width" @click="fold(true)">›</button>
-      <button type="button" class="close" title="Close the testbench" @click="emit('close')">×</button>
+      <button type="button" class="close" title="Close the testbench (Escape)" @click="emit('close')">Close</button>
     </div>
     <div class="row">
       <button id="bench-new" type="button" title="A testbench for the top module as it is drawn: its inputs driven, its clock, the waveform saved" @click="make">New</button>
@@ -478,7 +478,7 @@ li {
   padding: 0.1rem 0.2rem;
   cursor: pointer;
   font-family: ui-monospace, monospace;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   white-space: pre-wrap;
 }
 li:hover {

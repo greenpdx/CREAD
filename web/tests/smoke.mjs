@@ -132,13 +132,13 @@ try {
     await page.screenshot({ path: screenshot.replace(/\.png$/, "-zoomed.png") });
   }
 
-  // A drag that starts on nothing moves the sheet with the pointer.
+  // A drag with the middle button moves the sheet with the pointer.
   await page.mouse.move(box.x + (33.5 - zoomed.x) * zoomed.zoom, box.y + (12.5 - zoomed.y) * zoomed.zoom);
   at.x = (33.5 - zoomed.x) * zoomed.zoom;
   at.y = (12.5 - zoomed.y) * zoomed.zoom;
-  await page.mouse.down();
+  await page.mouse.down({ button: "middle" });
   await page.mouse.move(box.x + at.x + 90, box.y + at.y - 40, { steps: 5 });
-  await page.mouse.up();
+  await page.mouse.up({ button: "middle" });
   await settled();
   const dragged = await view();
   close("zoom after the drag", dragged.zoom, zoomed.zoom);
@@ -734,17 +734,22 @@ try {
 
   // A new project, named, of two inverters between an input and an
   // output.
-  await page.click("#new");
+  await page.click("#file-menu").then(() => page.click("#new"));
   await settled();
   expect("nothing to discard, so nothing asked", dialogs, []);
   expect("a new project", [(await status()).module, (await status()).instances, await page.inputValue("#project-name")], ["main", 0, "untitled"]);
   await page.fill("#project-name", "pair");
   await page.press("#project-name", "Enter");
-  // A click on the palette puts nothing down; a drag from it does, where
-  // it is let go. Escape on the way gives it up.
+  // A click on the palette picks the block up and puts nothing down,
+  // until a press on the sheet; Escape gives it up. A drag from it puts
+  // it down where it is let go.
   await page.click('#palette [data-tool="not"]');
   await settled();
-  expect("a click on the palette puts nothing down", [(await status()).tool, (await status()).instances], ["select", 0]);
+  expect("a click on the palette picks it up, puts nothing down", [(await status()).tool, (await status()).instances], ["not", 0]);
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Escape");
+  await settled();
+  expect("Escape gives it up", (await status()).tool, "select");
   await palette("not");
   await press(10, 10);
   expect("dragged onto the sheet, put down and selected", [(await status()).tool, (await status()).instances, (await status()).selection.length], ["select", 1, 1]);
@@ -793,7 +798,7 @@ try {
 
   // Saved to a folder: every file of it, the first time.
   expect("nothing on disk yet", await onDisk("creda.toml"), null);
-  await page.click("#save");
+  await page.click("#file-menu").then(() => page.click("#save"));
   await hintIs("the save is reported", "saved to the folder picked: creda.toml, modules/main.ron");
   expect("creda.toml on disk", await onDisk("creda.toml"), 'name = "pair"\ntop = "main"\nformat = 1\n');
   const saved = await onDisk("modules/main.ron");
@@ -804,9 +809,9 @@ try {
   await page.reload();
   await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
   expect("afresh, the sample", (await status()).module, "counter");
-  await page.waitForSelector("#reopen", { timeout: 5000 });
+  await page.waitForSelector("#reopen", { state: "attached", timeout: 5000 });
   expect("the folder is offered", await page.textContent("#reopen"), "Reopen picked");
-  await page.click("#reopen");
+  await page.click("#file-menu").then(() => page.click("#reopen"));
   await page.waitForFunction(() => JSON.parse(document.querySelector("#schematic").dataset.status).module === "main", null, { timeout: 5000 });
   await settled();
   const reopened = await status();
@@ -855,11 +860,11 @@ try {
   // project.
   const folder = await mkdtemp(join(tmpdir(), "creda-smoke-"));
   try {
-    const [download] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);
+    const [download] = await Promise.all([page.waitForEvent("download"), page.click("#file-menu").then(() => page.click("#save-zip"))]);
     expect("the name of the zip", download.suggestedFilename(), "pair.zip");
     const zip = join(folder, "pair.zip");
     await download.saveAs(zip);
-    await page.click("#new");
+    await page.click("#file-menu").then(() => page.click("#new"));
     await settled();
     expect("a new project again", [(await status()).instances, await page.inputValue("#project-name")], [0, "untitled"]);
     await page.setInputFiles("#zip-input", zip);
@@ -879,14 +884,14 @@ try {
 
   // Another project saved to the folder that holds the first: asked
   // about, and then the first's files are replaced, none left behind.
-  await page.click("#open");
+  await page.click("#file-menu").then(() => page.click("#open"));
   await hintIs("opened by the button", "opened pair from the folder picked");
   await page.fill("#new-module", "extra");
   await page.click("#add-module");
   await settled();
   await page.keyboard.press("Control+s");
   await hintIs("a module is a new file", "saved to the folder picked: modules/extra.ron");
-  await page.click("#new");
+  await page.click("#file-menu").then(() => page.click("#new"));
   await palette("and");
   await press(10, 10);
   await page.keyboard.press("Control+s");

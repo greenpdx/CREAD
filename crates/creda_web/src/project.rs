@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use creda_core::elab::elaborate;
 use creda_schem::Command;
 use creda_schem::draw::{Values, dump};
-use creda_schem::editor::{Button, Editor, RADIXES, Tool, radix_name};
+use creda_schem::editor::{Button, Editor, Held, RADIXES, Tool, radix_name};
 use creda_schem::file::{
     ProjectFile, format_of, has_comments, read_project_with, write_module, write_project_file,
 };
@@ -1758,15 +1758,16 @@ impl Project {
         self.work.resize(width, height);
     }
 
-    /// A button went down: 0 the left, 1 the middle, 2 the right.
-    pub fn pointer_down(&mut self, x: f64, y: f64, button: u8, shift: bool) {
+    /// A button went down: 0 the left, 1 the middle, 2 the right; with
+    /// Shift or Ctrl (Cmd) held.
+    pub fn pointer_down(&mut self, x: f64, y: f64, button: u8, shift: bool, ctrl: bool) {
         let button = match button {
             0 => Button::Left,
             1 => Button::Middle,
             _ => Button::Right,
         };
         self.work
-            .edit(|editor| editor.pointer_down(x, y, button, shift));
+            .edit(|editor| editor.pointer_down_with(x, y, button, Held { shift, ctrl }));
     }
 
     pub fn pointer_move(&mut self, x: f64, y: f64) {
@@ -1786,6 +1787,13 @@ impl Project {
     /// Zooms about a point of the screen.
     pub fn wheel(&mut self, x: f64, y: f64, factor: f64) {
         self.work.edit(|editor| editor.wheel(x, y, factor));
+    }
+
+    /// Moves the sheet by a distance on the screen, in CSS pixels, as a
+    /// trackpad's two finger scroll does: what was under the pointer
+    /// goes with it.
+    pub fn pan(&mut self, dx: f64, dy: f64) {
+        self.work.edit(|editor| editor.view_mut().pan(dx, dy));
     }
 
     /// The menu a right click with the select tool asked for, once, as
@@ -1842,6 +1850,7 @@ impl Project {
             "Ctrl+Shift+Z",
             self.work.can_redo(),
         ));
+        items.push(item("Select all", "a", true, false, "Ctrl+A", true));
         items.push(item("Show everything", "f", false, false, "F", true));
         json!({"x": x, "y": y, "items": items}).to_string()
     }
@@ -2017,7 +2026,7 @@ mod tests {
             (1.2 - project.origin_x()) * zoom,
             (10.0 - project.origin_y()) * zoom,
         );
-        project.pointer_down(x, y, 0, false);
+        project.pointer_down(x, y, 0, false, false);
         project.pointer_up(x, y);
         assert!(project.key("Delete", false, false));
         let status = json(&project.status());
@@ -2090,7 +2099,7 @@ mod tests {
         assert!(order.contains(&"Gates") && order.contains(&"Bus"));
         // A preset placed is the block it is, with the parameter set.
         project.set_tool("nor4");
-        project.pointer_down(300.0, 300.0, 0, false);
+        project.pointer_down(300.0, 300.0, 0, false, false);
         project.pointer_up(300.0, 300.0);
         let properties = json(&project.properties());
         assert_eq!(properties["title"], "instance nor_0");
@@ -2123,7 +2132,7 @@ mod tests {
             )
         };
         let (x, y) = at(10.0, 8.0, &project);
-        project.pointer_down(x, y, 0, false);
+        project.pointer_down(x, y, 0, false, false);
         project.pointer_up(x, y);
         project.key("Delete", false, false);
         assert_eq!(json(&project.status())["wires"], 8);
@@ -2151,7 +2160,7 @@ mod tests {
         );
         // A press on `en` while values are shown is a press of the input.
         let (x, y) = at(1.2, 12.0, &project);
-        project.pointer_down(x, y, 0, false);
+        project.pointer_down(x, y, 0, false, false);
         project.pointer_up(x, y);
         assert_eq!(project.pressed_input().as_deref(), Some("en"));
         assert_eq!(project.pressed_input(), None);
@@ -2163,7 +2172,7 @@ mod tests {
         // Without its register nothing drives `q`, which the adder and
         // the output read: said as a problem, not refused.
         let (x, y) = at(24.0, 9.5, &project);
-        project.pointer_down(x, y, 0, false);
+        project.pointer_down(x, y, 0, false, false);
         project.pointer_up(x, y);
         project.key("Delete", false, false);
         let problems = json(&project.problems());
@@ -2342,7 +2351,7 @@ mod tests {
         let zoom = project.zoom();
         for x in [4.0, 14.0] {
             // With shift, so that the tool stays for the second.
-            project.pointer_down(x * zoom, 4.0 * zoom, 0, true);
+            project.pointer_down(x * zoom, 4.0 * zoom, 0, true, false);
             project.pointer_up(x * zoom, 4.0 * zoom);
         }
         assert_eq!(json(&project.status())["instances"], 2);
@@ -2516,7 +2525,7 @@ mod tests {
         let press = |project: &mut Project, x: f64, y: f64| {
             let (zoom, ox, oy) = (project.zoom(), project.origin_x(), project.origin_y());
             let at = ((x - ox) * zoom, (y - oy) * zoom);
-            project.pointer_down(at.0, at.1, 0, false);
+            project.pointer_down(at.0, at.1, 0, false, false);
             project.pointer_up(at.0, at.1);
             project.pressed_input()
         };
@@ -2832,7 +2841,7 @@ mod tests {
         let mut project = sample();
         project.add("pair").unwrap();
         project.set_tool("counter");
-        project.pointer_down(100.0, 100.0, 0, false);
+        project.pointer_down(100.0, 100.0, 0, false, false);
         project.pointer_up(100.0, 100.0);
         project.key("Escape", false, false);
         project.show("counter").unwrap();
@@ -2883,11 +2892,11 @@ mod tests {
         assert!(!project.dirty(), "nothing drawn, nothing to lose");
         project.add("child").unwrap();
         project.set_tool("port:in");
-        project.pointer_down(100.0, 100.0, 0, false);
+        project.pointer_down(100.0, 100.0, 0, false, false);
         project.pointer_up(100.0, 100.0);
         project.show("main").unwrap();
         project.set_tool("child");
-        project.pointer_down(200.0, 100.0, 0, false);
+        project.pointer_down(200.0, 100.0, 0, false, false);
         project.pointer_up(200.0, 100.0);
         let files = project.files();
         assert_eq!(files.len(), 3);

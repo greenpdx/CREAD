@@ -212,7 +212,7 @@ try {
 
   // ---- Saved, and opened again ----
 
-  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#file-menu").then(() => page.click("#save-zip"))]);
   const zip = Buffer.concat(await (await download.createReadStream()).toArray());
   expect("the zip has the block's two files and both modules", ["modules/one.ron", "modules/vblock.ron", "verilog/store.json", "verilog/store.v"].every((name) => zip.includes(name)), true);
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/`);

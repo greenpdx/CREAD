@@ -1064,7 +1064,7 @@ button.link {
   color: #8b949e;
 }
 .status {
-  font-size: 0.75rem;
+  font-size: 0.8rem;
   padding: 0 0.35rem;
   border-radius: 3px;
   background: #30363d;
@@ -1167,7 +1167,7 @@ label.button input {
   background: #0b0f14;
   border: 1px solid #26303a;
   border-radius: 4px;
-  font-size: 0.75rem;
+  font-size: 0.8rem;
   line-height: 1.35;
 }
 .pane {
@@ -1259,7 +1259,7 @@ tbody th {
 pre {
   margin: 0;
   padding: 0.2rem 0.6rem;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   white-space: pre-wrap;
   word-break: break-all;
 }

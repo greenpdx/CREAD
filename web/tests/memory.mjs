@@ -116,7 +116,7 @@ try {
 
   // ---- Saved, and opened again ----
 
-  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#save-zip")]);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#file-menu").then(() => page.click("#save-zip"))]);
   const zip = Buffer.concat(await (await download.createReadStream()).toArray());
   expect("the zip has the module and the memory's file", ["creda.toml", "modules/regfile.ron", "memory/regfile.mem.hex"].every((name) => zip.includes(name)), true);
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/`);

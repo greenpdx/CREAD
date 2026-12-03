@@ -191,7 +191,7 @@ try {
   /// A new project with these modules, the last the top and on screen.
   const begin = async (name, modules) => {
     await page.evaluate((name) => localStorage.setItem("folder", name), name);
-    await page.click("#new");
+    await page.click("#file-menu").then(() => page.click("#new"));
     await settled();
     await page.fill("#project-name", name);
     await page.press("#project-name", "Enter");

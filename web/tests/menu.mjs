@@ -89,7 +89,7 @@ try {
 
   // ---- Drawn: an input into a buffer, and a second buffer ----
 
-  await page.click("#new");
+  await page.click("#file-menu").then(() => page.click("#new"));
   await settled();
   await tool("port:in");
   await press(4, 4);
@@ -109,7 +109,7 @@ try {
 
   await right(16, 4.5);
   expect("a right click selects what is under it", (await status()).selection, first);
-  expect("the items for an instance", await items(), ["Rotate", "Delete", "Copy", "Duplicate", "-", "Paste (off)", "Undo", "Redo (off)", "Show everything"]);
+  expect("the items for an instance", await items(), ["Rotate", "Delete", "Copy", "Duplicate", "-", "Paste (off)", "Undo", "Redo (off)", "Select all", "Show everything"]);
   if (screenshot) {
     await page.screenshot({ path: screenshot });
   }
@@ -120,7 +120,7 @@ try {
   expect("and it can be undone", (await status()).canUndo, true);
   await right(30, 20);
   expect("on nothing, nothing is selected", (await status()).selection, []);
-  expect("the items for nothing", await items(), ["Paste (off)", "Undo", "Redo (off)", "Show everything"]);
+  expect("the items for nothing", await items(), ["Paste (off)", "Undo", "Redo (off)", "Select all", "Show everything"]);
   await choose("Undo");
   await press(16, 4.5);
   expect("Undo from the menu turns it back", (await picture()) === before, true);
@@ -167,7 +167,7 @@ try {
   await right(3.2, 4);
   const port = (await status()).selection;
   expect("a port selected", port.length === 1 && port[0] !== first[0] && port[0] !== second[0], true);
-  expect("the items for a port", await items(), ["Rotate (off)", "Delete", "Copy", "Duplicate", "Probe", "-", "Paste (off)", "Undo", "Redo", "Show everything"]);
+  expect("the items for a port", await items(), ["Rotate (off)", "Delete", "Copy", "Duplicate", "Probe", "-", "Paste (off)", "Undo", "Redo", "Select all", "Show everything"]);
   await choose("Probe");
   await right(3.2, 4);
   expect("probed, the menu takes it away", (await items()).includes("Remove probe"), true);
@@ -180,7 +180,7 @@ try {
   await page.keyboard.press("Escape");
   await right(16, 12.5);
   const instances = (await status()).instances;
-  expect("the items for an instance, with copying", await items(), ["Rotate", "Delete", "Copy", "Duplicate", "-", "Paste (off)", "Undo", "Redo (off)", "Show everything"]);
+  expect("the items for an instance, with copying", await items(), ["Rotate", "Delete", "Copy", "Duplicate", "-", "Paste (off)", "Undo", "Redo (off)", "Select all", "Show everything"]);
   await choose("Copy");
   expect("copying says so", (await status()).message, "copied 1 thing");
   await right(30, 20);

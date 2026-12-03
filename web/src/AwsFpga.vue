@@ -777,7 +777,7 @@ ul.plain {
   color: #8b949e;
 }
 .status {
-  font-size: 0.75rem;
+  font-size: 0.8rem;
   padding: 0 0.35rem;
   border-radius: 3px;
   background: #30363d;

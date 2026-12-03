@@ -440,6 +440,13 @@ impl Wave {
         self.follow = true;
     }
 
+    /// Moves the times shown by a distance on the screen, as a trackpad's
+    /// sideways scroll does: what was under the pointer goes with it.
+    pub fn pan(&mut self, dx: f64) {
+        self.from -= dx / self.scale;
+        self.follow = false;
+    }
+
     /// Zooms time about a point of the screen.
     pub fn wheel(&mut self, x: f64, factor: f64) {
         let x = x.max(GUTTER);

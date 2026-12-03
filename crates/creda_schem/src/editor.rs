@@ -197,6 +197,22 @@ enum State {
         from: Id,
         pressed: Option<(f64, f64)>,
     },
+    /// A box is being drawn from a press on nothing, to select what it
+    /// holds. `from` is where the button went down, on the screen; with
+    /// `shift` what it finds is added to the selection, with `ctrl` each
+    /// is taken out if it was in and put in if it was not.
+    Boxing {
+        from: (f64, f64),
+        shift: bool,
+        ctrl: bool,
+    },
+}
+
+/// The keys held with a press of a button.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Held {
+    pub shift: bool,
+    pub ctrl: bool,
 }
 
 /// A short account of the editor, for the page around the canvas.
@@ -1807,9 +1823,27 @@ impl Editor {
         }
     }
 
+    /// What a box between two points of the screen selects: drawn left
+    /// to right, what is wholly inside it; right to left, what it
+    /// touches, as KiCad does.
+    fn boxed(&self, from: (f64, f64), to: (f64, f64)) -> BTreeSet<Id> {
+        let (a, b) = (self.view.to_sheet(from), self.view.to_sheet(to));
+        let rect = crate::view::Rect::around([a, b]).expect("two points");
+        self.scene.in_box(&rect, to.0 < from.0)
+    }
+
     // ---- what happened ----
 
     pub fn pointer_down(&mut self, x: f64, y: f64, button: Button, shift: bool) {
+        self.pointer_down_with(x, y, button, Held { shift, ctrl: false });
+    }
+
+    /// A button went down, with Shift or Ctrl held. With the select tool:
+    /// Shift or Ctrl with a press on something takes it out of the
+    /// selection if it is in, and puts it in if not; a press on nothing
+    /// starts a box, which Shift adds to the selection and Ctrl toggles.
+    pub fn pointer_down_with(&mut self, x: f64, y: f64, button: Button, held: Held) {
+        let Held { shift, ctrl } = held;
         self.pointer = (x, y);
         self.message = None;
         if button != Button::Left {
@@ -1823,7 +1857,7 @@ impl Editor {
                     .scene
                     .pick(self.view.to_sheet((x, y)), PICK / self.view.zoom);
                 match picked {
-                    Some(target) if shift => {
+                    Some(target) if shift || ctrl => {
                         if !self.selection.remove(target.id()) {
                             self.selection.insert(target.id().to_owned());
                         }
@@ -1852,11 +1886,14 @@ impl Editor {
                             segment,
                         };
                     }
+                    // A box, to select what it holds; let go where it
+                    // was, a click on nothing.
                     None => {
-                        if !shift {
-                            self.selection.clear();
-                        }
-                        self.panning = Some((x, y));
+                        self.state = State::Boxing {
+                            from: (x, y),
+                            shift,
+                            ctrl,
+                        };
                     }
                 }
             }
@@ -2035,6 +2072,27 @@ impl Editor {
                     }
                 }
             }
+            State::Boxing { from, shift, ctrl } => {
+                if (x - from.0).hypot(y - from.1) <= DRAG {
+                    // A click on nothing: nothing selected, unless held.
+                    if !shift && !ctrl {
+                        self.selection.clear();
+                    }
+                } else {
+                    let found = self.boxed(from, (x, y));
+                    if ctrl {
+                        for id in found {
+                            if !self.selection.remove(&id) {
+                                self.selection.insert(id);
+                            }
+                        }
+                    } else if shift {
+                        self.selection.extend(found);
+                    } else {
+                        self.selection = found;
+                    }
+                }
+            }
             State::Pressed { .. } => {
                 let module = self.document.module();
                 let mut selected = self.selection.iter();
@@ -2062,6 +2120,11 @@ impl Editor {
             }
             ("z", true) | ("Z", true) | ("y", true) => {
                 self.redo();
+            }
+            ("a", true) | ("A", true) => {
+                self.state = State::Idle;
+                self.set_tool(Tool::Select);
+                self.selection = self.scene.ids();
             }
             (_, true) => return false,
             ("Escape", _) => {
@@ -2098,6 +2161,21 @@ impl Editor {
             ("w" | "W", _) => self.set_tool(Tool::Wire),
             ("s" | "S" | "v" | "V", _) => self.set_tool(Tool::Select),
             ("f" | "F", _) => self.fit(),
+            // The selection moved a grid step, or ten with Shift.
+            ("ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown", _)
+                if !self.selection.is_empty()
+                    && self.tool == Tool::Select
+                    && matches!(self.state, State::Idle) =>
+            {
+                let step = if shift { 10 } else { 1 };
+                let by = match key {
+                    "ArrowLeft" => (-step, 0),
+                    "ArrowRight" => (step, 0),
+                    "ArrowUp" => (0, -step),
+                    _ => (0, step),
+                };
+                self.move_selection(by);
+            }
             _ => return false,
         }
         true
@@ -2167,6 +2245,29 @@ impl Editor {
             } => {
                 if let Some((_, path)) = self.reshaped(wire, *segment, *by) {
                     preview(&mut items, &path);
+                }
+            }
+            // The box, and what it would select: drawn left to right
+            // solid, for what is wholly in it; right to left dashed, for
+            // what it touches.
+            State::Boxing { from, .. } => {
+                let to = self.pointer;
+                if (to.0 - from.0).hypot(to.1 - from.1) > DRAG {
+                    let found = self.boxed(*from, to);
+                    let picked = |id: &str| found.contains(id);
+                    self.scene
+                        .outline(view, &picked, (0, 0), Style::Hover, &mut items);
+                    items.push(Item::Rect {
+                        x: from.0.min(to.0),
+                        y: from.1.min(to.1),
+                        width: (to.0 - from.0).abs(),
+                        height: (to.1 - from.1).abs(),
+                        style: if to.0 >= from.0 {
+                            Style::Selected
+                        } else {
+                            Style::Preview
+                        },
+                    });
                 }
             }
             _ => {}

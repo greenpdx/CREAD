@@ -125,7 +125,7 @@ try {
 
   // ---- An ALU on ports ----
 
-  await page.click("#new");
+  await page.click("#file-menu").then(() => page.click("#new"));
   await settled();
   await port("in", 4, 4, "clk", "clock");
   await port("in", 4, 8, "a", "plain", "8");

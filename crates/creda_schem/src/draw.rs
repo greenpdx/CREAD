@@ -383,6 +383,18 @@ fn turned(place: &Place, dx: f64, dy: f64) -> (f64, f64) {
 }
 
 impl Thing {
+    /// The ID it is selected by, if it can be selected.
+    fn selectable(&self) -> Option<&str> {
+        match self {
+            Thing::Segment { wire, .. } => Some(wire),
+            Thing::Instance { id, .. }
+            | Thing::Port { id, .. }
+            | Thing::State { id, .. }
+            | Thing::Transition { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The part of the sheet the thing takes up, in grid units.
     fn bounds(&self) -> Rect {
         let around =
@@ -803,6 +815,42 @@ impl Scene {
                 Thing::Port { id, .. } => Some(Target::Port(id.clone())),
                 _ => None,
             })
+    }
+
+    /// Everything that can be selected, by its ID.
+    pub fn ids(&self) -> BTreeSet<Id> {
+        self.things
+            .iter()
+            .filter_map(Thing::selectable)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// What a box on the sheet selects: with `touching`, everything any
+    /// part of which is in it; else what is wholly in it. A wire is
+    /// wholly in it when all its segments are.
+    pub fn in_box(&self, rect: &Rect, touching: bool) -> BTreeSet<Id> {
+        let inside = |bounds: &Rect| {
+            bounds.x0 >= rect.x0
+                && bounds.x1 <= rect.x1
+                && bounds.y0 >= rect.y0
+                && bounds.y1 <= rect.y1
+        };
+        // By ID: whether any part is in, and whether every part is.
+        let mut seen: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
+        for (number, thing) in self.things.iter().enumerate() {
+            let Some(id) = thing.selectable() else {
+                continue;
+            };
+            let bounds = self.index.bounds(number);
+            let entry = seen.entry(id).or_insert((false, true));
+            entry.0 |= bounds.intersects(rect);
+            entry.1 &= inside(bounds);
+        }
+        seen.into_iter()
+            .filter(|(_, (any, all))| if touching { *any } else { *all })
+            .map(|(id, _)| id.to_owned())
+            .collect()
     }
 
     /// Adds to a display list an outline of each of the things with the

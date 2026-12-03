@@ -110,7 +110,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <section id="console" :data-attached="attached ? 'yes' : 'no'" :data-length="attached?.length ?? 0" :data-queued="attached?.queued ?? 0" @keydown.escape="emit('close')">
+  <section id="console" :data-attached="attached ? 'yes' : 'no'" :data-length="attached?.length ?? 0" :data-queued="attached?.queued ?? 0" @keydown.escape.stop.prevent="emit('close')">
     <header>
       <h2>Console</h2>
       <label title="The design's line out: a one bit output, read as a UART's bytes">
@@ -203,7 +203,7 @@ label {
   flex: none;
   margin: 6px 0;
   color: #8b949e;
-  font-size: 12px;
+  font-size: 13px;
 }
 .bad {
   color: #f85149;

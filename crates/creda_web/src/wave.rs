@@ -145,6 +145,11 @@ impl Wave {
         Some(json!({"probe": probe, "index": index}).to_string())
     }
 
+    /// Moves the times shown by a distance on the screen, in CSS pixels.
+    pub fn pan(&mut self, dx: f64) {
+        self.view.pan(dx);
+    }
+
     /// Zooms time about a point of the screen.
     pub fn wheel(&mut self, x: f64, factor: f64) {
         self.view.wheel(x, factor);
