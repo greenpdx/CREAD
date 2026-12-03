@@ -321,6 +321,9 @@ try {
   carried = "not";
   await press(30, 22);
   await page.waitForSelector("#sim-error", { timeout: 5000 }).catch(() => {});
+  // The error moves the page, so the canvas is sized again and blank
+  // until its next frame: read it once that frame is drawn.
+  await settled();
   expect("not a circuit, said in the panel", await texts("#sim-error"), ["module `counter`: instance `not_0`: input pin `A` is not connected"]);
   expect("and no values are on the sheet", await pixel(10.5, 12), WIRE);
   await page.keyboard.press("Control+z");

@@ -145,6 +145,8 @@ try {
   // Kept across a reload, in this browser.
   await open();
   await panel();
+  // The library is read back from the browser after the page opens.
+  await until(() => document.querySelectorAll("#blocks-library li[data-block]").length === 2, null, "the library read back");
   expect("kept", await listed("#blocks-library"), ["store", "wide"]);
 
   // Carried out as a file; deleted; brought back.
