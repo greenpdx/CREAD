@@ -259,6 +259,9 @@ pub struct Wave {
     /// Whether the view keeps up with the end of the run.
     follow: bool,
     hand: Hand,
+    /// How far the rows are scrolled up, in pixels: the first shown is
+    /// this far down the list of them.
+    scroll: f64,
 }
 
 impl Wave {
@@ -276,11 +279,78 @@ impl Wave {
             selected: None,
             follow: true,
             hand: Hand::Idle,
+            scroll: 0.0,
         }
     }
 
     pub fn resize(&mut self, width: f64, height: f64) {
         self.size = (width, height);
+        self.scroll_by(0.0);
+    }
+
+    /// How far the rows are scrolled, in pixels.
+    pub fn scroll(&self) -> f64 {
+        self.scroll
+    }
+
+    /// Scrolls the rows by so many pixels, down the list for more; never
+    /// past the first, nor so far the last leaves the bottom empty.
+    pub fn scroll_by(&mut self, dy: f64) {
+        let room = (self.size.1 - AXIS).max(0.0);
+        let most = (self.lines().len() as f64 * ROW - room).max(0.0);
+        self.scroll = (self.scroll + dy).clamp(0.0, most);
+    }
+
+    /// Scrolls so that a row, by its probe, is in view, and selects it.
+    pub fn show_row(&mut self, probe: &str) {
+        let Some(line) = self
+            .lines()
+            .iter()
+            .position(|(number, bit)| bit.is_none() && self.rows[*number].probe == probe)
+        else {
+            return;
+        };
+        self.selected = Some(probe.to_owned());
+        let room = (self.size.1 - AXIS).max(ROW);
+        let top = line as f64 * ROW;
+        if top < self.scroll {
+            self.scroll = top;
+        } else if top + ROW > self.scroll + room {
+            self.scroll = top + ROW - room;
+        }
+    }
+
+    /// The next row after the one selected, going round, whose name has
+    /// these letters in it, in any case: its probe. None if no row has.
+    pub fn find(&self, text: &str) -> Option<&str> {
+        let wanted = text.to_lowercase();
+        if wanted.is_empty() || self.rows.is_empty() {
+            return None;
+        }
+        let at = self
+            .rows
+            .iter()
+            .position(|row| Some(&row.probe) == self.selected.as_ref())
+            .map_or(0, |at| at + 1);
+        let count = self.rows.len();
+        (0..count)
+            .map(|step| &self.rows[(at + step) % count])
+            .find(|row| row.name.to_lowercase().contains(&wanted))
+            .map(|row| row.probe.as_str())
+    }
+
+    /// Shows the time from the marker to the cursor, the whole of it,
+    /// with a little room each side. Says whether there were both.
+    pub fn zoom_to_span(&mut self) -> bool {
+        let (Some(cursor), Some(marker)) = (self.cursor, self.marker) else {
+            return false;
+        };
+        let (from, to) = (cursor.min(marker) as f64, cursor.max(marker) as f64);
+        let span = (to - from).max(1.0);
+        self.scale = (self.plot() / (span * 1.04)).clamp(1e-7, 200.0);
+        self.from = from - span * 0.02;
+        self.follow = false;
+        true
     }
 
     /// How wide the plot is, right of the gutter.
@@ -307,13 +377,13 @@ impl Wave {
         if x < GUTTER {
             return None;
         }
-        let line = ((y - AXIS) / ROW).floor();
+        let line = ((y - AXIS + self.scroll) / ROW).floor();
         let (row, bit) = self.line_at(y)?;
         if bit.is_some() {
             return None;
         }
         let time = self.time_at(x).round().clamp(0.0, self.end as f64) as u64;
-        Some((row, time, AXIS + line * ROW))
+        Some((row, time, AXIS + line * ROW - self.scroll))
     }
 
     pub fn cursor(&self) -> Option<u64> {
@@ -389,6 +459,7 @@ impl Wave {
         {
             self.selected = None;
         }
+        self.scroll_by(0.0);
     }
 
     /// What to ask the history for, to draw the view as it is.
@@ -472,7 +543,10 @@ impl Wave {
     }
 
     fn line_at(&self, y: f64) -> Option<(usize, Option<u32>)> {
-        let number = ((y - AXIS) / ROW).floor();
+        if y < AXIS {
+            return None;
+        }
+        let number = ((y - AXIS + self.scroll) / ROW).floor();
         (number >= 0.0)
             .then(|| self.lines().get(number as usize).copied())
             .flatten()
@@ -629,9 +703,13 @@ impl Wave {
         let at_cursor = self.at_cursor();
         for (line, (number, bit)) in self.lines().into_iter().enumerate() {
             let row = &self.rows[number];
-            let top = AXIS + line as f64 * ROW;
+            let top = AXIS + line as f64 * ROW - self.scroll;
             if top > height {
                 break;
+            }
+            // Scrolled up past the axis.
+            if top < AXIS {
+                continue;
             }
             let (high, low, middle) = (top + PAD, top + ROW - PAD, top + ROW / 2.0);
             let selected = self.selected.as_ref() == Some(&row.probe);

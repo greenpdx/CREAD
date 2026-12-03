@@ -93,6 +93,7 @@ impl Wave {
             "end": self.view.end(),
             "marker": self.view.marker(),
             "selected": self.view.selected(),
+            "scroll": self.view.scroll(),
             "rows": rows,
         })
     }
@@ -143,6 +144,25 @@ impl Wave {
     pub fn pointer_up(&mut self, x: f64, y: f64) -> Option<String> {
         let Act::Move { probe, index } = self.view.pointer_up(x, y)?;
         Some(json!({"probe": probe, "index": index}).to_string())
+    }
+
+    /// Scrolls the rows by so many pixels, down the list for more.
+    pub fn scroll_by(&mut self, dy: f64) {
+        self.view.scroll_by(dy);
+    }
+
+    /// The next row whose name has these letters, after the one
+    /// selected: selected and scrolled into view. Its probe, or none.
+    pub fn find(&mut self, text: &str) -> Option<String> {
+        let found = self.view.find(text)?.to_owned();
+        self.view.show_row(&found);
+        Some(found)
+    }
+
+    /// The time from the marker to the cursor, the whole of it, in view.
+    /// False if there is not both.
+    pub fn zoom_to_span(&mut self) -> bool {
+        self.view.zoom_to_span()
     }
 
     /// Moves the times shown by a distance on the screen, in CSS pixels.

@@ -11,6 +11,7 @@ import Console, { type ConsoleSetting } from "./Console.vue";
 import BlockDesigner from "./BlockDesigner.vue";
 import VerilogView from "./VerilogView.vue";
 import BlocksPanel from "./BlocksPanel.vue";
+import Splitter from "./Splitter.vue";
 
 interface Status {
   module: string;
@@ -743,6 +744,13 @@ function key(event: KeyboardEvent) {
   if (waveFocus && (event.key === "Delete" || event.key === "Backspace") && selectedRow.value) {
     event.preventDefault();
     removeProbe();
+    return;
+  }
+  // With the wave last pressed on, Z shows the time from the marker to
+  // the cursor.
+  if (waveFocus && !control && (event.key === "z" || event.key === "Z")) {
+    event.preventDefault();
+    zoomToSpan();
     return;
   }
   // With the wave last pressed on, Ctrl+Z takes back an input set there.
@@ -1511,7 +1519,27 @@ interface WaveStatus {
 }
 const waveCanvas = ref<HTMLCanvasElement | null>(null);
 const waveStatus = ref<WaveStatus | null>(null);
-const waveHeight = ref(190);
+const waveHeight = ref(Number(remembered("creda-wave-height")) || 190);
+/// The most the waveform may be: three quarters of the window.
+const waveMost = () => Math.max(120, Math.round(window.innerHeight * 0.75));
+
+// ---- the sidebars: sized by their dividers, folded away by a double
+// click on them; remembered in this browser ----
+
+const leftWidth = ref(Number(remembered("creda-left-width")) || 200);
+const leftFolded = ref(remembered("creda-left-folded") === "1");
+const rightWidth = ref(Number(remembered("creda-right-width")) || 260);
+const rightFolded = ref(remembered("creda-right-folded") === "1");
+function keep(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // Not kept; it holds for now.
+  }
+}
+watch(leftFolded, (folded) => keep("creda-left-folded", folded ? "1" : null));
+watch(rightFolded, (folded) => keep("creda-right-folded", folded ? "1" : null));
 const waveItems = ref(0);
 // For measuring: how long the last drawing of the waveform took, how
 // long the worker's last answer took from being asked to being drawn,
@@ -1650,15 +1678,46 @@ function waveUp(event: PointerEvent) {
   void refreshWave();
 }
 
+/// The width of the waveform's names, left of the plot.
+const WAVE_GUTTER = 130;
+
 function waveWheel(event: WheelEvent) {
-  // Two fingers move along the time, the larger way they go; a wheel's
-  // notch or a pinch zooms it.
+  // Two fingers: sideways along the time, up and down through the rows.
+  // A wheel's notch: over the names, through the rows; with Shift, along
+  // the time; else, or a pinch, zooms the time.
   if (fromTrackpad(event)) {
-    wave?.pan(-(Math.abs(event.deltaX) >= Math.abs(event.deltaY) ? event.deltaX : event.deltaY));
+    if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) {
+      wave?.pan(-event.deltaX);
+    } else {
+      wave?.scroll_by(event.deltaY);
+    }
+  } else if (!event.ctrlKey && event.shiftKey) {
+    wave?.pan(-(event.deltaY || event.deltaX));
+  } else if (!event.ctrlKey && event.offsetX < WAVE_GUTTER) {
+    wave?.scroll_by(event.deltaY);
   } else {
     wave?.wheel(event.offsetX, zoomOf(event));
   }
   void refreshWave();
+}
+
+/// The time from the marker to the cursor, in view.
+function zoomToSpan() {
+  if (wave?.zoom_to_span()) {
+    void refreshWave();
+  }
+}
+
+/// Finds the next row with these letters in its name.
+const waveFind = ref("");
+function findRow() {
+  if (!wave || !waveFind.value) return;
+  const found = wave.find(waveFind.value);
+  if (found) {
+    void refreshWave();
+  } else {
+    say(`no row is called anything like \`${waveFind.value}\``, true);
+  }
 }
 
 function fitWave() {
@@ -1696,11 +1755,6 @@ function removeProbe() {
 }
 
 /// The divider between the sheet and the wave, dragged.
-function divide(event: PointerEvent) {
-  if (event.buttons !== 0) {
-    waveHeight.value = Math.round(Math.min(480, Math.max(90, waveHeight.value - event.movementY)));
-  }
-}
 
 // ---- files ----
 
@@ -2012,7 +2066,7 @@ onBeforeUnmount(() => {
   <main>
     <Flow v-if="flowOpen && transformKind === 'librelane'" :server="flowServer" :project-verilog="projectVerilog" :project-design="projectDesign" @close="flowOpen = false" @aws="transformTo('aws')" />
     <AwsFpga v-if="flowOpen && transformKind === 'aws'" :agent="awsAgent" :poll="awsPoll" :simulation-run="simulationRun" :project-verilog="projectVerilog" @close="flowOpen = false" @librelane="transformTo('librelane')" />
-    <aside v-show="!benchFocus" id="left">
+    <aside v-show="!benchFocus && !leftFolded" id="left" :style="{ width: `${leftWidth}px` }">
       <section id="modules">
         <h2>Modules</h2>
         <ul>
@@ -2058,6 +2112,7 @@ onBeforeUnmount(() => {
         <p v-if="groups.length === 0" id="palette-none" class="note">nothing is called that</p>
       </section>
     </aside>
+    <Splitter v-show="!benchFocus" id="left-divider" axis="x" :grow="1" :size="leftWidth" :least="140" :most="480" label="modules and palette" :folded="leftFolded" @size="leftWidth = $event" @done="keep('creda-left-width', String(leftWidth))" @fold="leftFolded = $event" />
     <div id="sheet">
       <canvas
         v-show="!benchFocus"
@@ -2172,8 +2227,28 @@ onBeforeUnmount(() => {
           <span v-if="status.ways.length === 0" class="note">: it is not used under the top</span>
         </template>
       </nav>
+      <!-- The simulation's controls, between the sheet and the waveform
+           while simulating: run, step, and the time. -->
+      <div v-if="simulating && sim && !simError" id="sim-bar" role="toolbar" aria-label="Simulation">
+        <button v-if="!running" id="sim-run" type="button" class="stopped" :title="sim.cycle === null ? 'Make an input a clock to run' : 'Stopped: run until paused'" :disabled="sim.cycle === null" @click="attempt(() => control({ kind: 'run', rate: runSpeed }))">Run</button>
+        <button v-else id="sim-pause" type="button" class="on running" title="Running: stop where it is" @click="attempt(() => control({ kind: 'pause' }))">Pause</button>
+        <select id="sim-speed" v-model.number="runSpeed" title="How fast Run goes, in cycles a second" :disabled="running">
+          <option :value="1">1/s</option>
+          <option :value="10">10/s</option>
+          <option :value="100">100/s</option>
+          <option :value="0">flat out</option>
+        </select>
+        <button id="sim-reset" type="button" title="Back to time zero, the inputs as they are" @click="attempt(() => control({ kind: 'reset', zero: sim?.zero ?? false }))">Reset</button>
+        <span class="divider" aria-hidden="true" />
+        <button id="sim-edge" type="button" title="To the next edge of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'edges', count: 1 }))">Edge</button>
+        <button id="sim-cycle" type="button" title="One cycle of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: 1 }))">Cycle</button>
+        <input id="sim-many" v-model.number="manyCycles" type="number" min="1" title="How many cycles the next button runs" aria-label="cycles" />
+        <button id="sim-n" type="button" title="That many cycles" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: Math.max(1, Math.floor(manyCycles) || 1) }))">Cycles</button>
+        <span class="divider" aria-hidden="true" />
+        <span id="sim-bar-time">time {{ sim.time }}</span>
+      </div>
       <div v-if="simulating" v-show="benchWaves || !benchOpen" id="wave" :class="{ full: benchFocus }" :style="benchFocus ? {} : { height: `${waveHeight}px` }">
-        <div v-show="!benchFocus" id="wave-divider" title="Drag to make the waveform taller or shorter" @pointerdown="($event.target as Element).setPointerCapture($event.pointerId)" @pointermove="divide" />
+        <Splitter v-show="!benchFocus" id="wave-divider" axis="y" :grow="-1" :size="waveHeight" :least="90" :most="waveMost()" label="waveform" @size="waveHeight = $event" @done="keep('creda-wave-height', String(waveHeight))" @fold="waveHeight = waveHeight > 90 ? 90 : 190" />
         <div id="wave-bar">
           <span v-if="(!waveStatus || waveStatus.rows.length === 0) && benchFocus" id="wave-hint">nothing probed: put <code>$dumpvars(1, dut);</code> in the testbench for the design's, <code>$dumpvars(1, testbench);</code> for its own wires, or untick waveforms to pick wires on the schematic</span>
           <span v-else-if="!waveStatus || waveStatus.rows.length === 0" id="wave-hint">select a wire or a port and press P to probe it</span>
@@ -2191,7 +2266,9 @@ onBeforeUnmount(() => {
           <span v-else id="wave-hint">press on a name to select its row, on the plot for the cursor, with Shift for a marker; double click an input's row to set it from that time</span>
           <span class="spacer" />
           <button v-if="(sim?.undo ?? 0) > 0" id="wave-undo" type="button" title="Take back the last input set from a time, and play the run again (Ctrl+Z)" @click="undoFrom">Undo set</button>
+          <input v-if="waveStatus && waveStatus.rows.length > 0" id="wave-find" v-model="waveFind" type="search" placeholder="find a row" spellcheck="false" title="Part of a row's name; Enter goes to the next with it" @keydown.enter.prevent="findRow" />
           <span v-if="waveStatus?.cursor != null" id="wave-cursor">cursor {{ waveStatus.cursor }}<template v-if="waveStatus.marker != null"> · marker {{ waveStatus.marker }} · {{ Math.abs(waveStatus.cursor - waveStatus.marker) }} apart</template></span>
+          <button id="wave-span" type="button" :disabled="waveStatus?.cursor == null || waveStatus?.marker == null" title="Show the time from the marker to the cursor (Z); Shift with a press puts the marker" @click="zoomToSpan">Zoom to span</button>
           <button id="wave-fit" type="button" title="Show the whole run, and keep up with it" @click="fitWave">Fit</button>
         </div>
         <canvas id="waveform" ref="waveCanvas" :data-status="JSON.stringify(waveStatus)" :data-items="waveItems" :data-paint="wavePaint" :data-answer="waveAnswer" :data-answers="waveAnswers" @wheel.prevent="waveWheel" @pointerdown="waveDown" @pointermove="waveMove" @pointerup="waveUp" @pointercancel="waveUp" @dblclick="waveTwice" @contextmenu.prevent />
@@ -2228,7 +2305,8 @@ onBeforeUnmount(() => {
     <VerilogView v-if="verilogOpen" :get="() => project" :version="paints" @close="verilogOpen = false" @saved="(name) => say(`saved ${name}`)" />
     <BlockDesigner v-if="designing" :key="designing" :get="() => project" :name="designing" :version="paints" @changed="repaint" @place="placeBlock" @close="designing = null" @problem="(text) => say(text, true)" />
     <Testbench v-if="benchOpen" :get="() => project" :version="benchVersion" :result="benchResult" :busy="benchBusy" :waves="benchWaves" @waves="setBenchWaves" @run="(name, text) => attempt(() => runBench(name, text))" @goto="benchAt" @changed="benchChanged" @close="benchOpen = false" />
-    <aside id="right">
+    <Splitter id="right-divider" axis="x" :grow="-1" :size="rightWidth" :least="200" :most="520" label="properties and simulation" :folded="rightFolded" @size="rightWidth = $event" @done="keep('creda-right-width', String(rightWidth))" @fold="rightFolded = $event" />
+    <aside v-show="!rightFolded" id="right" :style="{ width: `${rightWidth}px` }">
       <section id="properties">
         <h2>{{ properties?.title }}</h2>
         <button v-if="status?.machine" id="machine-tables" type="button" :class="{ on: tablesOpen }" :aria-pressed="tablesOpen" title="The state table, the Karnaugh maps and their equations, the encodings side by side, and the codes no state has" @click="toggleTables">Tables and maps</button>
@@ -2248,23 +2326,6 @@ onBeforeUnmount(() => {
           <span v-if="running" id="sim-rate" class="count"> · {{ Math.round(simRate).toLocaleString("en") }} cycles/s</span>
         </h2>
         <div v-if="sim && !simError" id="sim-controls">
-          <!-- Running or not, first and in colour: red stopped, green running. -->
-          <button v-if="!running" id="sim-run" type="button" class="stopped" title="Stopped: run until paused" :disabled="sim.cycle === null" @click="attempt(() => control({ kind: 'run', rate: runSpeed }))">Run</button>
-          <button v-else id="sim-pause" type="button" class="on running" title="Running: stop where it is" @click="attempt(() => control({ kind: 'pause' }))">Pause</button>
-          <select id="sim-speed" v-model.number="runSpeed" title="How fast Run goes, in cycles a second" :disabled="running">
-            <option :value="1">1/s</option>
-            <option :value="10">10/s</option>
-            <option :value="100">100/s</option>
-            <option :value="0">flat out</option>
-          </select>
-          <button id="sim-reset" type="button" title="Back to time zero, the inputs as they are" @click="attempt(() => control({ kind: 'reset', zero: sim?.zero ?? false }))">Reset</button>
-          <!-- Each a line of its own: running; stepping; what is kept. -->
-          <span class="break" />
-          <button id="sim-edge" type="button" title="To the next edge of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'edges', count: 1 }))">Edge</button>
-          <button id="sim-cycle" type="button" title="One cycle of the clock" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: 1 }))">Cycle</button>
-          <input id="sim-many" v-model.number="manyCycles" type="number" min="1" title="How many cycles the next button runs" />
-          <button id="sim-n" type="button" title="That many cycles" :disabled="sim.cycle === null || running" @click="attempt(() => control({ kind: 'cycles', count: Math.max(1, Math.floor(manyCycles) || 1) }))">Cycles</button>
-          <span class="break" />
           <select id="sim-powerup" :value="sim.zero ? 'zero' : 'x'" title="What registers hold before anything is stored; changing it resets" @change="attempt(() => control({ kind: 'reset', zero: ($event.target as HTMLSelectElement).value === 'zero' }))">
             <option value="x">power up X</option>
             <option value="zero">power up 0</option>
@@ -2399,11 +2460,9 @@ aside {
   font-size: 0.85rem;
 }
 #left {
-  width: 200px;
   border-right: 1px solid #26303a;
 }
 #right {
-  width: 260px;
   border-left: 1px solid #26303a;
 }
 #sheet {
@@ -2627,12 +2686,36 @@ aside {
   min-height: 0;
   border-top: none;
 }
-#wave-divider {
+#sim-bar {
   flex: none;
-  height: 5px;
-  margin-top: -3px;
-  cursor: ns-resize;
-  touch-action: none;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 0.75rem;
+  border-top: 1px solid #26303a;
+  background: #0f1318;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  overflow-x: auto;
+}
+#sim-bar button,
+#sim-bar select {
+  min-height: 26px;
+}
+#sim-bar .divider {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  background: #26303a;
+}
+#sim-bar-time {
+  color: #8b949e;
+  font-variant-numeric: tabular-nums;
+}
+#wave-find {
+  width: 9rem;
 }
 #wave-bar {
   flex: none;

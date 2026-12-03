@@ -437,3 +437,57 @@ fn a_place_on_the_plot_is_a_row_and_a_time() {
         Some(2)
     );
 }
+
+#[test]
+fn rows_scroll_are_found_and_a_span_is_zoomed_to() {
+    let session = counter();
+    // Room for three and a half rows of five under the axis.
+    let mut wave = Wave::new(800.0, AXIS + 3.5 * ROW);
+    wave.set_probes(vec![
+        ("b_clk".into(), "p_clk".into(), "clk".into(), Radix::Hex),
+        ("b_en".into(), "p_en".into(), "en".into(), Radix::Hex),
+        ("b_q".into(), "p_q".into(), "q".into(), Radix::Hex),
+        ("b_wrap".into(), "p_wrap".into(), "wrap".into(), Radix::Hex),
+        ("b_next".into(), "n_next".into(), "next".into(), Radix::Dec),
+    ]);
+    refresh(&mut wave, &session);
+    // Scrolled no further than the last row at the bottom, nor above
+    // the first.
+    wave.scroll_by(1000.0);
+    assert_eq!(wave.scroll(), 1.5 * ROW);
+    wave.scroll_by(-1000.0);
+    assert_eq!(wave.scroll(), 0.0);
+    // A press below the axis is on the row scrolled there.
+    wave.scroll_by(ROW);
+    wave.pointer_down(20.0, AXIS + 2.0, false);
+    wave.pointer_up(20.0, AXIS + 2.0);
+    assert_eq!(wave.selected(), Some("b_en"));
+    // Found by part of the name, after the one selected, going round.
+    assert_eq!(wave.find("E"), Some("b_next"));
+    wave.show_row("b_next");
+    assert_eq!(
+        (wave.selected(), wave.scroll()),
+        (Some("b_next"), 1.5 * ROW)
+    );
+    assert_eq!(wave.find("e"), Some("b_en"));
+    assert_eq!(wave.find("nothing"), None);
+    wave.show_row("b_clk");
+    assert_eq!(wave.scroll(), 0.0);
+    // From the marker to the cursor: all of it in view, and little more.
+    assert!(!wave.zoom_to_span(), "no marker yet");
+    let end = wave.end();
+    assert!(end > 100);
+    wave.set_cursor(Some(end / 2));
+    wave.pointer_down(GUTTER + 10.0, AXIS + 2.0, true);
+    wave.pointer_up(GUTTER + 10.0, AXIS + 2.0);
+    let marker = wave.marker().unwrap();
+    assert!(wave.zoom_to_span());
+    let (from, scale) = wave.view();
+    let to = from + (800.0 - GUTTER) / scale;
+    let (low, high) = (marker.min(end / 2) as f64, marker.max(end / 2) as f64);
+    assert!(
+        from <= low && to >= high,
+        "{from}..{to} holds {low}..{high}"
+    );
+    assert!(to - from < (high - low) * 1.1);
+}

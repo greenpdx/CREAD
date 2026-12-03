@@ -3304,6 +3304,14 @@ impl Editor {
         };
         let module = self.document.module();
         let command = match (key, key.split_once(':')) {
+            // A name is written into the Verilog: it must be one there.
+            // An empty one, or one with a dot, is said of by the module's
+            // own rules.
+            ("name", _) if !value.is_empty() && !value.contains('.') && !identifier(value) => {
+                Err(format!(
+                    "`{value}` cannot be a name: letters, digits and `_`, not starting with a digit"
+                ))
+            }
             ("name", _) => Ok(Command::Rename {
                 id: id.to_owned(),
                 name: value.to_owned(),

@@ -1562,3 +1562,21 @@ fn nothing_selected_is_nothing_to_copy() {
     assert!(!editor.duplicate());
     assert_eq!(editor.message(), Some("select something to duplicate"));
 }
+
+#[test]
+fn a_name_must_be_one_verilog_can_have() {
+    let mut editor = counter();
+    for bad in ["has space", "9lives", "a-b", ""] {
+        assert!(!editor.set("u_reg", "name", bad), "{bad:?}");
+        assert!(
+            editor
+                .message()
+                .is_some_and(|said| said.contains("cannot be a name") || said.contains("name")),
+            "{bad:?}: {:?}",
+            editor.message()
+        );
+    }
+    assert_eq!(instance(&editor, "u_reg").name, "count");
+    assert!(editor.set("u_reg", "name", "count_2"));
+    assert_eq!(instance(&editor, "u_reg").name, "count_2");
+}

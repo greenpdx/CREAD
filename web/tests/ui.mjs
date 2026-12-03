@@ -39,9 +39,12 @@ try {
   const until = (test, what, timeout = 5000) =>
     page.waitForFunction(test, undefined, { timeout }).catch(() => failures.push(`not seen in time: ${what}`));
   // A sheet point on the screen, as the view is now.
+  // The canvas is measured each time: the bar of the simulation and the
+  // sidebars move it.
   const point = async (x, y) => {
     const { zoom, originX, originY } = await data();
-    return [box.x + (x - Number(originX)) * Number(zoom), box.y + (y - Number(originY)) * Number(zoom)];
+    const now = await page.locator("#schematic").boundingBox();
+    return [now.x + (x - Number(originX)) * Number(zoom), now.y + (y - Number(originY)) * Number(zoom)];
   };
   const dragOnSheet = async (from, to, modifier) => {
     const [a, b] = [await point(...from), await point(...to)];
@@ -238,6 +241,90 @@ try {
   expect("the keys name the box", (await page.textContent("#keys")).includes("right to left what it touches"), true);
   await page.keyboard.press("?");
   expect("?: closed again", await page.getAttribute("#keys", "open"), null);
+
+  // ---- 11, 18: sidebars and dividers, by pointer and by key ----
+  const widthOf = (selector) => page.evaluate((selector) => Math.round(document.querySelector(selector).getBoundingClientRect().width), selector);
+  const leftWas = await widthOf("#left");
+  const canvasWas = await widthOf("#schematic");
+  const divider = await page.locator("#left-divider").boundingBox();
+  await page.mouse.move(divider.x + divider.width / 2, divider.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(divider.x + divider.width / 2 + 60, divider.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await settled();
+  expect("the left divider dragged: the sidebar 60 wider, the sheet 60 narrower", [(await widthOf("#left")) - leftWas, canvasWas - (await widthOf("#schematic"))], [60, 60]);
+  expect("its width remembered", await page.evaluate(() => localStorage.getItem("creda-left-width")), String(leftWas + 60));
+  await page.focus("#left-divider");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await settled();
+  expect("by the keys: 32 narrower", (await widthOf("#left")) - leftWas, 28);
+  expect("it says its size", await page.getAttribute("#left-divider", "aria-valuenow"), String(leftWas + 28));
+  await page.dblclick("#left-divider");
+  await settled();
+  expect("a double click folds the sidebar away", [await page.isVisible("#left"), await page.getAttribute("#left-divider", "data-folded")], [false, "yes"]);
+  await page.focus("#left-divider");
+  await page.keyboard.press("Enter");
+  await settled();
+  expect("Enter brings it back, as wide as it was", [await page.isVisible("#left"), await widthOf("#left")], [true, leftWas + 28]);
+  await page.focus("#right-divider");
+  await page.keyboard.press("Home");
+  await settled();
+  expect("Home: the right sidebar at its least", await widthOf("#right"), 200);
+  await page.evaluate(() => {
+    localStorage.removeItem("creda-left-width");
+    localStorage.removeItem("creda-right-width");
+  });
+
+  // ---- 10: the simulation's controls on a bar; 14: the waveform ----
+  // The counter afresh: the gates put down above are not connected.
+  await page.goto(`${url}?project=counter`);
+  await page.waitForSelector('#schematic[data-drawn="true"]', { timeout: 15000 });
+  await page.click("#sim-toggle");
+  await until(() => document.querySelector("#sim-bar #sim-run") !== null, "the run controls on their bar");
+  expect("the bar is a toolbar, under the sheet, over the waveform", [await page.getAttribute("#sim-bar", "role"), await page.evaluate(() => document.querySelector("#sim-bar").getBoundingClientRect().top >= document.querySelector("#schematic").getBoundingClientRect().bottom - 1 && document.querySelector("#sim-bar").getBoundingClientRect().bottom <= document.querySelector("#waveform").getBoundingClientRect().top)], ["toolbar", true]);
+  expect("and not in the sidebar", await page.locator("#right #sim-run, #right #sim-reset").count(), 0);
+  await page.click('#sim [data-input="clk"] [data-act="clock"]');
+  for (const name of ["clk", "en", "rst", "q", "wrap"]) {
+    await page.mouse.click(...(await point(...{ clk: [2, 10], en: [2, 12], rst: [2, 14], q: [40, 8], wrap: [40, 16] }[name])));
+    await sheetFocus();
+    await page.keyboard.press("p");
+  }
+  await page.fill("#sim-many", "20");
+  await page.click("#sim-n");
+  await until(() => document.querySelector("#sim-bar-time")?.textContent === "time 200", "twenty cycles run");
+  const waveStatus = () => page.evaluate(() => JSON.parse(document.querySelector("#waveform").dataset.status));
+  const rows = (await waveStatus()).rows.map((row) => row.name);
+  expect("five rows", rows.length, 5);
+  // The waveform made short: its rows scroll.
+  await page.focus("#wave-divider");
+  await page.keyboard.press("Home");
+  await settled();
+  const waveBox = await page.locator("#waveform").boundingBox();
+  await page.mouse.move(waveBox.x + 40, waveBox.y + waveBox.height - 10);
+  await page.mouse.wheel(0, 100);
+  await until(() => JSON.parse(document.querySelector("#waveform").dataset.status).scroll > 0, "the rows scrolled by the wheel over their names");
+  await page.fill("#wave-find", "WR");
+  await page.press("#wave-find", "Enter");
+  await until(() => JSON.parse(document.querySelector("#waveform").dataset.status).selected !== null, "found");
+  const found = await waveStatus();
+  expect("found by part of its name, in any case, and selected", found.rows.find((row) => row.probe === found.selected)?.name, "wrap");
+  // A cursor and a marker: zoomed to the time between them.
+  expect("no span yet", await page.isDisabled("#wave-span"), true);
+  await page.mouse.click(waveBox.x + 300, waveBox.y + 30);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(waveBox.x + 500, waveBox.y + 30);
+  await page.keyboard.up("Shift");
+  await settled();
+  const marked = await waveStatus();
+  expect("a cursor and a marker", [marked.cursor !== null, marked.marker !== null], [true, true]);
+  await page.keyboard.press("z");
+  await settled();
+  const zoomed = await waveStatus();
+  const shown = (waveBox.width - 130) / zoomed.scale;
+  const [low, high] = [Math.min(marked.cursor, marked.marker), Math.max(marked.cursor, marked.marker)];
+  expect("Z: the span from the marker to the cursor, all of it and little more", [zoomed.from <= low, zoomed.from + shown >= high, shown < (high - low) * 1.1], [true, true, true]);
+  await page.click("#sim-toggle");
 
   expect("errors in the page", errors, []);
 } finally {

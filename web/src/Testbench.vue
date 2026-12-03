@@ -4,7 +4,8 @@
 // the project, opened from a file and saved to one; run, and what it
 // printed and what failed shown, each going to its time in the waveform
 // and its line here.
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import Splitter from "./Splitter.vue";
 import type { Project } from "../pkg/creda_web.js";
 import { Project as Projects } from "../pkg/creda_web.js";
 import type { BenchRun } from "./sim";
@@ -75,19 +76,23 @@ function fold(to: boolean) {
 }
 /// Its width as it may be: never so narrow its buttons wrap away, never
 /// so wide nothing is left beside it.
+const maxWidth = window.innerWidth - 240;
 const fitted = (wanted: number) => Math.round(Math.max(NARROWEST, Math.min(wanted, window.innerWidth - 240)));
-let dragFrom: { x: number; width: number } | null = null;
-function dragStart(event: PointerEvent) {
-  (event.target as Element).setPointerCapture(event.pointerId);
-  dragFrom = { x: event.clientX, width: panel.value?.getBoundingClientRect().width ?? NARROWEST };
+/// How wide it is now, as laid out: what its edge sizes from.
+const shownWidth = ref(NARROWEST);
+let watcher: ResizeObserver | null = null;
+watch(panel, (element) => {
+  watcher?.disconnect();
+  if (element) {
+    watcher = new ResizeObserver(() => (shownWidth.value = Math.round(element.getBoundingClientRect().width)));
+    watcher.observe(element);
+  }
+});
+onBeforeUnmount(() => watcher?.disconnect());
+function sized(to: number) {
+  width.value = fitted(to);
 }
-function dragMove(event: PointerEvent) {
-  if (!dragFrom) return;
-  width.value = fitted(dragFrom.width + dragFrom.x - event.clientX);
-}
-function dragEnd() {
-  if (!dragFrom) return;
-  dragFrom = null;
+function sizedDone() {
   remember(WIDTH_KEY, width.value === null ? null : String(width.value));
 }
 /// Back to the width it is laid out to be.
@@ -275,7 +280,7 @@ onMounted(reload);
     <span class="name" :title="name">{{ name }}</span>
   </section>
   <section v-else id="bench" ref="panel" :style="style" :data-state="state" :data-name="name" :data-problems="problems.length" :data-marked="marked ?? ''" data-folded="no">
-    <div id="bench-edge" title="Drag to make the testbench wider or narrower; double-click for its usual width" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="dragEnd" @dblclick="unsize" />
+    <Splitter id="bench-edge" class="edge" axis="x" :grow="-1" :size="width ?? shownWidth" :least="NARROWEST" :most="Math.max(NARROWEST, maxWidth)" label="testbench" @size="sized" @done="sizedDone" @fold="unsize" />
     <div class="row">
       <h2>Testbench</h2>
       <select v-if="names.length > 0" id="bench-name" :value="name" title="The project's testbenches" @change="choose(($event.target as HTMLSelectElement).value)">
@@ -350,18 +355,12 @@ onMounted(reload);
   overflow: hidden;
   font-size: 0.85rem;
 }
-#bench-edge {
+#bench .edge {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -3px;
-  width: 6px;
-  cursor: ew-resize;
-  touch-action: none;
-  z-index: 2;
-}
-#bench-edge:hover {
-  background: #1f6feb55;
+  left: 0;
+  margin: 0;
 }
 #bench.folded {
   width: 2.6rem;
