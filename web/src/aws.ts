@@ -46,6 +46,28 @@ export interface DesignMap {
   clocks: string[];
 }
 
+/// A built run's placement and routing on the FPGA, as the agent reads it
+/// from the run's interchange files: boxes are `[top row, left column,
+/// bottom row, right column]`, both ends in.
+export interface FpgaLayout {
+  part: string;
+  /// The design's sites, with a margin.
+  region: [number, number, number, number] | null;
+  /// All that is drawn: routes reach far, to AWS's shell and its clock.
+  reach: [number, number, number, number] | null;
+  sites: { site: string; type: string; tile: string; row: number; column: number; cells: { cell: string; type: string; bel: string }[] }[];
+  /// Each path the tiles it goes through, as `[row, column]`.
+  nets: { net: string; type: string; pips: number; sinks: number; paths: [number, number][][] }[];
+  missing: string[];
+  counts: { cells: Record<string, number>; sites: Record<string, number>; nets: number; routed: number; pips: number; constants: number };
+  utilization: string;
+  routes: string;
+  grid: { rows: number; columns: number };
+}
+
+/// The part's tiles in a window: `[name, type, row, column, [[site, type]]]`.
+export type FpgaTile = [string, string, number, number, [string, string][]];
+
 export interface Reading {
   outputs: Record<string, string>;
   cycles: number;
@@ -151,6 +173,16 @@ export class AwsAgent {
 
   async report(id: string, name: string): Promise<string> {
     return (await this.call(`/runs/${encodeURIComponent(id)}/reports/${encodeURIComponent(name)}`)).text();
+  }
+
+  /// A built run's layout: 404 until its interchange files are made.
+  layout(id: string): Promise<FpgaLayout> {
+    return this.json(`/runs/${encodeURIComponent(id)}/layout`);
+  }
+
+  /// The part's tiles in a window of rows and columns, both ends in.
+  async tiles(id: string, rows: [number, number], columns: [number, number]): Promise<FpgaTile[]> {
+    return (await this.json<{ tiles: FpgaTile[] }>(`/runs/${encodeURIComponent(id)}/layout/tiles?rows=${rows[0]}..${rows[1]}&cols=${columns[0]}..${columns[1]}`)).tiles;
   }
 
   async runs(): Promise<AwsRun[]> {

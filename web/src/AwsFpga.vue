@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { type AwsRun, type AwsSession, AwsAgent, type Check, type Costs, DEFAULT_AGENT, type DesignMap, dollars, runOver, runState } from "./aws";
 import { modulesIn, sizeOf, topOf } from "./flow";
+import FpgaLayout from "./FpgaLayout.vue";
 import Said from "./Said.vue";
 import { download } from "./storage";
 
@@ -184,6 +185,8 @@ const runProblem = ref("");
 const reports = ref<string[]>([]);
 const reportName = ref("");
 const reportText = ref("");
+/// The run's log, or its placement and routing on the part.
+const runTab = ref<"log" | "layout">("log");
 /// What went wrong with a build, in words, and what to do.
 const trouble = computed((): { key: string; text: string } | null => {
   const now = run.value;
@@ -241,6 +244,7 @@ async function showRun(id: string) {
       reportName.value = "";
       reportText.value = "";
     }
+    if (now.build !== "built") runTab.value = "log";
     if (runOver(now)) {
       reports.value = await agent.value.reports(id);
       // Timing not met: its report shown at once.
@@ -563,7 +567,12 @@ onBeforeUnmount(stopTimer);
         <button v-for="name in reports" :key="name" type="button" class="link" :class="{ on: name === reportName }" :data-name="name" @click="openReport(name)">{{ name.replace(/^cl_creda\.[^.]*\./, "") }}</button>
       </div>
       <pre v-if="reportName" id="aws-report" :data-name="reportName">{{ reportText }}</pre>
-      <pre id="aws-log">{{ log || "no log yet" }}</pre>
+      <div id="aws-run-tabs" class="row">
+        <button id="aws-run-tab-log" type="button" class="tab" :class="{ on: runTab === 'log' }" @click="runTab = 'log'">Log</button>
+        <button id="aws-run-tab-layout" type="button" class="tab" :class="{ on: runTab === 'layout' }" :disabled="run?.build !== 'built'" title="Where the design is on the FPGA: its sites and routes, once built" @click="runTab = 'layout'">Layout</button>
+      </div>
+      <FpgaLayout v-if="runTab === 'layout'" :key="pane.id" :agent="agent" :run="pane.id" />
+      <pre v-else id="aws-log">{{ log || "no log yet" }}</pre>
     </section>
 
     <section v-else-if="pane.kind === 'session'" id="aws-session" class="pane" :data-id="pane.id" :data-status="session?.status ?? ''">
@@ -737,6 +746,22 @@ ul.plain {
   background: #010409;
   border: 1px solid #30363d;
   border-radius: 4px;
+}
+.tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #c9d1d9;
+  padding: 0.2rem 0.4rem;
+  cursor: pointer;
+  font: inherit;
+}
+.tab.on {
+  border-bottom-color: #58a6ff;
+}
+.tab:disabled {
+  color: #484f58;
+  cursor: default;
 }
 #aws-reports button.on {
   text-decoration: underline;
