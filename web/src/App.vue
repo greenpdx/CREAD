@@ -557,6 +557,22 @@ function move(event: PointerEvent) {
   repaint();
 }
 
+/// What the top's ports have to say while simulating: each one's note,
+/// and the names of its values, from the set its probe is written with.
+const portHelp = computed(() => {
+  void status.value;
+  return JSON.parse(project?.port_help() ?? "{}") as Record<string, { note: string; names: [number, string][] }>;
+});
+/// Bits as a number, as text; empty where any is not known.
+function valueOf(bits: string | null | undefined): string {
+  return bits && /^[01]+$/.test(bits) && bits.length <= 52 ? String(parseInt(bits, 2)) : "";
+}
+/// The name of a port's value, if its set of names has one.
+function nameOf(port: string, bits: string | null | undefined): string {
+  const value = valueOf(bits);
+  return portHelp.value[port]?.names.find(([each]) => String(each) === value)?.[1] ?? "";
+}
+
 function up(event: PointerEvent) {
   project?.pointer_up(event.offsetX, event.offsetY);
   // A right click with the select tool asks for the menu.
@@ -1238,6 +1254,13 @@ async function openSim() {
         if (input && input.clock === null) {
           await control({ kind: "clock", input: name, period: 10 });
         }
+      }
+      // An input with a value at the start has it, unless it is kept
+      // from before. After the clocks: with a clock, setting an input
+      // does not move time on, so the run still starts at 0.
+      for (const [name, value] of JSON.parse(project.shown_starts()) as [string, string][]) {
+        const input = sim.value?.inputs.find((each) => each.name === name);
+        if (input && input.clock === null && !keep.some(([kept]) => kept === name)) await setInput(name, value);
       }
       // A console attached before keeps reading the simulation opened
       // again.
@@ -2661,18 +2684,24 @@ onBeforeUnmount(() => {
           <button id="sim-now" type="button" title="Take the cursor away: the sheet shows the present" @click="backToNow">Now</button>
         </p>
         <template v-if="sim && !simError">
-          <label v-for="input in sim.inputs" :key="input.id" :data-input="input.name">
-            <span>{{ input.name }}</span>
+          <label v-for="input in sim.inputs" :key="input.id" :data-input="input.name" :class="{ noted: !!portHelp[input.name]?.note }">
+            <span :title="portHelp[input.name]?.note || undefined">{{ input.name }}</span>
             <span v-if="input.width === 1" class="bit">
               <button v-if="input.clock === null" type="button" data-act="value" :class="{ on: input.bits === '1' }" :title="`Turn ${input.name} over`" @click="pressInput(input)">{{ input.bits }}</button>
               <input v-else v-shown="String(input.clock)" data-act="period" type="number" min="2" step="2" :title="`The period of ${input.name}, in time units`" @change="setPeriod(input, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
               <button type="button" data-act="clock" :class="{ on: input.clock !== null }" :aria-pressed="input.clock !== null" :title="input.clock === null ? `Make ${input.name} a clock` : `Stop ${input.name} being a clock`" @click="toggleClock(input)">clock</button>
             </span>
+            <select v-else-if="portHelp[input.name]?.names.length" data-act="named" :value="valueOf(input.bits)" :title="`${input.name}: one of its named values`" @change="attempt(() => setInput(input.name, ($event.target as HTMLSelectElement).value))">
+              <option v-if="!portHelp[input.name].names.some(([value]) => String(value) === valueOf(input.bits))" :value="valueOf(input.bits)">{{ input.text }}</option>
+              <option v-for="[value, name] in portHelp[input.name].names" :key="value" :value="String(value)">{{ value }} {{ name }}</option>
+            </select>
             <input v-else v-shown="input.text" :title="`${input.width} bits: a number, 0x hex, 0b binary, or x`" spellcheck="false" @change="typeInput(input, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
+            <small v-if="portHelp[input.name]?.note" class="port-note">{{ portHelp[input.name].note }}</small>
           </label>
-          <label v-for="output in sim.outputs" :key="output.id" :data-output="output.name">
-            <span>{{ output.name }}</span>
-            <output>{{ output.text }}</output>
+          <label v-for="output in sim.outputs" :key="output.id" :data-output="output.name" :class="{ noted: !!portHelp[output.name]?.note }">
+            <span :title="portHelp[output.name]?.note || undefined">{{ output.name }}</span>
+            <output>{{ output.text }}<template v-if="nameOf(output.name, output.bits)"> <span class="value-name">{{ nameOf(output.name, output.bits) }}</span></template></output>
+            <small v-if="portHelp[output.name]?.note" class="port-note">{{ portHelp[output.name].note }}</small>
           </label>
         </template>
       </section>
@@ -3421,6 +3450,19 @@ footer {
   align-items: center;
   gap: 0.4rem;
   margin-bottom: 0.25rem;
+}
+#sim .port-note {
+  grid-column: 1 / -1;
+  margin-top: -0.15rem;
+  color: #8b949e;
+  font-size: 0.8rem;
+  line-height: 1.3;
+}
+#sim .value-name {
+  color: #8b949e;
+}
+#sim select[data-act="named"] {
+  min-width: 0;
 }
 #sim label > span:first-child {
   overflow: hidden;

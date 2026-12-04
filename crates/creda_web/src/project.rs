@@ -1558,12 +1558,27 @@ impl Project {
         let probes = &project.modules[&project.top].probes;
         let list: Vec<Value> = rows
             .map(|(probe, key, name, radix)| {
-                // A machine's state is written by the names of its states.
+                // A machine's state is written by the names of its states;
+                // a probe with a set of the module's names, by those.
                 let found = probes.iter().find(|each| each.id == probe);
-                let names = found
-                    .filter(|each| each.of == creda_schem::fsm::STATE)
-                    .and_then(|each| project.state_names(&each.via))
-                    .unwrap_or_default();
+                let set = found.and_then(|each| each.names.as_ref());
+                let named = set.and_then(|set| {
+                    project.modules[&project.top]
+                        .names
+                        .iter()
+                        .find(|each| each.name == *set)
+                });
+                let names = match named {
+                    Some(set) => set
+                        .values
+                        .iter()
+                        .map(|(value, name)| (*value, name.clone()))
+                        .collect(),
+                    None => found
+                        .filter(|each| each.of == creda_schem::fsm::STATE)
+                        .and_then(|each| project.state_names(&each.via))
+                        .unwrap_or_default(),
+                };
                 let mut row =
                     json!({"probe": probe, "of": key, "name": name, "radix": radix_name(radix)});
                 if !names.is_empty() {
@@ -1716,6 +1731,50 @@ impl Project {
             .filter(|port| port.dir == Dir::In && port.show == creda_schem::model::Show::Clock);
         let names: Vec<&str> = clocks.map(|port| port.name.as_str()).collect();
         json!(names).to_string()
+    }
+
+    /// The inputs of the top that have a value at the start, by name,
+    /// as JSON: `[[name, value]]`, the value in decimal. Each is set to it
+    /// as soon as the simulation starts.
+    pub fn shown_starts(&self) -> String {
+        let ports = &self.top_editor().module().ports;
+        let starts: Vec<(&str, String)> = ports
+            .iter()
+            .filter(|port| port.dir == Dir::In)
+            .filter_map(|port| Some((port.name.as_str(), port.start?.to_string())))
+            .collect();
+        json!(starts).to_string()
+    }
+
+    /// The top's ports that have something to say while simulating, as
+    /// JSON: `{name: {"note": text, "names": [[value, name]]}}`, the
+    /// names those of the set its probe is written with.
+    pub fn port_help(&self) -> String {
+        let module = self.top_editor().module();
+        let mut help = serde_json::Map::new();
+        for port in &module.ports {
+            let probe = module
+                .probes
+                .iter()
+                .find(|probe| probe.is_own() && probe.of == port.id);
+            let set = probe
+                .and_then(|probe| probe.names.as_ref())
+                .and_then(|set| module.names.iter().find(|each| each.name == *set));
+            let names: Vec<(u64, &str)> = set.map_or(Vec::new(), |set| {
+                set.values
+                    .iter()
+                    .map(|(value, name)| (*value, name.as_str()))
+                    .collect()
+            });
+            if port.note.is_empty() && names.is_empty() {
+                continue;
+            }
+            help.insert(
+                port.name.clone(),
+                json!({"note": port.note, "names": names}),
+            );
+        }
+        Value::from(help).to_string()
     }
 
     // ---- in and out ----
