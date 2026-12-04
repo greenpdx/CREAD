@@ -195,6 +195,8 @@ pub fn make(
                 width: width_of(id),
                 side: Side::Auto,
                 show: Default::default(),
+                note: String::new(),
+                start: None,
             });
         }
     }

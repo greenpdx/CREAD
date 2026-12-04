@@ -1,4 +1,4 @@
 name = "alu_demo"
 top = "alu_demo"
-format = 5
+format = 7
 power_up = "zero"

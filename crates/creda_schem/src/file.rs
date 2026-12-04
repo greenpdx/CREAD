@@ -29,7 +29,7 @@ use crate::model::{Dir, Id, Module, Project, Radix, Show, Side};
 
 /// The version of the file format this code writes. A project written by
 /// a later version says so in `creda.toml`.
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 
 /// The format a project is written in: the lowest that holds what it
 /// has, so that a project without what a later format added is still
@@ -37,7 +37,10 @@ pub const FORMAT: u32 = 6;
 /// added probes. Format 3 added the side of a port, probes on what is
 /// inside an instance, and Verilog blocks. Format 4 added ports shown
 /// as switches, buttons, clocks, lamps and digits, and probes that show
-/// an ALU's operation by name.
+/// an ALU's operation by name. Format 6 added state machines and probes
+/// that show a state by name. Format 7 added an input's value at the
+/// start of a simulation, a port's note, and names for the values of a
+/// probe.
 pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
     let needs = |module: &Module| {
         let sided = module.ports.iter().any(|port| port.side != Side::Auto);
@@ -48,7 +51,15 @@ pub fn format_of<'a>(modules: impl IntoIterator<Item = &'a Module>) -> u32 {
             .probes
             .iter()
             .any(|probe| probe.radix == Radix::State);
-        if module.fsm.is_some() || named {
+        let seventh = module
+            .ports
+            .iter()
+            .any(|port| port.start.is_some() || !port.note.is_empty())
+            || !module.names.is_empty()
+            || module.probes.iter().any(|probe| probe.names.is_some());
+        if seventh {
+            7
+        } else if module.fsm.is_some() || named {
             6
         } else if shown {
             4
@@ -303,11 +314,15 @@ pub fn write_module(module: &Module) -> String {
             Show::Lamp => ", show: Lamp".into(),
             Show::Digit => ", show: Digit".into(),
         };
+        let start = port
+            .start
+            .map_or(String::new(), |value| format!(", start: {value}"));
         format!(
-            "Port(id: {}, name: {}, dir: {dir}, width: {}{side}{show})",
+            "Port(id: {}, name: {}, dir: {dir}, width: {}{side}{show}{start}{})",
             quoted(&port.id),
             quoted(&port.name),
-            expr(&port.width)
+            expr(&port.width),
+            note(&port.note)
         )
     });
     list(&mut out, "  ", "ports", ports.collect());
@@ -369,13 +384,35 @@ pub fn write_module(module: &Module) -> String {
                     format!(", via: [{}]", steps.join(", "))
                 }
             };
+            let names = probe
+                .names
+                .as_ref()
+                .map_or(String::new(), |set| format!(", names: {}", quoted(set)));
             format!(
-                "Probe(id: {}, of: {}, radix: {radix}{via})",
+                "Probe(id: {}, of: {}, radix: {radix}{via}{names})",
                 quoted(&probe.id),
                 quoted(&probe.of)
             )
         });
         list(&mut out, "  ", "probes", probes.collect());
+    }
+
+    // Only where there are any, as probes.
+    if !module.names.is_empty() {
+        let sets = module.names.iter().map(|set| {
+            let values: Vec<String> = set
+                .values
+                .iter()
+                .map(|(value, name)| format!("{value}: {}", quoted(name)))
+                .collect();
+            format!(
+                "Names(name: {}, width: {}, values: {{{}}})",
+                quoted(&set.name),
+                set.width,
+                values.join(", ")
+            )
+        });
+        list(&mut out, "  ", "names", sets.collect());
     }
 
     if let Some(fsm) = &module.fsm {
@@ -785,7 +822,7 @@ mod tests {
         assert_eq!(read_project_file(&text).unwrap(), file);
         let error = read_project_file("name = \"x\"\ntop = \"y\"\nformat = 9\n").unwrap_err();
         assert!(
-            error.contains("format 9") && error.contains("up to format 6"),
+            error.contains("format 9") && error.contains("up to format 7"),
             "{error}"
         );
         assert!(

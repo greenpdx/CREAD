@@ -57,6 +57,8 @@ fn module() -> impl Strategy<Value = Module> {
             width,
             side: [Side::Auto, Side::Left, Side::Right][side],
             show: Default::default(),
+            note: String::new(),
+            start: None,
         }),
         0..5,
     );
@@ -119,8 +121,15 @@ fn module() -> impl Strategy<Value = Module> {
         Just(Radix::Signed)
     ];
     let probes = prop::collection::vec(
-        (text(), text(), radix, prop::collection::vec(text(), 0..3))
-            .prop_map(|(id, of, radix, via)| Probe { id, of, radix, via }),
+        (text(), text(), radix, prop::collection::vec(text(), 0..3)).prop_map(
+            |(id, of, radix, via)| Probe {
+                id,
+                of,
+                radix,
+                via,
+                names: None,
+            },
+        ),
         0..4,
     );
     (
@@ -143,6 +152,7 @@ fn module() -> impl Strategy<Value = Module> {
                 instances,
                 nets,
                 probes,
+                names: Vec::new(),
                 geometry: Geometry { places, wires },
                 verilog: None,
                 memories: Default::default(),

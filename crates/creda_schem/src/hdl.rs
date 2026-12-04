@@ -472,6 +472,8 @@ impl<'a> Writer<'a> {
                     width: pin.width.clone(),
                     side: Default::default(),
                     show: Default::default(),
+                    note: String::new(),
+                    start: None,
                 })
                 .collect();
             let mut params: BTreeMap<String, Expr> = shape

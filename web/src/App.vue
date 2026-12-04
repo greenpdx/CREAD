@@ -300,6 +300,8 @@ function paint() {
   const start = performance.now();
   items.value = project.draw(context, window.devicePixelRatio);
   paintTime.value = performance.now() - start;
+  // What the wire under the pointer carries, as it is now.
+  hoverSheet();
   if (asked > 0) {
     simLag.value = performance.now() - asked;
     asked = 0;
@@ -554,7 +556,46 @@ let typed: string | null = null;
 
 function move(event: PointerEvent) {
   project?.pointer_move(event.offsetX, event.offsetY);
+  sheetPointer = event.buttons === 0 ? [event.offsetX, event.offsetY] : null;
   repaint();
+}
+
+/// What the top's ports have to say while simulating: each one's note,
+/// and the names of its values, from the set its probe is written with.
+const portHelp = computed(() => {
+  void status.value;
+  return JSON.parse(project?.port_help() ?? "{}") as Record<string, { note: string; names: [number, string][] }>;
+});
+/// Bits as a number, as text; empty where any is not known.
+function valueOf(bits: string | null | undefined): string {
+  return bits && /^[01]+$/.test(bits) && bits.length <= 52 ? String(parseInt(bits, 2)) : "";
+}
+/// The name of a port's value, if its set of names has one.
+function nameOf(port: string, bits: string | null | undefined): string {
+  const value = valueOf(bits);
+  return portHelp.value[port]?.names.find(([each]) => String(each) === value)?.[1] ?? "";
+}
+
+/// Where the pointer rests on the sheet, no button down; null off it.
+let sheetPointer: [number, number] | null = null;
+/// While simulating, what the wire under the pointer carries, beside it:
+/// a bus its range and its value in hex, in groups of two bytes
+/// (`[31:0] ABCD 1234`); a bit its value.
+const sheetHover = ref<{ x: number; y: number; left: boolean; name: string; width: number; value: string; text: string } | null>(null);
+function hoverSheet() {
+  const element = canvas.value;
+  const found = simulating.value && sheetPointer && element && project ? (JSON.parse(project.carried_at(...sheetPointer)) as { name: string; width: number; bits: string; value: string; text: string } | null) : null;
+  if (!found || !element || !sheetPointer) {
+    if (sheetHover.value) sheetHover.value = null;
+    return;
+  }
+  const [x, y] = sheetPointer;
+  const next = { x: element.offsetLeft + x, y: element.offsetTop + y, left: x > element.clientWidth - 260, name: found.name, width: found.width, value: found.value, text: found.text };
+  if (JSON.stringify(next) !== JSON.stringify(sheetHover.value)) sheetHover.value = next;
+}
+function leaveSheet() {
+  sheetPointer = null;
+  hoverSheet();
 }
 
 function up(event: PointerEvent) {
@@ -1238,6 +1279,13 @@ async function openSim() {
         if (input && input.clock === null) {
           await control({ kind: "clock", input: name, period: 10 });
         }
+      }
+      // An input with a value at the start has it, unless it is kept
+      // from before. After the clocks: with a clock, setting an input
+      // does not move time on, so the run still starts at 0.
+      for (const [name, value] of JSON.parse(project.shown_starts()) as [string, string][]) {
+        const input = sim.value?.inputs.find((each) => each.name === name);
+        if (input && input.clock === null && !keep.some(([kept]) => kept === name)) await setInput(name, value);
       }
       // A console attached before keeps reading the simulation opened
       // again.
@@ -2440,9 +2488,11 @@ onBeforeUnmount(() => {
         @pointermove="move"
         @pointerup="up"
         @pointercancel="up"
+        @pointerleave="leaveSheet"
         @dblclick="twice"
         @contextmenu.prevent
       />
+      <div v-if="sheetHover" id="sheet-hover" :class="{ left: sheetHover.left }" :style="{ left: `${sheetHover.x}px`, top: `${sheetHover.y}px` }" :data-name="sheetHover.name" :data-width="sheetHover.width" :data-value="sheetHover.value">{{ sheetHover.text }}</div>
       <form v-if="sheetField" id="sheet-field" :style="{ left: `${sheetField.x}px`, top: `${sheetField.y}px` }" :data-input="sheetField.name" @submit.prevent="commitField">
         <label for="sheet-field-value">{{ sheetField.name }}<span v-if="sheetField.clock" class="note"> · a clock: its period</span></label>
         <input id="sheet-field-value" ref="sheetFieldInput" v-model="sheetField.text" spellcheck="false" autocomplete="off" :title="sheetField.clock ? 'The period, an even number of time units; Enter sets it, Escape leaves it' : 'A number, 0x hex, 0b binary, or x; Enter sets it, Escape leaves it'" @input="sheetField.error = ''" @keydown.escape.prevent="closeField" @blur="fieldBlurred" />
@@ -2661,18 +2711,24 @@ onBeforeUnmount(() => {
           <button id="sim-now" type="button" title="Take the cursor away: the sheet shows the present" @click="backToNow">Now</button>
         </p>
         <template v-if="sim && !simError">
-          <label v-for="input in sim.inputs" :key="input.id" :data-input="input.name">
-            <span>{{ input.name }}</span>
+          <label v-for="input in sim.inputs" :key="input.id" :data-input="input.name" :class="{ noted: !!portHelp[input.name]?.note }">
+            <span :title="portHelp[input.name]?.note || undefined">{{ input.name }}</span>
             <span v-if="input.width === 1" class="bit">
               <button v-if="input.clock === null" type="button" data-act="value" :class="{ on: input.bits === '1' }" :title="`Turn ${input.name} over`" @click="pressInput(input)">{{ input.bits }}</button>
               <input v-else v-shown="String(input.clock)" data-act="period" type="number" min="2" step="2" :title="`The period of ${input.name}, in time units`" @change="setPeriod(input, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
               <button type="button" data-act="clock" :class="{ on: input.clock !== null }" :aria-pressed="input.clock !== null" :title="input.clock === null ? `Make ${input.name} a clock` : `Stop ${input.name} being a clock`" @click="toggleClock(input)">clock</button>
             </span>
+            <select v-else-if="portHelp[input.name]?.names.length" data-act="named" :value="valueOf(input.bits)" :title="`${input.name}: one of its named values`" @change="attempt(() => setInput(input.name, ($event.target as HTMLSelectElement).value))">
+              <option v-if="!portHelp[input.name].names.some(([value]) => String(value) === valueOf(input.bits))" :value="valueOf(input.bits)">{{ input.text }}</option>
+              <option v-for="[value, name] in portHelp[input.name].names" :key="value" :value="String(value)">{{ value }} {{ name }}</option>
+            </select>
             <input v-else v-shown="input.text" :title="`${input.width} bits: a number, 0x hex, 0b binary, or x`" spellcheck="false" @change="typeInput(input, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
+            <small v-if="portHelp[input.name]?.note" class="port-note">{{ portHelp[input.name].note }}</small>
           </label>
-          <label v-for="output in sim.outputs" :key="output.id" :data-output="output.name">
-            <span>{{ output.name }}</span>
-            <output>{{ output.text }}</output>
+          <label v-for="output in sim.outputs" :key="output.id" :data-output="output.name" :class="{ noted: !!portHelp[output.name]?.note }">
+            <span :title="portHelp[output.name]?.note || undefined">{{ output.name }}</span>
+            <output>{{ output.text }}<template v-if="nameOf(output.name, output.bits)"> <span class="value-name">{{ nameOf(output.name, output.bits) }}</span></template></output>
+            <small v-if="portHelp[output.name]?.note" class="port-note">{{ portHelp[output.name].note }}</small>
           </label>
         </template>
       </section>
@@ -2848,7 +2904,8 @@ aside {
   right: 0;
   border-radius: 0 4px 4px 0;
 }
-#wave-hover {
+#wave-hover,
+#sheet-hover {
   position: absolute;
   z-index: 5;
   transform: translate(14px, 14px);
@@ -2862,7 +2919,8 @@ aside {
   pointer-events: none;
   box-shadow: 0 4px 12px #0008;
 }
-#wave-hover.left {
+#wave-hover.left,
+#sheet-hover.left {
   transform: translate(calc(-100% - 14px), 14px);
 }
 #wave-field {
@@ -3421,6 +3479,19 @@ footer {
   align-items: center;
   gap: 0.4rem;
   margin-bottom: 0.25rem;
+}
+#sim .port-note {
+  grid-column: 1 / -1;
+  margin-top: -0.15rem;
+  color: #8b949e;
+  font-size: 0.8rem;
+  line-height: 1.3;
+}
+#sim .value-name {
+  color: #8b949e;
+}
+#sim select[data-act="named"] {
+  min-width: 0;
 }
 #sim label > span:first-child {
   overflow: hidden;

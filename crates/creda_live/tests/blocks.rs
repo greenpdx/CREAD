@@ -102,6 +102,8 @@ fn module(case: &Case) -> Project {
             width: Expr::Int(u64::from(*width)),
             side: Default::default(),
             show: Default::default(),
+            note: String::new(),
+            start: None,
         });
     }
     module.instances.push(Instance {

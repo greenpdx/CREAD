@@ -779,6 +779,8 @@ fn random_step(rng: &mut Rng, module: &Module, seed: &mut u64) -> (&'static str,
                 width: widths[rng.below(3)].clone(),
                 side: Default::default(),
                 show: Default::default(),
+                note: String::new(),
+                start: None,
             };
             let (x, y) = rng.spot();
             let index = rng.below(module.ports.len() + 1);
@@ -817,6 +819,7 @@ fn random_step(rng: &mut Rng, module: &Module, seed: &mut u64) -> (&'static str,
                     of: signal.clone(),
                     radix: [Radix::Hex, Radix::Bin, Radix::Dec, Radix::Signed][rng.below(4)],
                     via: Vec::new(),
+                    names: None,
                 };
                 let index = rng.below(module.probes.len() + 1);
                 ("add a probe", vec![Command::AddProbe { index, probe }])

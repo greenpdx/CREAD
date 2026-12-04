@@ -66,6 +66,8 @@ impl Top {
             width: Expr::Int(u64::from(*width)),
             side: Default::default(),
             show: Default::default(),
+            note: String::new(),
+            start: None,
         };
         let mut module = Module {
             name: self.name.to_owned(),
