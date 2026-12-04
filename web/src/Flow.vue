@@ -836,10 +836,9 @@ onBeforeUnmount(() => {
       </div>
     </section>
     <section v-else-if="picked" id="flow-run">
-      <div class="row">
-        <h2>{{ picked.name || picked.design_name }} <span class="dim">{{ picked.id }}</span></h2>
+      <div id="flow-run-head" class="row">
+        <h2 :title="`${picked.name || picked.design_name} ${picked.id}`">{{ picked.name || picked.design_name }} <span class="dim">{{ picked.id }}</span></h2>
         <span class="status" :data-status="picked.status">{{ picked.status }}</span>
-        <span class="spacer" />
         <nav id="flow-tabs">
           <button v-for="name in ['summary', 'log', 'files', 'layout'] as const" :key="name" type="button" :data-tab="name" :class="{ on: tab === name }" @click="tab = name">{{ name[0].toUpperCase() + name.slice(1) }}</button>
         </nav>
@@ -1174,6 +1173,25 @@ onBeforeUnmount(() => {
 h2 {
   margin: 0;
   font-size: 1rem;
+}
+/* A run's head on one line, however long its name: the name cut short
+   (all of it on hover), its status, tabs and buttons always in place. */
+#flow-run-head {
+  flex-wrap: nowrap;
+}
+#flow-run-head h2 {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#flow-run-head > :not(h2) {
+  flex-shrink: 0;
+}
+#flow-run-head #flow-tabs {
+  display: flex;
+  flex-wrap: nowrap;
 }
 h3 {
   margin: 1rem 0 0.4rem;
