@@ -221,6 +221,23 @@ export class FlowServer {
     return this.json<Outputs>(`/api/runs/${encodeURIComponent(id)}/outputs`);
   }
 
+  /// What a process is drawn with, as the server keeps it (`/api/tech/<pdk>`):
+  /// its KLayout layer properties and its stack, either null if it has none;
+  /// null altogether for a process it does not know.
+  async tech(pdk: string): Promise<{ lyp: string | null; stack: string | null } | null> {
+    const path = `/api/tech/${encodeURIComponent(pdk)}`;
+    let response: Response;
+    try {
+      response = await fetch(this.address(path), { headers: this.headers() });
+    } catch {
+      throw new Error(`the server at ${this.url} does not answer`);
+    }
+    // Unknown, or a server from before it kept processes' drawings.
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`${path}: ${response.status} ${(await response.text()).trim()}`);
+    return (await response.json()) as { lyp: string | null; stack: string | null };
+  }
+
   async file(id: string, path: string): Promise<Uint8Array> {
     const response = await this.call(`/api/runs/${encodeURIComponent(id)}/files/${escapePath(path)}`);
     return new Uint8Array(await response.arrayBuffer());

@@ -1,13 +1,14 @@
 //! What a process draws with: each GDS layer's name, colours and fill
 //! pattern, the stack its solid layers sit in, and the layer standard
-//! cells mark their own box with. sky130's is built in. Any other process
-//! is read from its KLayout layer properties (a `.lyp`) and its stack,
-//! written as text. A process with neither is still drawn: its layers in
-//! colours of their own, and flat, with no heights for 3D.
+//! cells mark their own box with. No process is built in: each is read
+//! from its KLayout layer properties (a `.lyp`) and its stack, written as
+//! text, which the server a run came from keeps (every PDK's, private ones
+//! too). A process with neither is still drawn: its layers in colours of
+//! their own, and flat, with no heights for 3D.
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{Spec, sky130, stack};
+use crate::Spec;
 
 /// How a layer is drawn: its name, fill and frame (0xRRGGBB), and its
 /// fill's pattern, a place in the process's patterns.
@@ -127,43 +128,10 @@ impl Tech {
         }
     }
 
-    /// sky130, built in: its layers as open_pdks' `sky130.lyp` has them,
-    /// and its stack as magic extracts it.
-    pub fn sky130(pdk: &str) -> Self {
-        Self {
-            pdk: pdk.to_owned(),
-            layers: sky130::LAYERS
-                .iter()
-                .map(|&(layer, datatype, name, fill, frame, pattern)| {
-                    let look = Look {
-                        name: name.to_owned(),
-                        fill,
-                        frame,
-                        pattern: usize::from(pattern),
-                    };
-                    ((layer, datatype), look)
-                })
-                .collect(),
-            patterns: sky130::PATTERNS
-                .iter()
-                .map(|(_, rows)| rows.iter().map(|&row| row.to_owned()).collect())
-                .collect(),
-            stack: stack::SKY130
-                .iter()
-                .map(|&(layer, datatype, z, thickness)| ((layer, datatype), (z, thickness)))
-                .collect(),
-            cell_area: Some((81, 4)),
-        }
-    }
-
-    /// The process a run names: sky130's built in, any other knowing
-    /// nothing until its files are read.
+    /// The process a run names, knowing nothing until its files are read.
+    /// A run that names none is of the server's first PDK, sky130A.
     pub fn for_pdk(pdk: &str) -> Self {
-        if pdk.is_empty() || pdk.starts_with("sky130") {
-            Self::sky130(if pdk.is_empty() { "sky130A" } else { pdk })
-        } else {
-            Self::generic(pdk)
-        }
+        Self::generic(if pdk.is_empty() { "sky130A" } else { pdk })
     }
 
     /// Whether anything is known of its layers or its stack.

@@ -103,6 +103,9 @@ const SETUP_NOMINAL = [
   "",
 ].join("\n");
 const ADDER_FOLDER = new URL("../../tests/flow/adder4/", import.meta.url);
+// The processes the stand-in server can draw, from the test data.
+const TECH_FOLDER = new URL("../../crates/creda_layout/tests/data/", import.meta.url);
+const TECH = { sky130A: { lyp: "sky130.lyp", stack: "sky130A.stack" } };
 const GDS = readFileSync(new URL("top.gds", ADDER_FOLDER));
 const DEF = readFileSync(new URL("top.def", ADDER_FOLDER), "utf8");
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>';
@@ -187,6 +190,13 @@ const stand = createServer((request, response) => {
   asked.push(`${request.method} ${url.pathname}${url.search}`);
   const parts = url.pathname.split("/").slice(1);
   if (parts[0] === "api" && parts[1] === "variables") return send(200, VARIABLES);
+  // What each process is drawn with: the server keeps them, the page asks.
+  if (parts[0] === "api" && parts[1] === "tech" && parts[2]) {
+    const files = TECH[decodeURIComponent(parts[2])];
+    if (!files) return send(404, { error: `no drawing for pdk ${parts[2]}` });
+    const read = (name) => (name ? readFileSync(new URL(name, TECH_FOLDER), "utf8") : null);
+    return send(200, { pdk: parts[2], lyp: read(files.lyp), stack: read(files.stack) });
+  }
   if (parts[0] !== "api" || parts[1] !== "runs") return send(404, { error: "not found" });
   if (parts.length === 2 && request.method === "POST") {
     let body = "";
@@ -500,6 +510,7 @@ try {
   // The layout: the adder's GDS, drawn by layer.
   await page.click('#flow-tabs [data-tab="layout"]');
   await until(() => document.querySelector("#flow-layout")?.dataset.state === "ready", "the GDS read");
+  await until(() => document.querySelector("#flow-tech")?.dataset.named === "yes", "the process's files from the server");
   const layout = await data("#flow-layout");
   expect("the layers, those with texts only too", layout.layers, "38");
   expect("all drawn, as KLayout counts their polygons", [layout.drawnLayers, layout.drawnPolygons], ["30", "61175"]);
@@ -507,7 +518,9 @@ try {
   expect("named as sky130 names them", [await named("68/20"), await named("122/16"), await named("81/4"), await named("236/0")], ["met1.drawing", "pwell.pin", "areaid.standardc", "OUTLINE"]);
   {
     const said = await data("#flow-tech");
-    expect("the run's process, built in: named and stacked", [said.pdk, said.named, said.stacked], ["sky130A", "yes", "yes"]);
+    expect("the run's process, from the server: named and stacked", [said.pdk, said.named, said.stacked], ["sky130A", "yes", "yes"]);
+    expect("said to be the server's", (await page.textContent("#flow-tech")).includes("the server's sky130A"), true);
+    expect("asked of the server", asked.includes("GET /api/tech/sky130A"), true);
   }
   expect("the DEF not read until something is pointed at", (await page.textContent("#flow-layout .bar")).includes("DEF:"), false);
   expect("the whole adder in view, every cell gone into", (await data("#flow-layout")).boxes, "0");

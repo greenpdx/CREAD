@@ -1,8 +1,10 @@
 //! The stack, and polygons raised into solids: cut into triangles of
 //! exactly their area, walled on every edge.
 
+mod common;
+
 use creda_layout::gds::twice_area;
-use creda_layout::{Layout, Tech, solid, triangles};
+use creda_layout::{Layout, solid, triangles};
 
 const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/flow/adder4/");
 
@@ -76,7 +78,7 @@ fn every_polygon_of_the_adder_cut_into_its_area() {
     for (file, count) in [("top.gds", 61_175), ("top.klayout.gds", 61_645)] {
         let layout = Layout::read(
             &std::fs::read(format!("{FOLDER}{file}")).unwrap(),
-            Tech::sky130("sky130A"),
+            common::sky130(),
         )
         .unwrap();
         let layout_flat = layout.library.flatten().unwrap();
@@ -96,7 +98,7 @@ fn every_polygon_of_the_adder_cut_into_its_area() {
 fn a_solid_a_top_a_bottom_and_a_wall_on_each_edge() {
     let layout = Layout::read(
         &std::fs::read(format!("{FOLDER}top.gds")).unwrap(),
-        Tech::sky130("sky130A"),
+        common::sky130(),
     )
     .unwrap();
     let layout_flat = layout.library.flatten().unwrap();
@@ -124,7 +126,7 @@ fn a_solid_a_top_a_bottom_and_a_wall_on_each_edge() {
 
 #[test]
 fn the_stack_as_magic_extracts_it() {
-    let tech = Tech::sky130("sky130A");
+    let tech = common::sky130();
     let height = |spec| tech.height(spec);
     let by_name = |name: &str| {
         let spec = tech.named(name).unwrap_or_else(|| panic!("{name}"));

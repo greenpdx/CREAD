@@ -1,14 +1,12 @@
-//! A process read from its files: GF180MCU's KLayout layer properties and
-//! its stack, as the page has them; and a process nothing is known of.
+//! A process read from its files, as the server hands them to the page:
+//! GF180MCU's and sky130's KLayout layer properties and stacks; and a
+//! process nothing is known of.
 
 use creda_layout::Tech;
 
-const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/public/tech/");
+mod common;
 
-fn file(name: &str) -> String {
-    std::fs::read_to_string(format!("{FOLDER}{name}"))
-        .unwrap_or_else(|error| panic!("{name}: {error}"))
-}
+use common::file;
 
 fn gf180() -> Tech {
     let mut tech = Tech::for_pdk("gf180mcuD");
@@ -76,15 +74,17 @@ fn gf180_stacked_as_magic_extracts_it() {
 }
 
 #[test]
-fn sky130_is_built_in() {
+fn no_process_is_built_in_sky130_read_from_its_files() {
     for pdk in ["sky130A", "sky130B", ""] {
         let tech = Tech::for_pdk(pdk);
-        assert!(tech.is_known() && tech.has_stack(), "{pdk}");
-        assert_eq!(tech.cell_area, Some((81, 4)));
-        assert_eq!(tech.layer((68, 20)).unwrap().name, "met1.drawing");
+        assert!(!tech.is_known() && !tech.has_stack(), "{pdk}");
     }
+    // A run that names no PDK is of the server's first, sky130A.
+    assert_eq!(Tech::for_pdk("").pdk, "sky130A");
+    let tech = common::sky130();
+    assert_eq!(tech.cell_area, Some((81, 4)));
+    assert_eq!(tech.layer((68, 20)).unwrap().name, "met1.drawing");
     // Pins and labels on their drawing, by name: a via's label on the via.
-    let tech = Tech::sky130("sky130A");
     assert_eq!(tech.height((68, 16)), Some((1.3761 + 0.36, 0.0)));
     let via_label = tech.named("via.label").unwrap();
     assert_eq!(tech.height(via_label), Some((1.7361 + 0.27, 0.0)));

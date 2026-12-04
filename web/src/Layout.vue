@@ -3,8 +3,8 @@
 // each cell kept once; each view asks it for what the view shows, its
 // cells too small to see as boxes, so however big the chip, the page never
 // waits on it. Drawn layer by layer as KLayout colours the run's process
-// (sky130's built in; another's from its files, the page's own in
-// public/tech or ones given); the layers listed by name, each shown or
+// (its files from the server, which keeps every PDK's, or files given);
+// the layers listed by name, each shown or
 // hidden; what the DEF names under
 // the mouse (the DEF read when first asked); and the run's own picture
 // beside it. Or in 3D, the layers shown raised into their stack, as much
@@ -160,7 +160,7 @@ async function load() {
     const read = await ask({ kind: "open", gds: bytes, pdk: props.pdk ?? "" }, [bytes.buffer]);
     if (mine !== reading) return;
     tech.value = JSON.parse(read.tech!) as Tech;
-    techFrom.value = tech.value.named ? "built in" : "";
+    techFrom.value = "";
     techProblem.value = "";
     perMicron = read.perMicron!;
     const found = read.bounds!;
@@ -172,7 +172,7 @@ async function load() {
     state.value = "ready";
     await nextTick();
     fit();
-    if (!tech.value.named && !tech.value.stacked) await bundled(mine);
+    await fromServer(mine);
   } catch (error) {
     problem.value = error instanceof Error ? error.message : String(error);
     state.value = "broken";
@@ -189,22 +189,19 @@ async function load() {
   }
 }
 
-// A process the page has files for, in public/tech: `index.json` names
-// each PDK's `.lyp` and stack.
-async function bundled(mine: number) {
+// The process's files, from the server the run came from: every PDK's
+// drawing is kept there (private ones too, for those with its token), not
+// in the page.
+async function fromServer(mine: number) {
   const pdk = tech.value.pdk;
   if (!pdk) return;
-  const base = `${import.meta.env.BASE_URL}tech/`;
   try {
-    const index = (await (await fetch(`${base}index.json`)).json()) as Record<string, { lyp?: string; stack?: string }>;
-    const files = index[pdk];
-    if (!files) return;
-    const text = async (name?: string) => (name ? await (await fetch(`${base}${name}`)).text() : "");
-    const [lyp, stack] = await Promise.all([text(files.lyp), text(files.stack)]);
-    if (mine !== reading) return;
-    await useTech(lyp, stack, [files.lyp, files.stack].filter(Boolean).join(", "));
-  } catch {
-    // None to be had: drawn as it is.
+    const files = await props.server.tech(pdk);
+    if (mine !== reading || !files || (!files.lyp && !files.stack)) return;
+    await useTech(files.lyp ?? "", files.stack ?? "", `the server's ${pdk}`);
+  } catch (error) {
+    // None to be had: drawn as it is, and why said.
+    if (mine === reading) techProblem.value = error instanceof Error ? error.message : String(error);
   }
 }
 

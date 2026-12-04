@@ -2,10 +2,12 @@
 //! magic wrote it and as KLayout wrote it, its DEF, and the log of
 //! KLayout's XOR of the two, which counts each layer's polygons in each.
 
+mod common;
+
 use std::collections::BTreeMap;
 
 use creda_layout::gds::covered_area;
-use creda_layout::{Def, Layout, Spec, Tech};
+use creda_layout::{Def, Layout, Spec};
 
 const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/flow/adder4/");
 
@@ -39,7 +41,7 @@ fn polygons_by_layer_as_klayout_counts_them_in_both_files() {
     let counts = klayout_counts();
     assert!(counts.len() > 30, "the log read: {} layers", counts.len());
     for (file, which) in [("top.gds", 0), ("top.klayout.gds", 1)] {
-        let layout = Layout::read(&read(file), Tech::sky130("sky130A")).unwrap();
+        let layout = Layout::read(&read(file), common::sky130()).unwrap();
         let layout_flat = layout.library.flatten().unwrap();
         assert_eq!(layout_flat.top, "top", "{file}");
         for (spec, both) in &counts {
@@ -65,9 +67,9 @@ fn polygons_by_layer_as_klayout_counts_them_in_both_files() {
 fn both_files_cover_the_same_on_every_layer() {
     // KLayout found no difference between them: shapes split differently,
     // the same chip.
-    let magic = Layout::read(&read("top.gds"), Tech::sky130("sky130A")).unwrap();
+    let magic = Layout::read(&read("top.gds"), common::sky130()).unwrap();
     let magic_flat = magic.library.flatten().unwrap();
-    let klayout = Layout::read(&read("top.klayout.gds"), Tech::sky130("sky130A")).unwrap();
+    let klayout = Layout::read(&read("top.klayout.gds"), common::sky130()).unwrap();
     let klayout_flat = klayout.library.flatten().unwrap();
     let specs: Vec<Spec> = magic_flat
         .shapes
@@ -100,7 +102,7 @@ fn both_files_cover_the_same_on_every_layer() {
 
 #[test]
 fn every_layer_has_its_sky130_name() {
-    let layout = Layout::read(&read("top.gds"), Tech::sky130("sky130A")).unwrap();
+    let layout = Layout::read(&read("top.gds"), common::sky130()).unwrap();
     let layout_flat = layout.library.flatten().unwrap();
     let mut specs: Vec<Spec> = layout_flat.shapes.keys().copied().collect();
     specs.extend(layout_flat.texts.iter().map(|text| text.spec));
@@ -133,7 +135,7 @@ fn every_def_component_is_where_the_gds_places_it() {
         def.components.len()
     );
     for file in ["top.gds", "top.klayout.gds"] {
-        let mut layout = Layout::read(&read(file), Tech::sky130("sky130A")).unwrap();
+        let mut layout = Layout::read(&read(file), common::sky130()).unwrap();
         let layout_flat = layout.library.flatten().unwrap();
         let (named, missing) = layout.named(&def);
         assert_eq!(
@@ -195,7 +197,7 @@ fn every_def_component_is_where_the_gds_places_it() {
 #[test]
 fn a_component_found_by_where_it_is() {
     let def = Def::read(&String::from_utf8(read("top.def")).unwrap()).unwrap();
-    let mut layout = Layout::read(&read("top.gds"), Tech::sky130("sky130A")).unwrap();
+    let mut layout = Layout::read(&read("top.gds"), common::sky130()).unwrap();
     let (named, _) = layout.named(&def);
     // A component's box: the DEF's place, its cell's size.
     let first = def

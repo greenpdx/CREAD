@@ -25,9 +25,9 @@ fn colour(value: u32) -> String {
 
 #[wasm_bindgen]
 impl LayoutView {
-    /// A GDS read, drawn as `pdk` is (sky130's built in; any other
-    /// drawn in colours of its own and flat until `read_tech`): an error
-    /// if it is not one.
+    /// A GDS read, of the process `pdk`, drawn in colours of its own and
+    /// flat until `read_tech` gives it the process's files (the page has
+    /// them from the server): an error if it is not one.
     #[wasm_bindgen(constructor)]
     pub fn new(gds: &[u8], pdk: &str) -> Result<LayoutView, String> {
         let layout = Layout::read(gds, Tech::for_pdk(pdk))?;
@@ -233,6 +233,17 @@ mod tests {
     fn the_adder_as_the_page_has_it() {
         let gds = std::fs::read(format!("{FOLDER}top.gds")).unwrap();
         let mut view = LayoutView::new(&gds, "sky130A").unwrap();
+        // Known of nothing until its files are read, as the page reads
+        // them from the server.
+        let tech: serde_json::Value = serde_json::from_str(&view.tech()).unwrap();
+        assert_eq!(
+            (tech["named"].clone(), tech["stacked"].clone()),
+            (false.into(), false.into())
+        );
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../creda_layout/tests/data/");
+        let read = |name: &str| std::fs::read_to_string(format!("{data}{name}")).unwrap();
+        view.read_tech(&read("sky130.lyp"), &read("sky130A.stack"))
+            .unwrap();
         assert_eq!(view.top(), "top");
         assert!((view.per_micron() - 1000.0).abs() < 1e-9);
         let layers: serde_json::Value = serde_json::from_str(&view.layers()).unwrap();

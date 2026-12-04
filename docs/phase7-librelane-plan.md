@@ -300,7 +300,9 @@ A new crate, `creda_layout`, with no dependencies:
 - **sky130's layers:** each layer and datatype with its name as KLayout shows it
   (`met1.drawing`, `tap.pin`, `pwell.pin`...), its fill and frame colours and its dither
   pattern. Generated from open_pdks' `sky130/klayout/sky130.lyp` (Apache-2.0) by
-  `crates/creda_layout/sky130_from_lyp.py`: 427 layers, 55 patterns.
+  `crates/creda_layout/sky130_from_lyp.py`: 427 layers, 55 patterns. (Since then no process
+  is built in: the server keeps every PDK's `.lyp` and stack and the page asks it for them,
+  `GET /api/tech/<pdk>`; the `.lyp` read gives the same 427 layers.)
 - **The DEF found in the GDS:** a component's cell box is its `areaid.standardc` shape
   (81/4), the cell's own area. A component is found if the top cell places its cell turned
   and mirrored as the DEF's orientation says, with the box's lower left where the DEF says.

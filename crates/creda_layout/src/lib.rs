@@ -6,9 +6,7 @@
 pub mod def;
 pub mod gds;
 pub mod scene;
-pub mod sky130;
 pub mod solid;
-pub mod stack;
 pub mod tech;
 
 use std::collections::HashMap;
