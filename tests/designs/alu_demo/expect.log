@@ -36,3 +36,19 @@
 1, 6, op 0: y 7
 d, 4, op 0: y 1
 0, a, op 0: y a
+stopped, op 0
+stopped, op 0
+stopped, op 0
+counted, op 0: a 0 b 1 y 1
+counted, op 0: a 0 b 2 y 2
+counted, op 0: a 0 b 3 y 3
+counted, op 0: a 0 b 4 y 4
+counted, op 0: a 1 b 0 y 1
+counted, op 0: a 1 b 1 y 2
+counted, op 0: a 1 b 2 y 3
+random, op 0: a 0 b 1 y 1
+random, op 0: a 0 b 2 y 2
+random, op 0: a 0 b 4 y 4
+random, op 0: a 0 b 8 y 8
+random, op 0: a 1 b 1 y 2
+random, op 0: a 2 b 3 y 5

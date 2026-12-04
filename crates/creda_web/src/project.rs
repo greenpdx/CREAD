@@ -101,8 +101,9 @@ const FSM: [(&str, &str); 4] = [
 ];
 
 /// What the page opens with: a 4-bit ALU whose operation a 4-bit counter
-/// chooses, so that two values go through every operation in turn.
-const ALU_DEMO: [(&str, &str); 3] = [
+/// chooses, so that two values go through every operation in turn; the
+/// values typed, counted through every case, or random from an LFSR.
+const ALU_DEMO: [(&str, &str); 4] = [
     (
         "creda.toml",
         include_str!("../../../tests/projects/alu_demo/creda.toml"),
@@ -114,6 +115,10 @@ const ALU_DEMO: [(&str, &str); 3] = [
     (
         "modules/counter.ron",
         include_str!("../../../tests/projects/alu_demo/modules/counter.ron"),
+    ),
+    (
+        "modules/lfsr.ron",
+        include_str!("../../../tests/projects/alu_demo/modules/lfsr.ron"),
     ),
 ];
 
@@ -2047,6 +2052,21 @@ mod tests {
             ALU_DEMO[2].1,
             include_str!("../../../library/modules/counter.ron")
         );
+    }
+
+    #[test]
+    fn the_demo_says_what_its_ports_are() {
+        let project = Project::demo(1280.0, 720.0, 1.0);
+        let help = json(&project.port_help());
+        assert_eq!(
+            help["mode"]["names"],
+            json(r#"[[0, "typed"], [1, "counted"], [2, "random"], [3, "random"]]"#)
+        );
+        assert!(help["en"]["note"].as_str().unwrap().contains("stops them"));
+        assert_eq!(help["en"]["names"], json("[]"));
+        assert_eq!(json(&project.shown_starts()), json(r#"[["en", "1"]]"#));
+        // Every port has a note.
+        assert_eq!(help.as_object().unwrap().len(), 12);
     }
 
     #[test]
