@@ -758,9 +758,13 @@ fn web() -> Result<()> {
     println!("web: the ALU in a browser");
     run(Command::new("node").arg("tests/alu.mjs").current_dir(&app))?;
     println!("web: breakpoints stopping runs at full speed and at 1000 a second, in a browser");
-    run(Command::new("node").arg("tests/breaks.mjs").current_dir(&app))?;
+    run(Command::new("node")
+        .arg("tests/breaks.mjs")
+        .current_dir(&app))?;
     println!("web: the page put back as it was left on a reload, and Start fresh, in a browser");
-    run(Command::new("node").arg("tests/restore.mjs").current_dir(&app))?;
+    run(Command::new("node")
+        .arg("tests/restore.mjs")
+        .current_dir(&app))?;
     println!("web: the Flow view against a stand-in LibreLane server, in a browser");
     run(Command::new("node").arg("tests/flow.mjs").current_dir(&app))?;
     println!("web: the AWS FPGA view against the real agent, AWS and the F2 stood in for");
