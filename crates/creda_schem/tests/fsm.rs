@@ -268,6 +268,8 @@ fn machine() -> impl Strategy<Value = Module> {
                     width: Expr::Int(1),
                     side: Default::default(),
                     show: Default::default(),
+                    note: String::new(),
+                    start: None,
                 };
                 Module {
                     name: "m".into(),

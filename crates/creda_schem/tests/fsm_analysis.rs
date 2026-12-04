@@ -196,6 +196,8 @@ fn wide_inputs_are_tried_at_random_and_what_is_found_says_so() {
         width: Expr::Int(16),
         side: Default::default(),
         show: Default::default(),
+        note: String::new(),
+        start: None,
     });
     let fsm = module.fsm.as_mut().unwrap();
     fsm.states.push(state("s_lost", "lost"));

@@ -72,6 +72,27 @@ pub struct Port {
     /// port shown another way is in format 4.
     #[serde(default)]
     pub show: Show,
+    /// Of an input: the value it has when the simulation starts, if not
+    /// 0. Like `show`, it is the simulation's alone. A file with one is
+    /// in format 7.
+    #[serde(default, deserialize_with = "crate::fsm::some")]
+    pub start: Option<u64>,
+    /// What it is for, in a line: shown where it is pressed and read
+    /// while simulating. A file with one is in format 7.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Names for the values of a signal of some width, as `mode` of two bits:
+/// 0 typed, 1 counted, 2 random. A probe written with them shows the name
+/// for a value that has one. Kept in the module whose signals use them;
+/// a file with any is in format 7.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename = "Names", deny_unknown_fields)]
+pub struct NameSet {
+    pub name: String,
+    pub width: u64,
+    pub values: BTreeMap<u64, String>,
 }
 
 /// How a port is shown on the sheet: as a port, or as something to
@@ -215,6 +236,11 @@ pub struct Probe {
     /// A file with a probe that has a path is in format 3.
     #[serde(default)]
     pub via: Vec<Id>,
+    /// The name of the module's set of names its value is written with,
+    /// in place of its radix where the value has a name. A file with one
+    /// is in format 7.
+    #[serde(default, deserialize_with = "crate::fsm::some")]
+    pub names: Option<String>,
 }
 
 impl Probe {
@@ -265,6 +291,9 @@ pub struct Module {
     /// format 2.
     #[serde(default)]
     pub probes: Vec<Probe>,
+    /// The sets of names for values its probes can be written with.
+    #[serde(default)]
+    pub names: Vec<NameSet>,
     #[serde(default)]
     pub geometry: Geometry,
     /// What the module is, if it was imported from Verilog and is not a
@@ -593,6 +622,8 @@ mod tests {
             width: 1.into(),
             side: Default::default(),
             show: Default::default(),
+            note: String::new(),
+            start: None,
         };
         let net = |id: &str, name: &str| Net {
             id: id.into(),

@@ -16,6 +16,8 @@ fn port(name: &str, dir: Dir, width: u64) -> Port {
         width: Expr::Int(width),
         side: Default::default(),
         show: Default::default(),
+        note: String::new(),
+        start: None,
     }
 }
 

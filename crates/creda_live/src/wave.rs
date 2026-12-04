@@ -164,10 +164,17 @@ pub fn shown(bits: &str, radix: Radix) -> String {
     shown_named(bits, radix, &[])
 }
 
-/// The same, with the names of the states of a machine by their codes,
-/// for a row of its state.
+/// The same, with names for values by their codes: the states of a
+/// machine for a row of its state, or a set of the module's names. A
+/// value with no name is written as the radix says.
 pub fn shown_named(bits: &str, radix: Radix, names: &[(u64, String)]) -> String {
     let known = bits.len() <= 128 && bits.chars().all(|bit| bit == '0' || bit == '1');
+    if known && !names.is_empty() && bits.len() <= 64 {
+        let code = u64::from_str_radix(bits, 2).unwrap_or(0);
+        if let Some((_, name)) = names.iter().find(|(each, _)| *each == code) {
+            return name.clone();
+        }
+    }
     let number = || u128::from_str_radix(bits, 2).unwrap_or(0);
     match radix {
         Radix::Bin => bits.to_owned(),

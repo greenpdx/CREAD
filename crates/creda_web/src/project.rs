@@ -729,8 +729,10 @@ impl Project {
         let project_file = ProjectFile {
             name: project.name.clone(),
             top: project.top.clone(),
+            // Powering up as zero is format 5's, and what the modules
+            // have may need a later one.
             format: match self.power_up_zero {
-                true => 5,
+                true => format_of(project.modules.values()).max(5),
                 false => format_of(project.modules.values()),
             },
             power_up: self.power_up_zero.then(|| "zero".to_owned()),

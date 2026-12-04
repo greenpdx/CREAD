@@ -128,6 +128,8 @@ fn a_second_read_needs_its_address() {
             width: Expr::Int(width),
             side: Default::default(),
             show: Default::default(),
+            note: String::new(),
+            start: None,
         });
     }
     let project = Project {

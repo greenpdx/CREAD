@@ -919,6 +919,7 @@ fn the_commands_hold_a_probe_with_a_way_to_what_it_is_on() {
     let mut top = levels().modules["levels"].clone();
     let probe = |id: &str, via: &[&str], of: &str| Probe {
         id: id.into(),
+        names: None,
         of: of.into(),
         radix: Radix::Hex,
         via: ids(via),

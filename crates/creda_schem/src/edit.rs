@@ -131,6 +131,22 @@ pub enum Command {
         port: Id,
         show: Show,
     },
+    /// Gives an input the value it has when the simulation starts, or
+    /// takes it away (it starts at 0).
+    SetStart {
+        port: Id,
+        start: Option<u64>,
+    },
+    /// Sets the module's sets of names for values, all of them.
+    SetNames {
+        names: Vec<crate::model::NameSet>,
+    },
+    /// Writes a probe's value with one of the module's sets of names, or
+    /// with its radix alone.
+    SetProbeNames {
+        probe: Id,
+        names: Option<String>,
+    },
     /// Gives the module another name. Whoever does this sees to what
     /// uses the module by its name: the instances of it, and its file.
     SetModuleName {
@@ -547,6 +563,9 @@ impl Module {
             Command::SetNote { id, note } => {
                 let slot = match id {
                     None => &mut self.note,
+                    Some(id) if self.ports.iter().any(|port| port.id == *id) => {
+                        &mut port_mut(self, id).expect("just found").note
+                    }
                     Some(id) if self.nets.iter().any(|net| net.id == *id) => {
                         &mut net_mut(self, id).expect("just found").note
                     }
@@ -643,6 +662,30 @@ impl Module {
                 Ok(Command::SetShow {
                     port: port.clone(),
                     show: before,
+                })
+            }
+            Command::SetStart { port, start } => {
+                let found = port_mut(self, port).ok_or(format!("there is no port `{port}`"))?;
+                let before = std::mem::replace(&mut found.start, *start);
+                Ok(Command::SetStart {
+                    port: port.clone(),
+                    start: before,
+                })
+            }
+            Command::SetNames { names } => {
+                let before = std::mem::replace(&mut self.names, names.clone());
+                Ok(Command::SetNames { names: before })
+            }
+            Command::SetProbeNames { probe, names } => {
+                let found = self
+                    .probes
+                    .iter_mut()
+                    .find(|each| each.id == *probe)
+                    .ok_or(format!("there is no probe `{probe}`"))?;
+                let before = std::mem::replace(&mut found.names, names.clone());
+                Ok(Command::SetProbeNames {
+                    probe: probe.clone(),
+                    names: before,
                 })
             }
             Command::SetModuleName { name } => {

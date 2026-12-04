@@ -52,6 +52,8 @@ fn project(width: u64, ops: u64, carry_in: bool) -> Project {
             width: Expr::Int(width),
             side: Default::default(),
             show: Default::default(),
+            note: String::new(),
+            start: None,
         });
     }
     module.instances.push(Instance {

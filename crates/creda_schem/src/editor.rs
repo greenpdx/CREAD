@@ -1296,6 +1296,8 @@ impl Editor {
             width: Expr::Int(1),
             side: Default::default(),
             show: Default::default(),
+            note: String::new(),
+            start: None,
         };
         let group = [
             Command::AddPort { index, port },
@@ -2877,7 +2879,7 @@ impl Editor {
                 Dir::Out => "out",
                 Dir::InOut => "inout",
             };
-            vec![
+            let mut fields = vec![
                 text("name", "name", &port.name),
                 Field {
                     choices: vec!["in".into(), "out".into(), "inout".into()],
@@ -2919,7 +2921,14 @@ impl Editor {
                         .collect(),
                     ..text("show", "shown as", port.show.name())
                 },
-            ]
+            ];
+            fields.push(text("note", "note", &port.note));
+            // An input's value when the simulation starts, if not 0.
+            if port.dir == Dir::In {
+                let start = port.start.map_or(String::new(), |value| value.to_string());
+                fields.push(text("start", "value at the start", &start));
+            }
+            fields
         };
         // Whether it is in the waveform, and how its value is written.
         let probe_field = |id: &str| {
@@ -2933,18 +2942,25 @@ impl Editor {
             let operation = width == Some(4) || probe.is_some_and(|probe| probe.radix == Radix::Op);
             // A state's name, for the state of a machine alone.
             let state = id == crate::fsm::STATE;
+            // The module's sets of names for values as wide as it.
+            let sets = module
+                .names
+                .iter()
+                .filter(|set| Some(set.width) == width)
+                .map(|set| set.name.clone());
+            let shown = probe.map_or("none".to_owned(), |probe| match &probe.names {
+                Some(set) => set.clone(),
+                None => radix_name(probe.radix).to_owned(),
+            });
             Field {
                 choices: RADIXES
                     .iter()
                     .filter(|(_, radix)| *radix != Some(Radix::Op) || operation)
                     .filter(|(_, radix)| (*radix == Some(Radix::State)) <= state)
                     .map(|(name, _)| (*name).to_owned())
+                    .chain(sets)
                     .collect(),
-                ..text(
-                    "probe",
-                    "probe",
-                    probe.map_or("none", |probe| radix_name(probe.radix)),
-                )
+                ..text("probe", "probe", &shown)
             }
         };
         // A width that is in terms of the parameters, worked out: for
@@ -3081,7 +3097,13 @@ impl Editor {
                     ..Properties::default()
                 };
             }
-            let mut fields = vec![text("note", "note", &module.note)];
+            let mut fields = vec![
+                text("note", "note", &module.note),
+                Field {
+                    hint: "as mode[2]: 0 typed, 1 counted; another[3]: …".to_owned(),
+                    ..text("names", "names for values", &names_text(&module.names))
+                },
+            ];
             for param in &module.params {
                 fields.push(Field {
                     hint: "empty removes it".to_owned(),
@@ -3374,12 +3396,68 @@ impl Editor {
                     }
                 }
             }
+            ("start", _) => {
+                let port = module.ports.iter().find(|port| port.id == id);
+                match port {
+                    None => Err(format!("there is no port `{id}`")),
+                    Some(port) if port.dir != Dir::In => Err(format!(
+                        "`{}` is not an input: only an input has a value at the start",
+                        port.name
+                    )),
+                    Some(port) => start_value(value, plain_width(module, port)).map(|start| {
+                        Command::SetStart {
+                            port: id.to_owned(),
+                            start,
+                        }
+                    }),
+                }
+            }
             ("tap", _) => return self.tap(id, value),
             ("join", _) => return self.join(value),
+            ("names", _) => read_names(value).map(|names| Command::SetNames { names }),
+            ("probe", _) if module.names.iter().any(|set| set.name == value) => {
+                let own = module.probes.iter().filter(|probe| probe.is_own());
+                let probe = { own }.find(|probe| probe.of == id);
+                let names = Some(value.to_owned());
+                match probe {
+                    Some(probe) => Ok(Command::SetProbeNames {
+                        probe: probe.id.clone(),
+                        names,
+                    }),
+                    None => {
+                        let (index, of) = (module.probes.len(), id.to_owned());
+                        let id = self.new_id('b', &[]);
+                        let probe = Probe {
+                            id,
+                            of,
+                            radix: Radix::Hex,
+                            via: Vec::new(),
+                            names,
+                        };
+                        return self.apply(&[Command::AddProbe { index, probe }]);
+                    }
+                }
+            }
             ("probe", _) => {
                 let own = module.probes.iter().filter(|probe| probe.is_own());
                 let probe = { own }.find(|probe| probe.of == id);
                 let radix = RADIXES.iter().find(|(name, _)| *name == value);
+                // A radix chosen for a probe written with names: the
+                // names go.
+                if let (Some(probe), Some((_, Some(radix)))) = (probe, radix)
+                    && probe.names.is_some()
+                {
+                    return self.apply(&[
+                        Command::SetProbeNames {
+                            probe: probe.id.clone(),
+                            names: None,
+                        },
+                        Command::SetRadix {
+                            probe: probe.id.clone(),
+                            radix: *radix,
+                        },
+                    ]);
+                }
                 match (probe, radix) {
                     (_, None) => Err(format!("`{value}` is not a way to write a probe's value")),
                     (None, Some((_, None))) => return true,
@@ -3400,6 +3478,7 @@ impl Editor {
                                 of,
                                 radix,
                                 via: Vec::new(),
+                                names: None,
                             },
                         }]);
                     }
@@ -3605,6 +3684,112 @@ impl Editor {
 /// their defaults: what the ways to show it go by.
 fn plain_width(module: &Module, port: &Port) -> Option<u64> {
     port.width.eval(&module.default_params()).ok()
+}
+
+/// A module's sets of names for values as they are written in its
+/// properties: `mode[2]: 0 typed, 1 counted; other[3]: 7 all`.
+pub fn names_text(sets: &[crate::model::NameSet]) -> String {
+    let each = sets.iter().map(|set| {
+        let values: Vec<String> = set
+            .values
+            .iter()
+            .map(|(value, name)| format!("{value} {name}"))
+            .collect();
+        format!("{}[{}]: {}", set.name, set.width, values.join(", "))
+    });
+    each.collect::<Vec<_>>().join("; ")
+}
+
+/// The sets of names for values written as `names_text` writes them;
+/// or what is wrong with it. Empty is none.
+pub fn read_names(text: &str) -> Result<Vec<crate::model::NameSet>, String> {
+    let mut sets: Vec<crate::model::NameSet> = Vec::new();
+    for part in text
+        .split([';', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        let (head, list) = part.split_once(':').ok_or(format!(
+            "`{part}`: a set is its name and width, as mode[2], a colon, and its values"
+        ))?;
+        let (name, width) = head
+            .trim()
+            .strip_suffix(']')
+            .and_then(|head| head.split_once('['))
+            .ok_or(format!(
+                "`{}`: a set is named with its width, as mode[2]",
+                head.trim()
+            ))?;
+        let name = name.trim();
+        let mut chars = name.chars();
+        let identifier = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !identifier || RADIXES.iter().any(|(radix, _)| *radix == name) {
+            return Err(format!(
+                "`{name}` cannot name a set: a name of letters, digits and _, not a radix's"
+            ));
+        }
+        if sets.iter().any(|set| set.name == name) {
+            return Err(format!("there are two sets named `{name}`"));
+        }
+        let width: u64 = match width.trim().parse() {
+            Ok(width @ 1..=64) => width,
+            _ => return Err(format!("`{}`: a set's width is 1 to 64 bits", width.trim())),
+        };
+        let mut values = BTreeMap::new();
+        for entry in list
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+        {
+            let (number, value_name) = entry
+                .split_once(char::is_whitespace)
+                .map(|(number, rest)| (number, rest.trim()))
+                .ok_or(format!(
+                    "`{entry}`: each value is a number and its name, as 0 typed"
+                ))?;
+            let value = start_value(number, Some(width))
+                .map_err(|why| format!("in `{name}`: {why}"))?
+                .unwrap_or(0);
+            if values.insert(value, value_name.to_owned()).is_some() {
+                return Err(format!("in `{name}`: {value} is named twice"));
+            }
+        }
+        if values.is_empty() {
+            return Err(format!("`{name}` names no values"));
+        }
+        sets.push(crate::model::NameSet {
+            name: name.to_owned(),
+            width,
+            values,
+        });
+    }
+    Ok(sets)
+}
+
+/// An input's value at the start, as typed: nothing for 0, else a
+/// number, `0x` hex or `0b` binary, that fits in its width.
+fn start_value(text: &str, width: Option<u64>) -> Result<Option<u64>, String> {
+    let text = text.trim().replace('_', "");
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let lower = text.to_ascii_lowercase();
+    let read = match (lower.strip_prefix("0x"), lower.strip_prefix("0b")) {
+        (Some(hex), _) => u64::from_str_radix(hex, 16),
+        (_, Some(binary)) => u64::from_str_radix(binary, 2),
+        _ => lower.parse(),
+    };
+    let value =
+        read.map_err(|_| format!("`{text}` is not a number: write one, 0x hex or 0b binary"))?;
+    match width {
+        Some(bits) if bits < 64 && value >> bits != 0 => {
+            Err(format!("`{text}` does not fit in {bits} bits"))
+        }
+        _ => Ok((value != 0).then_some(value)),
+    }
 }
 
 /// What a way of showing a port is for.

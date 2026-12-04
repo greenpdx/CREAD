@@ -549,6 +549,7 @@ impl Workspace {
                         of: signal.to_owned(),
                         radix: *radix,
                         via: path,
+                        names: None,
                     },
                 },
             };
@@ -672,6 +673,7 @@ impl Workspace {
                         of,
                         radix: Radix::default(),
                         via,
+                        names: None,
                     },
                 });
             }

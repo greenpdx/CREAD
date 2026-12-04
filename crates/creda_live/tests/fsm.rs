@@ -228,6 +228,8 @@ fn machine(rng: &mut Rng, number: usize) -> Module {
         width: Expr::Int(u64::from(width)),
         side: Default::default(),
         show: Default::default(),
+        note: String::new(),
+        start: None,
     };
     let mut ports = vec![port("clk", Dir::In, 1), port("rst", Dir::In, 1)];
     ports.extend(

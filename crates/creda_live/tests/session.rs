@@ -735,6 +735,8 @@ fn a_signal_wider_than_a_word_has_its_history() {
         width: wide(),
         side: Default::default(),
         show: Default::default(),
+        note: String::new(),
+        start: None,
     };
     let not = |id: &str, from: &str, to: &str| Instance {
         id: id.into(),
@@ -838,6 +840,8 @@ fn a_run_of_bits_of_a_wider_signal_has_its_own_history() {
         width: Expr::Int(width),
         side: Default::default(),
         show: Default::default(),
+        note: String::new(),
+        start: None,
     };
     let slice = |id: &str, offset, to: &str| Instance {
         id: id.into(),

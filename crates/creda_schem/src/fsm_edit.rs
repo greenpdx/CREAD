@@ -46,6 +46,8 @@ pub fn add_state(
                 width: Expr::Int(1),
                 side: Default::default(),
                 show: Default::default(),
+                note: String::new(),
+                start: None,
             };
             module.geometry.places.push(Place {
                 of: port.id.clone(),
