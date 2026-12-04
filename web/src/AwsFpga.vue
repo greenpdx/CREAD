@@ -1,10 +1,9 @@
 <script setup lang="ts">
 // The FPGA view, beside LibreLane's: a design built for an F2 FPGA by
-// the agent (`creda aws serve`), its build followed to an AFI; the AFI
+// the agent (`creda-fpga serve`, in the server's repository), its build followed to an AFI; the AFI
 // run on an F2, and the design driven there as in simulation: inputs set,
 // cycles stepped, outputs read. The agent holds AWS; the page its token.
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { fpga_compare, fpga_cycles } from "../pkg/creda_web.js";
 import { type AwsRun, type AwsSession, AwsAgent, type Check, type Costs, DEFAULT_AGENT, type DesignMap, dollars, runOver, runState } from "./aws";
 import { modulesIn, sizeOf, topOf } from "./flow";
 import Said from "./Said.vue";
@@ -357,19 +356,14 @@ async function replay(vcd: string, from: string) {
   if (!id || !map.value) return;
   compared.value = null;
   replayProblem.value = "";
-  const mapText = JSON.stringify(map.value);
   const scope = replayScope.value.trim();
-  const cycles = JSON.parse(fpga_cycles(vcd, mapText, scope)) as { error?: string; inputs: string[]; cycles: string[][]; count: number; scope: string };
-  if (cycles.error) {
-    replayProblem.value = cycles.error;
-    return;
-  }
-  replaying.value = `${cycles.count} cycles of ${from} on the F2…`;
   try {
+    // The run's cycles and the comparison are the agent's to work out.
+    const cycles = await agent.value.cycles(vcd, map.value, scope);
+    replaying.value = `${cycles.count} cycles of ${from} on the F2…`;
     const read = await agent.value.replay(id, cycles);
-    const said = JSON.parse(fpga_compare(vcd, mapText, scope, JSON.stringify(read))) as Compared & { error?: string };
-    if (said.error) replayProblem.value = said.error;
-    else compared.value = { ...said, scope: cycles.scope, from };
+    const said = await agent.value.compare<Compared>(vcd, map.value, scope, read);
+    compared.value = { ...said, scope: cycles.scope, from };
   } catch (error) {
     replayProblem.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -433,10 +427,10 @@ onBeforeUnmount(stopTimer);
       </div>
       <p class="transform-what">Transform the design: into a chip using LibreLane or FPGA development</p>
       <label class="field">Agent <input id="aws-agent" v-model="agentUrl" spellcheck="false" @change="refresh" /></label>
-      <label class="field">Token <input id="aws-token" v-model="token" type="password" placeholder="as `creda aws serve` printed it" @change="refresh" /></label>
+      <label class="field">Token <input id="aws-token" v-model="token" type="password" placeholder="as `creda-fpga serve` printed it" @change="refresh" /></label>
       <p v-if="problem" id="aws-problem" class="bad"><Said :text="problem" /></p>
       <div v-if="answers === false" id="aws-no-agent" class="dim">
-        The agent runs on the server that holds the AWS credentials: <code>creda aws serve</code> there, or <code>creda aws service</code> once to keep it running. It prints its token, for the field above.
+        The agent runs on the server that holds the AWS credentials: <code>creda-fpga serve</code> there, or <code>creda-fpga service</code> once to keep it running. It prints its token, for the field above.
         If it runs and still does not answer, this browser may not trust its certificate yet: open <a :href="healthUrl" target="_blank" rel="noopener noreferrer">{{ healthUrl }}</a> once and accept it.
       </div>
       <ul v-if="checks.length" id="aws-doctor" :class="{ ready }">

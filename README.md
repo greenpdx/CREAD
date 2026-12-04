@@ -15,6 +15,13 @@ design to a chip layout with LibreLane is planned in `docs/phase7-librelane-plan
 Notes on making the simulator faster are in `docs/speed-notes.md`, and on trying it on
 a very large design in `docs/xiangshan-notes.md`.
 
+CReda is the design tool and the page. What runs a design elsewhere is a backend
+it talks to, kept in its own repository: LibreLane runs and every process's
+drawing files (`/api/runs`, `/api/tech`), and FPGA builds and runs on AWS
+(`creda-fpga`). CReda keeps no backend code: the page's **Transform** view takes
+a server's address and token and sends it the design. A page with no server set,
+as the published demo, shows nothing of them.
+
 ## Layout
 
 | Path | Contents |

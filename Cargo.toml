@@ -16,20 +16,12 @@ creda_layout = { path = "crates/creda_layout" }
 creda_live = { path = "crates/creda_live" }
 creda_verilog = { path = "crates/creda_verilog" }
 creda_synth = { path = "crates/creda_synth" }
-creda_fpga = { path = "crates/creda_fpga" }
-creda_aws = { path = "crates/creda_aws" }
 creda_schem = { path = "crates/creda_schem" }
 creda_sim = { path = "crates/creda_sim" }
 creda_wave = { path = "crates/creda_wave" }
-axum = "0.8"
-axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 clap = { version = "4", features = ["derive"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-time = "0.3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
-tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["cors", "set-header"] }
 webpki-roots = "1"
 indexmap = { version = "2", features = ["serde"] }
 proptest = "1"

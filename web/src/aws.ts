@@ -1,4 +1,4 @@
-// The AWS agent (`creda aws serve`), called from the page: builds of a
+// The AWS agent (`creda-fpga serve`, in the server's repository), called from the page: builds of a
 // design for an F2 FPGA, and sessions of one on an F2, driven. The agent
 // holds the AWS credentials; the page holds only its token. It answers
 // cross-origin with CORS and `Cross-Origin-Resource-Policy`, as the page,
@@ -102,7 +102,7 @@ export class AwsAgent {
     try {
       response = await fetch(`${this.url.replace(/\/+$/, "")}/api/aws${path}`, { ...init, headers });
     } catch {
-      throw new Error(`the agent at ${this.url} does not answer: is \`creda aws serve\` running?`);
+      throw new Error(`the agent at ${this.url} does not answer: is \`creda-fpga serve\` running?`);
     }
     if (!response.ok) {
       const text = await response.text();
@@ -187,6 +187,17 @@ export class AwsAgent {
 
   /// A run's cycles on the session's design: each cycle's inputs written,
   /// its outputs read, one cycle stepped. What was read, each cycle.
+  /// A run's cycles, for `replay`: its inputs at each cycle of its clock,
+  /// as the design's map places them; the agent works them out of the VCD.
+  cycles(vcd: string, map: DesignMap, scope: string): Promise<{ inputs: string[]; cycles: string[][]; count: number; clock: string; scope: string }> {
+    return this.json("/cycles", { method: "POST", body: JSON.stringify({ vcd, map, scope }) });
+  }
+
+  /// What the F2 read (`replay`'s answer) compared with the run, by the agent.
+  compare<T>(vcd: string, map: DesignMap, scope: string, readings: { outputs: string[]; cycles: string[][] }): Promise<T> {
+    return this.json("/compare", { method: "POST", body: JSON.stringify({ vcd, map, scope, readings }) });
+  }
+
   replay(id: string, cycles: { inputs: string[]; cycles: string[][] }): Promise<{ outputs: string[]; cycles: string[][] }> {
     return this.json(`/sessions/${encodeURIComponent(id)}/replay`, { method: "POST", body: JSON.stringify({ inputs: cycles.inputs, cycles: cycles.cycles }) });
   }

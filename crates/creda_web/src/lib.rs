@@ -6,7 +6,6 @@
 
 pub mod canvas;
 pub mod flow;
-pub mod fpga;
 pub mod layout;
 pub mod live;
 pub mod project;

@@ -1,7 +1,8 @@
 // The FPGA view, in a headless browser, against the real agent
-// (`creda aws serve`), which works through stand-ins: for `aws`, the
-// script `creda_aws`'s own test uses, an account kept in a folder; for
-// SSH to an F2, `creda fpga serve` on the counter, the FPGA's stand-in.
+// (`creda-fpga serve`, from the server's repository: CReda keeps no FPGA
+// code), which works through stand-ins: for `aws`, the script the agent's
+// own test uses, an account kept in a folder; for SSH to an F2,
+// `creda-fpga stand-in serve` on the counter, the FPGA's stand-in.
 // The agent says what is ready; a design is sent from the page and built
 // (the build machine's part played here: its log, its status, the AFI);
 // the AFI is run on an F2 (its start played here); the counter is driven
@@ -10,7 +11,9 @@
 // difference found; the F2 stopped. A wrong token
 // and an agent that does not answer are said.
 //
-//   node tests/aws.mjs      after `npm run build`, with `creda` built
+//   CREDA_FPGA_DIR=<the server's fpga/ folder> node tests/aws.mjs
+//
+// after `npm run build`, and `cargo build --release` in that folder.
 
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -20,7 +23,12 @@ import { chromium } from "playwright-core";
 import { preview } from "vite";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const creda = process.env.CREDA_BIN ?? join(root, "target/release/creda");
+const fpgaDir = process.env.CREDA_FPGA_DIR;
+if (!fpgaDir) {
+  console.error("aws: CREDA_FPGA_DIR is not set: the agent is in the server's repository, its fpga/ folder");
+  process.exit(1);
+}
+const creda = join(fpgaDir, "target/release/creda-fpga");
 const executablePath = process.env.CHROMIUM ?? "/usr/bin/chromium-headless-shell";
 const failures = [];
 const expect = (what, got, wanted) => {
@@ -34,10 +42,10 @@ const expect = (what, got, wanted) => {
 const world = join(root, "target/aws/page");
 rmSync(world, { recursive: true, force: true });
 mkdirSync(world, { recursive: true });
-copyFileSync(join(root, "crates/creda_aws/tests/stand-in/aws"), join(world, "aws"));
+copyFileSync(join(fpgaDir, "crates/creda_aws/tests/stand-in/aws"), join(world, "aws"));
 chmodSync(join(world, "aws"), 0o755);
 const counter = join(root, "tests/designs/counter/counter.v");
-writeFileSync(join(world, "ssh"), `#!/bin/bash\nprintf '%s\\n' "$@" > ${world}/ssh.args\nexec ${creda} fpga serve ${counter}\n`);
+writeFileSync(join(world, "ssh"), `#!/bin/bash\nprintf '%s\\n' "$@" > ${world}/ssh.args\nexec ${creda} stand-in serve ${counter}\n`);
 chmodSync(join(world, "ssh"), 0o755);
 writeFileSync(
   join(world, "world.json"),
@@ -77,7 +85,7 @@ const object = (key, text) => {
 
 // ---- the agent ----
 
-const agent = spawn(creda, ["aws", "serve", "--listen", "127.0.0.1:0"], { env, stdio: ["ignore", "pipe", "inherit"] });
+const agent = spawn(creda, ["serve", "--listen", "127.0.0.1:0"], { env, stdio: ["ignore", "pipe", "inherit"] });
 const agentUrl = await new Promise((resolve, reject) => {
   let said = "";
   agent.stdout.on("data", (chunk) => {

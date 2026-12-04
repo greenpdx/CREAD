@@ -156,37 +156,8 @@ fn verilog() -> Result<()> {
         "--",
         "--include-ignored",
         "--nocapture",
-    ]))?;
-    // And designs behind AXI4-Lite, as for an FPGA on AWS, against
-    // themselves bare; and the HDK's CL folder made of one, from the HDK's
-    // template as a build makes it: the HDK's f2 branch, as the build
-    // machines take it, so a change to its template is seen here first.
-    let hdk = std::path::Path::new("target/ext/aws-fpga");
-    if !hdk.join("hdk/cl/examples/CL_TEMPLATE").is_dir() {
-        let _ = std::fs::remove_dir_all(hdk);
-        run(Command::new("git")
-            .args([
-                "clone",
-                "--quiet",
-                "--depth",
-                "1",
-                "--branch",
-                "f2",
-                "https://github.com/aws/aws-fpga.git",
-            ])
-            .arg(hdk))?;
-    }
-    run(cargo().args([
-        "test",
-        "--quiet",
-        "--package",
-        "creda_fpga",
-        "--",
-        "--include-ignored",
-        "--nocapture",
     ]))
 }
-
 /// The blocks of the library against Verilog under Icarus: every block,
 /// drawn, on random inputs, at every number of inputs it may have and
 /// at several widths.
@@ -767,12 +738,21 @@ fn web() -> Result<()> {
         .current_dir(&app))?;
     println!("web: the Flow view against a stand-in LibreLane server, in a browser");
     run(Command::new("node").arg("tests/flow.mjs").current_dir(&app))?;
-    println!("web: the AWS FPGA view against the real agent, AWS and the F2 stood in for");
-    run(cargo().args(["build", "--quiet", "--release", "--package", "creda_cli"]))?;
-    run(Command::new("node")
-        .arg("tests/aws.mjs")
-        .env("CREDA_BIN", root.join("target/release/creda"))
-        .current_dir(&app))?;
+    // The FPGA view against the real agent: the agent is in the server's
+    // repository (CReda keeps no FPGA code), its `fpga/` folder named by
+    // CREDA_FPGA_DIR, with `creda-fpga` built there.
+    match std::env::var_os("CREDA_FPGA_DIR") {
+        Some(fpga) => {
+            println!("web: the AWS FPGA view against the real agent, AWS and the F2 stood in for");
+            run(Command::new("node")
+                .arg("tests/aws.mjs")
+                .env("CREDA_FPGA_DIR", fpga)
+                .current_dir(&app))?;
+        }
+        None => println!(
+            "web: the AWS FPGA view not tested: set CREDA_FPGA_DIR to the server's fpga/ folder, `creda-fpga` built there"
+        ),
+    }
     println!("web: a memory and its file in a browser");
     run(Command::new("node")
         .arg("tests/memory.mjs")
