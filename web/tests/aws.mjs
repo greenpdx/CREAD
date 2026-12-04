@@ -185,6 +185,59 @@ try {
   expect("its ids", (await page.textContent("#aws-run-state")).includes("afi-0abc agfi-0def"), true);
   await until((run) => document.querySelector(`#aws-runs li[data-id="${run}"] .status`)?.textContent === "AFI available", "listed so", run);
 
+  // ---- where it is on the FPGA: its layout ----
+  // Its interchange files not made yet: said, and how.
+  await page.click("#aws-run-tab-layout");
+  await until(() => document.querySelector("#aws-layout")?.dataset.state === "none", "no layout yet said");
+  expect("how to have one", (await page.textContent("#aws-layout-problem")).includes(`creda-fpga interchange ${run}`), true);
+  // The interchange job's part: the counter's real files, from the server's tests.
+  const interchange = join(fpgaDir, "crates/creda_interchange/tests/data");
+  for (const [from, key] of [
+    ["counter.phys", `runs/${run}/interchange/cl_routed.phys`],
+    ["counter_routes.tsv", `runs/${run}/interchange/cl_routes.tsv`],
+    ["counter_utilization.rpt", `runs/${run}/interchange/cl_utilization.rpt`],
+    ["counter.grid.json.gz", "devices/xcvu47p-fsvh2892-2-e.grid.json.gz"],
+  ]) {
+    mkdirSync(dirname(join(world, "s3", bucket, key)), { recursive: true });
+    copyFileSync(join(interchange, from), join(world, "s3", bucket, key));
+  }
+  object(`runs/${run}/interchange/part.txt`, "xcvu47p-fsvh2892-2-e\n");
+  object(`runs/${run}/interchange/status.json`, JSON.stringify({ status: "done", time: 1, detail: "the interchange files" }));
+  await page.click("#aws-run-tab-log");
+  await page.click("#aws-run-tab-layout");
+  await until(() => document.querySelector("#aws-layout")?.dataset.state === "shown", "the layout shown", undefined, 30000);
+  const laid = await data("#aws-layout");
+  expect("its sites", laid.sites, "104");
+  expect("its nets", Number(laid.nets) > 300, true);
+  expect("the sites by type", await page.textContent("#aws-layout-sites"), "104 sites: BUFGCE 1, LAGUNA 4, SLICEL 43, SLICEM 56");
+  expect("what it uses, as Vivado counts", await page.textContent("#aws-layout-use"), "193 LUTs, 158 flip-flops");
+  expect("no tiles yet, zoomed out", laid.tiles, "0");
+  // Zoomed in about a site the counter uses: the tiles in view asked for
+  // and drawn; the site under the pointer named, its cells said, and its
+  // tile.
+  const onScreen = async (row, column) => {
+    const [left, top, scale] = (await data("#aws-layout")).camera.split(" ").map(Number);
+    const rect = await page.locator("#aws-layout canvas").boundingBox();
+    return [rect.x + (column + 0.5 - left) * scale, rect.y + (row + 0.5 - top) * scale];
+  };
+  let [x, y] = await onScreen(436, 514);
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, -1500);
+  await until(() => Number(document.querySelector("#aws-layout")?.dataset.tiles) > 0, "the tiles in view asked for");
+  [x, y] = await onScreen(436, 514);
+  await page.mouse.move(x, y);
+  await until(() => document.querySelector("#aws-layout")?.dataset.pointer === "436 514", "the pointer on the site's tile");
+  await until(() => document.querySelector('#aws-layout-tip [data-site="SLICE_X151Y299"]') !== null, "a site's name under the pointer");
+  expect("its cells", (await page.textContent('#aws-layout-tip [data-site="SLICE_X151Y299"]')).includes("FDRE"), true);
+  await until(() => document.querySelector("#aws-layout-tip")?.textContent.includes("CLEL_R_X96Y299 (CLEL_R)"), "the tile under the pointer named");
+  // A net found by name, and lit.
+  await page.fill("#aws-layout-filter", "clk_main_a0");
+  await until(() => document.querySelectorAll("#aws-layout-list li").length === 1, "the net found");
+  await page.click("#aws-layout-list li");
+  expect("lit", (await data("#aws-layout")).selected, "WRAPPER/IO_SHIM/RL_CLKS/clk_main_a0");
+  await page.click("#aws-run-tab-log");
+  expect("the log again", await page.locator("#aws-log").count(), 1);
+
   // ---- an F2 refused: over the limit, then by AWS ----
   await page.fill("#aws-limit", "1");
   await page.click("#aws-limit-set");
@@ -347,4 +400,4 @@ if (failures.length > 0) {
   console.error(failures.join("\n"));
   process.exit(1);
 }
-console.log("aws: set up from the page from nothing, F instances asked for, the costs and limit shown, an F2 refused over the limit and by AWS in words, the agent's readiness, a build sent and followed to its AFI, the AFI on an F2, the counter reset, counted and wrapped from the page, Icarus's run of its testbench replayed on the F2 the same and an altered one found at its cycle, the F2 stopped; a wrong token and an agent away said");
+console.log("aws: set up from the page from nothing, F instances asked for, the costs and limit shown, an F2 refused over the limit and by AWS in words, the agent's readiness, a build sent and followed to its AFI, the AFI on an F2, the counter reset, counted and wrapped from the page, its layout on the FPGA drawn from its interchange files (its sites, tiles and nets), Icarus's run of its testbench replayed on the F2 the same and an altered one found at its cycle, the F2 stopped; a wrong token and an agent away said");
