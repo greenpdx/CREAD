@@ -2211,6 +2211,28 @@ impl Editor {
         }
     }
 
+    /// While simulating, what the wire at a point of the screen carries:
+    /// its net's ID and name, and its bits, the most significant first.
+    /// `None` off the wires, and while not simulating.
+    pub fn carried_at(&self, x: f64, y: f64) -> Option<(Id, String, String)> {
+        let values = self.values.as_ref()?;
+        let sheet = self.view.to_sheet((x, y));
+        let (_, net) = self.scene.wire_near(sheet, PICK / self.view.zoom)?;
+        let bits = values.bits.get(net)?;
+        let module = self.document.module();
+        let name = module
+            .ports
+            .iter()
+            .find(|port| port.id == net)
+            .map(|port| port.name.clone())
+            .or_else(|| {
+                let found = module.nets.iter().find(|each| each.id == net);
+                found.map(|each| each.name.clone())
+            })
+            .unwrap_or_else(|| net.to_owned());
+        Some((net.to_owned(), name, bits.clone()))
+    }
+
     /// The display list: the module, and over it the selection and
     /// whatever the gesture in hand would make.
     pub fn items(&self) -> Vec<Item> {

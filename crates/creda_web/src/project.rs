@@ -1842,6 +1842,47 @@ impl Project {
         self.work.edit(|editor| editor.pointer_move(x, y));
     }
 
+    /// While simulating, what the wire under a point of the canvas
+    /// carries, as JSON: `{"name", "width", "bits", "value", "text"}`,
+    /// the value as the sheet writes it (one bit as it is, more in hex),
+    /// and the text to show: a bus its range and its value in hex, in
+    /// groups of two bytes, `[31:0] ABCD 1234`; a bit its value; then the
+    /// value's name, where the net's probe is written with a set of names
+    /// that has one. `null` off the wires or while not simulating.
+    pub fn carried_at(&self, x: f64, y: f64) -> String {
+        let editor = self.work.editor();
+        match editor.carried_at(x, y) {
+            Some((net, name, bits)) => {
+                let value = creda_schem::draw::written(&bits);
+                let module = editor.module();
+                let probe = module
+                    .probes
+                    .iter()
+                    .find(|probe| probe.is_own() && probe.of == net);
+                let set = probe
+                    .and_then(|probe| probe.names.as_ref())
+                    .and_then(|set| module.names.iter().find(|each| each.name == *set));
+                let code = (bits.len() <= 64)
+                    .then(|| u64::from_str_radix(&bits, 2).ok())
+                    .flatten();
+                let named = set.zip(code).and_then(|(set, code)| set.values.get(&code));
+                let text = match named {
+                    Some(named) => format!("{} {named}", carried_text(&bits, &value)),
+                    None => carried_text(&bits, &value),
+                };
+                json!({
+                    "name": name,
+                    "width": bits.len(),
+                    "text": text,
+                    "value": value,
+                    "bits": bits,
+                })
+                .to_string()
+            }
+            None => "null".to_owned(),
+        }
+    }
+
     /// The pointer has gone off the sheet: what is being placed is not
     /// drawn until it comes back.
     pub fn pointer_away(&mut self) {
@@ -2024,6 +2065,30 @@ impl Project {
     }
 }
 
+/// What a wire carries as the sheet's hover says it: a bus as its range
+/// and its hex digits, the letters capital, in groups of four from the
+/// right, `[31:0] ABCD 1234`; a bit as it is. `x`, `z` and the `X` of a
+/// digit with a mix of them are as the sheet writes them.
+fn carried_text(bits: &str, value: &str) -> String {
+    if bits.len() <= 1 {
+        return value.to_owned();
+    }
+    let digits: Vec<char> = value
+        .chars()
+        .map(|digit| match digit {
+            'a'..='f' => digit.to_ascii_uppercase(),
+            other => other,
+        })
+        .collect();
+    let first = match digits.len() % 4 {
+        0 => 4,
+        some => some,
+    };
+    let mut groups = vec![digits[..first].iter().collect::<String>()];
+    groups.extend(digits[first..].chunks(4).map(|four| four.iter().collect()));
+    format!("[{}:0] {}", bits.len() - 1, groups.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2052,6 +2117,57 @@ mod tests {
             ALU_DEMO[2].1,
             include_str!("../../../library/modules/counter.ron")
         );
+    }
+
+    #[test]
+    fn a_wire_says_what_it_carries_while_simulating() {
+        let mut project = Project::demo(1280.0, 720.0, 1.0);
+        // Half a unit along the first wire of a net, from its start.
+        let on = |project: &Project, net: &str| {
+            let wires = &project.editor().module().geometry.wires;
+            let path = &wires.iter().find(|wire| wire.net == net).unwrap().path;
+            let (from, to) = (path[0], path[1]);
+            let step = |a: i32, b: i32| f64::from(a) + 0.5 * f64::from((b - a).signum());
+            (step(from.0, to.0), step(from.1, to.1))
+        };
+        let at = |project: &Project, sheet: (f64, f64)| {
+            let (x, y) = project.editor().view().to_screen(sheet);
+            json(&project.carried_at(x, y))
+        };
+        let op = on(&project, "p_op");
+        assert_eq!(at(&project, op), Value::Null, "not simulating");
+        let bits = [("p_op", "1100"), ("n_opsdone", "1"), ("p_mode", "01")]
+            .map(|(id, bits)| (id.to_owned(), bits.to_owned()))
+            .into();
+        project.show_values(Some(Values {
+            bits,
+            ..Values::default()
+        }));
+        assert_eq!(
+            at(&project, op),
+            json(r#"{"name": "op", "width": 4, "bits": "1100", "value": "c", "text": "[3:0] C"}"#)
+        );
+        assert_eq!(
+            at(&project, on(&project, "n_opsdone")),
+            json(r#"{"name": "ops_done", "width": 1, "bits": "1", "value": "1", "text": "1"}"#)
+        );
+        // A value with a name in the set its probe is written with: named.
+        assert_eq!(
+            at(&project, on(&project, "p_mode"))["text"],
+            "[1:0] 1 counted"
+        );
+        // Written in groups of two bytes from the right, capitals.
+        let text = |bits: &str| carried_text(bits, &creda_schem::draw::written(bits));
+        let word = "10101011110011010001001000110100";
+        assert_eq!(text(word), "[31:0] ABCD 1234");
+        assert_eq!(text(&word[8..]), "[23:0] CD 1234");
+        assert_eq!(text("0001001000110100"), "[15:0] 1234");
+        assert_eq!(text("101"), "[2:0] 5");
+        assert_eq!(text("xxxx0000zzzz10x1"), "[15:0] x0zX");
+        // Off the wires, and on a wire with no value: nothing.
+        assert_eq!(at(&project, (-50.0, -50.0)), Value::Null);
+        let a = on(&project, "p_a");
+        assert_eq!(at(&project, a), Value::Null);
     }
 
     #[test]

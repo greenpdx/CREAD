@@ -300,6 +300,8 @@ function paint() {
   const start = performance.now();
   items.value = project.draw(context, window.devicePixelRatio);
   paintTime.value = performance.now() - start;
+  // What the wire under the pointer carries, as it is now.
+  hoverSheet();
   if (asked > 0) {
     simLag.value = performance.now() - asked;
     asked = 0;
@@ -554,6 +556,7 @@ let typed: string | null = null;
 
 function move(event: PointerEvent) {
   project?.pointer_move(event.offsetX, event.offsetY);
+  sheetPointer = event.buttons === 0 ? [event.offsetX, event.offsetY] : null;
   repaint();
 }
 
@@ -571,6 +574,28 @@ function valueOf(bits: string | null | undefined): string {
 function nameOf(port: string, bits: string | null | undefined): string {
   const value = valueOf(bits);
   return portHelp.value[port]?.names.find(([each]) => String(each) === value)?.[1] ?? "";
+}
+
+/// Where the pointer rests on the sheet, no button down; null off it.
+let sheetPointer: [number, number] | null = null;
+/// While simulating, what the wire under the pointer carries, beside it:
+/// a bus its range and its value in hex, in groups of two bytes
+/// (`[31:0] ABCD 1234`); a bit its value.
+const sheetHover = ref<{ x: number; y: number; left: boolean; name: string; width: number; value: string; text: string } | null>(null);
+function hoverSheet() {
+  const element = canvas.value;
+  const found = simulating.value && sheetPointer && element && project ? (JSON.parse(project.carried_at(...sheetPointer)) as { name: string; width: number; bits: string; value: string; text: string } | null) : null;
+  if (!found || !element || !sheetPointer) {
+    if (sheetHover.value) sheetHover.value = null;
+    return;
+  }
+  const [x, y] = sheetPointer;
+  const next = { x: element.offsetLeft + x, y: element.offsetTop + y, left: x > element.clientWidth - 260, name: found.name, width: found.width, value: found.value, text: found.text };
+  if (JSON.stringify(next) !== JSON.stringify(sheetHover.value)) sheetHover.value = next;
+}
+function leaveSheet() {
+  sheetPointer = null;
+  hoverSheet();
 }
 
 function up(event: PointerEvent) {
@@ -2463,9 +2488,11 @@ onBeforeUnmount(() => {
         @pointermove="move"
         @pointerup="up"
         @pointercancel="up"
+        @pointerleave="leaveSheet"
         @dblclick="twice"
         @contextmenu.prevent
       />
+      <div v-if="sheetHover" id="sheet-hover" :class="{ left: sheetHover.left }" :style="{ left: `${sheetHover.x}px`, top: `${sheetHover.y}px` }" :data-name="sheetHover.name" :data-width="sheetHover.width" :data-value="sheetHover.value">{{ sheetHover.text }}</div>
       <form v-if="sheetField" id="sheet-field" :style="{ left: `${sheetField.x}px`, top: `${sheetField.y}px` }" :data-input="sheetField.name" @submit.prevent="commitField">
         <label for="sheet-field-value">{{ sheetField.name }}<span v-if="sheetField.clock" class="note"> · a clock: its period</span></label>
         <input id="sheet-field-value" ref="sheetFieldInput" v-model="sheetField.text" spellcheck="false" autocomplete="off" :title="sheetField.clock ? 'The period, an even number of time units; Enter sets it, Escape leaves it' : 'A number, 0x hex, 0b binary, or x; Enter sets it, Escape leaves it'" @input="sheetField.error = ''" @keydown.escape.prevent="closeField" @blur="fieldBlurred" />
@@ -2877,7 +2904,8 @@ aside {
   right: 0;
   border-radius: 0 4px 4px 0;
 }
-#wave-hover {
+#wave-hover,
+#sheet-hover {
   position: absolute;
   z-index: 5;
   transform: translate(14px, 14px);
@@ -2891,7 +2919,8 @@ aside {
   pointer-events: none;
   box-shadow: 0 4px 12px #0008;
 }
-#wave-hover.left {
+#wave-hover.left,
+#sheet-hover.left {
   transform: translate(calc(-100% - 14px), 14px);
 }
 #wave-field {

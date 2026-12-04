@@ -5,6 +5,7 @@
 //
 //   node tests/demo.mjs [screenshot.png]      after `npm run build`
 
+import { readFileSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
 
@@ -74,6 +75,58 @@ try {
     wanted.map((y, op) => [op.toString(16), y]),
   );
   expect("and round again", await output("op"), "0");
+
+  // Resting on a wire of the sheet: what it carries, beside the pointer.
+  const sheetBox = await page.locator("#schematic").boundingBox();
+  // Half a unit along the first wire of a net, from its start, as the
+  // project's file draws it.
+  const demo = readFileSync(new URL("../../tests/projects/alu_demo/modules/alu_demo.ron", import.meta.url), "utf8");
+  const onWire = (net) => {
+    const [, x0, y0, x1, y1] = demo.match(new RegExp(`net: "${net}", path: \\[\\((-?\\d+), (-?\\d+)\\), \\((-?\\d+), (-?\\d+)\\)`)).map(Number);
+    return [x0 + 0.5 * Math.sign(x1 - x0), y0 + 0.5 * Math.sign(y1 - y0)];
+  };
+  const hoverAt = async (px, py) => {
+    await page.mouse.move(px, py);
+    await settled();
+    const label = page.locator("#sheet-hover");
+    if ((await label.count()) === 0) return null;
+    return [await label.getAttribute("data-name"), await label.getAttribute("data-width"), await label.getAttribute("data-value"), (await label.textContent()).trim()];
+  };
+  const offWires = () => hoverAt(sheetBox.x + 6, sheetBox.y + 6);
+  const onSheet = async ([x, y]) => {
+    const { zoom, originX, originY } = await page.evaluate(() => ({ ...document.querySelector("#schematic").dataset }));
+    await page.mouse.move(sheetBox.x + (x - Number(originX)) * Number(zoom), sheetBox.y + (y - Number(originY)) * Number(zoom));
+    await settled();
+    const label = page.locator("#sheet-hover");
+    if ((await label.count()) === 0) return null;
+    return [await label.getAttribute("data-name"), await label.getAttribute("data-width"), await label.getAttribute("data-value"), (await label.textContent()).trim()];
+  };
+  expect("op's bus: its range and its value in hex", await onSheet(onWire("p_op")), ["op", "4", "0", "[3:0] 0"]);
+  expect("a wire of one bit: its value", await onSheet(onWire("n_opsdone")), ["ops_done", "1", "0", "0"]);
+  expect("off the wires: nothing", await offWires(), null);
+  await page.click("#sim-cycle");
+  await onSheet(onWire("p_op"));
+  await page.waitForFunction(() => document.querySelector("#sheet-hover")?.dataset.value === "1", null, { timeout: 5000 }).catch(() => {});
+  expect("kept up as the simulation goes", await page.getAttribute("#sheet-hover", "data-value"), "1");
+
+  // mode chooses what the ALU is given: a and b as typed; counted, b one
+  // on after the 16 operations so far and a not yet; random, the LFSR one
+  // step on from 0.
+  const given = async () => [(await onSheet(onWire("n_alua")))?.[2], (await onSheet(onWire("n_alub")))?.[2]];
+  expect("mode 0: as typed", await given(), ["5", "3"]);
+  const mode = async (value) => {
+    await page.selectOption('#sim [data-input="mode"] select', value);
+    await page.waitForFunction((value) => document.querySelector('#sim [data-input="mode"] select')?.value === value, value, { timeout: 5000 }).catch(() => {});
+    await settled();
+  };
+  await mode("1");
+  expect("mode 1: counted", await given(), ["0", "1"]);
+  expect("the mode wire, named", (await onSheet(onWire("p_mode")))?.[3], "[1:0] 1 counted");
+  await mode("2");
+  expect("mode 2: random", await given(), ["0", "1"]);
+  await mode("0");
+  expect("mode 0 again: as typed", await given(), ["5", "3"]);
+  await offWires();
 
   // The waveform names the operation at the cursor.
   await page.click("#wave-fit");
