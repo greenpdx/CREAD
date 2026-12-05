@@ -992,6 +992,42 @@ fn copied_in_one_module_and_pasted_in_another() {
 }
 
 #[test]
+fn cut_takes_it_away_and_pastes_it_back() {
+    let mut work = open(&levels());
+    let before = work.editor().module().instances.len();
+    work.edit(|editor| editor.select("u_and"));
+    assert!(work.key("x", true, false));
+    assert_eq!(work.message(), Some("cut 1 thing"));
+    assert!(work.can_paste());
+    let module = work.editor().module();
+    assert_eq!(module.instances.len(), before - 1);
+    assert!(
+        !module
+            .instances
+            .iter()
+            .any(|instance| instance.id == "u_and")
+    );
+    // Pasted, it is back.
+    assert!(work.key("v", true, false));
+    assert_eq!(work.editor().module().instances.len(), before);
+    // One undo for the paste, and one for the cut: as it was.
+    work.undo();
+    work.undo();
+    let module = work.editor().module();
+    assert_eq!(module.instances.len(), before);
+    assert!(
+        module
+            .instances
+            .iter()
+            .any(|instance| instance.id == "u_and")
+    );
+    // With nothing selected nothing goes.
+    work.key("Escape", false, false);
+    assert!(work.key("x", true, false));
+    assert_eq!(work.editor().module().instances.len(), before);
+}
+
+#[test]
 fn what_dumpvars_names_is_probed_in_place_of_what_was() {
     let mut work = open(&levels());
     let names = |work: &Workspace| work.rows().into_iter().map(|row| row.2).collect::<Vec<_>>();

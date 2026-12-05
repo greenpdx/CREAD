@@ -398,6 +398,18 @@ impl Workspace {
                 }
                 None => true,
             },
+            // Cut: copied, and then deleted, in one step to undo.
+            ("x" | "X", true) if !shift => match self.edit(Editor::cut) {
+                Some(clip) => {
+                    self.message = Some(match clip.len() {
+                        1 => "cut 1 thing".to_owned(),
+                        many => format!("cut {many} things"),
+                    });
+                    self.clip = Some(clip);
+                    true
+                }
+                None => true,
+            },
             ("v" | "V", true) if !shift => {
                 match self.clip.clone() {
                     Some(clip) => self.edit(|editor| editor.paste(&clip, true)),

@@ -98,7 +98,7 @@ const SHORTCUTS: [string, string][] = [
   ["arrow keys", "move what is selected a grid step; with Shift, ten"],
   ["click in the palette", "pick a block up; press on the sheet to put it down, with Shift to keep it for another"],
   ["F", "show everything"],
-  ["Ctrl+C, Ctrl+V", "copy what is selected; paste it where the pointer is, in any module"],
+  ["Ctrl+X, Ctrl+C, Ctrl+V", "cut or copy what is selected; paste it where the pointer is, in any module"],
   ["Ctrl+D", "duplicate what is selected, beside it"],
   ["the right button", "a menu for what is under it"],
   ["Ctrl+Z, Ctrl+Shift+Z", "undo, redo"],

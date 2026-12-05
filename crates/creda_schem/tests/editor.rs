@@ -137,16 +137,13 @@ fn a_wire_selected_lights_its_whole_net() {
     // adder. Picking one lights the other two, segment by segment.
     click(&mut editor, at(35.0, 8.0));
     assert_eq!(selection(&editor), ["w_q"]);
+    // Drawn as it is: the net looks as one thing.
     assert_eq!(
         count(&editor.items(), Style::Selected),
-        3,
-        "its segment and two points"
+        3 + 6 + 4,
+        "its segment and two points; w_qall's two segments, w_qfb's four, and both their ends"
     );
-    assert_eq!(
-        count(&editor.items(), Style::Hover),
-        6,
-        "w_qall's two segments, w_qfb's four"
-    );
+    assert_eq!(count(&editor.items(), Style::Hover), 0);
     // A net of one wire lights nothing more; nor does an instance.
     click(&mut editor, at(10.0, 10.0));
     assert_eq!(selection(&editor), ["w_clk"]);
@@ -161,14 +158,17 @@ fn a_port_selected_lights_its_whole_net() {
     // that reads it and one to the port.
     const LFSR: &str = include_str!("../../../tests/projects/alu_demo/modules/lfsr.ron");
     let mut editor = editor_of(read_module(LFSR).unwrap(), 16.0, (0.0, 0.0));
-    // A wire of it lights the other five: four of five segments, one of one.
+    // A wire of it lights the other five as it is drawn itself, with a
+    // dot at each of their ends: its segment and two points, then five
+    // segments and two ends for each of the five.
     click(&mut editor, at(72.0, 3.0));
     assert_eq!(selection(&editor), ["w_q6"]);
-    assert_eq!(count(&editor.items(), Style::Hover), 25);
-    // The port itself lights all six.
+    assert_eq!(count(&editor.items(), Style::Selected), 3 + 25 + 10);
+    // The port itself lights all six: its outline, their segments, their
+    // ends.
     click(&mut editor, at(74.5, 3.0));
     assert_eq!(selection(&editor), ["p_q"]);
-    assert_eq!(count(&editor.items(), Style::Hover), 26);
+    assert_eq!(count(&editor.items(), Style::Selected), 1 + 26 + 12);
 }
 
 #[test]

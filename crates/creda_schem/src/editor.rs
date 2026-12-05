@@ -714,6 +714,15 @@ impl Editor {
             .expect("a number is free")
     }
 
+    /// What is selected, as a clip to paste, and then taken away, as a
+    /// press of Delete would; none, with why, if nothing that can be
+    /// copied is selected, and then nothing goes.
+    pub fn cut(&mut self) -> Option<Clip> {
+        let clip = self.copy()?;
+        self.delete_selection();
+        Some(clip)
+    }
+
     /// What is selected, as a clip to paste; none, with why, if nothing
     /// that can be is.
     pub fn copy(&mut self) -> Option<Clip> {
@@ -2275,7 +2284,13 @@ impl Editor {
             .iter()
             .filter(|wire| selected(&wire.id))
             .map(|wire| &wire.net)
-            .chain(module.ports.iter().filter(|port| selected(&port.id)).map(|port| &port.id))
+            .chain(
+                module
+                    .ports
+                    .iter()
+                    .filter(|port| selected(&port.id))
+                    .map(|port| &port.id),
+            )
             .collect();
         if !nets.is_empty() {
             let joined: BTreeSet<&str> = wires
@@ -2284,8 +2299,30 @@ impl Editor {
                 .map(|wire| wire.id.as_str())
                 .collect();
             let lit = |id: &str| joined.contains(id);
-            self.scene
-                .outline(view, &lit, (0, 0), Style::Hover, &mut items);
+            if self.values.is_some() {
+                // While simulating, wide and underneath: the colors of
+                // what the wires carry stay on top.
+                let mut under = Vec::new();
+                self.scene
+                    .outline(view, &lit, (0, 0), Style::Joined, &mut under);
+                items.splice(0..0, under);
+            } else {
+                // As the wire selected is drawn: the whole net looks as
+                // one thing.
+                self.scene
+                    .outline(view, &lit, (0, 0), Style::Selected, &mut items);
+            }
+            // A dot at each end of every wire of the net: every pin it
+            // reaches is seen, as on the wire selected.
+            for wire in wires.iter().filter(|wire| lit(&wire.id)) {
+                for point in [wire.path.first(), wire.path.last()].into_iter().flatten() {
+                    items.push(Item::Marker {
+                        at: view.to_screen((f64::from(point.0), f64::from(point.1))),
+                        radius: 3.0,
+                        style: Style::Selected,
+                    });
+                }
+            }
         }
         let screen = |point: Point| view.to_screen((f64::from(point.0), f64::from(point.1)));
 

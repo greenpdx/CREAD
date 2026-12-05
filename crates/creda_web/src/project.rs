@@ -1921,6 +1921,7 @@ impl Project {
         if any {
             items.push(item("Rotate", "r", false, false, "R", editor.turnable()));
             items.push(item("Delete", "Delete", false, false, "Del", true));
+            items.push(item("Cut", "x", true, false, "Ctrl+X", true));
             items.push(item("Copy", "c", true, false, "Ctrl+C", true));
             items.push(item("Duplicate", "d", true, false, "Ctrl+D", true));
             if self.work.enterable() {

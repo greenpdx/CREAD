@@ -78,6 +78,7 @@ pub fn paint(style: Style) -> Paint {
             ..line("#6e7f91", 1.0)
         },
         Style::Hover => line("#f0b72f", 1.0),
+        Style::Joined => line("#f0b72f", 5.0),
         // While simulating: bright for 1, dim for 0, red for unknown,
         // blue for driven by nothing.
         Style::One => line("#56d364", 2.0),

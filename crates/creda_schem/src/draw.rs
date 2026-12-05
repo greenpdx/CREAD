@@ -62,6 +62,9 @@ pub enum Style {
     Error,
     /// On the pin or wire the pointer would connect to.
     Hover,
+    /// While simulating, wide under the wires of a net selected, so that
+    /// what they carry is still seen on top.
+    Joined,
     /// A one bit wire while simulating, by what it carries: 1, 0, X
     /// for unknown, Z for driven by nothing.
     One,
@@ -135,7 +138,7 @@ pub fn written(bits: &str) -> String {
 }
 
 impl Style {
-    pub const ALL: [Style; 41] = [
+    pub const ALL: [Style; 42] = [
         Style::Grid,
         Style::Body,
         Style::Name,
@@ -159,6 +162,7 @@ impl Style {
         Style::Preview,
         Style::Error,
         Style::Hover,
+        Style::Joined,
         Style::One,
         Style::Zero,
         Style::Unknown,
@@ -204,6 +208,7 @@ impl Style {
             Style::Preview => "preview",
             Style::Error => "error",
             Style::Hover => "hover",
+            Style::Joined => "joined",
             Style::One => "one",
             Style::Zero => "zero",
             Style::Unknown => "unknown",
