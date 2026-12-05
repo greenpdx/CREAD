@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "creda_cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "creda_core",
@@ -294,14 +294,14 @@ dependencies = [
 
 [[package]]
 name = "creda_core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "creda_flow"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rcgen",
  "rustls",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "creda_hdl"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "creda_core",
  "indexmap",
@@ -321,11 +321,11 @@ dependencies = [
 
 [[package]]
 name = "creda_layout"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "creda_live"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "creda_core",
  "creda_schem",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "creda_schem"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "creda_core",
  "creda_hdl",
@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "creda_sim"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "creda_core",
  "creda_hdl",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "creda_synth"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "creda_core",
  "creda_hdl",
@@ -374,11 +374,11 @@ dependencies = [
 
 [[package]]
 name = "creda_verilog"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "creda_wave"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "creda_core",
  "creda_sim",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "creda_web"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "creda_core",
  "creda_flow",
@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "yasna"
