@@ -2241,6 +2241,25 @@ impl Editor {
         let selected = |id: &str| self.selection.contains(id);
         self.scene
             .outline(view, &selected, (0, 0), Style::Selected, &mut items);
+        // A net is drawn as several wires, one to each pin it reaches: a
+        // wire selected lights the others of its net too, so that all it
+        // connects is seen.
+        let wires = &self.document.module().geometry.wires;
+        let nets: Vec<&Id> = wires
+            .iter()
+            .filter(|wire| selected(&wire.id))
+            .map(|wire| &wire.net)
+            .collect();
+        if !nets.is_empty() {
+            let joined: BTreeSet<&str> = wires
+                .iter()
+                .filter(|wire| nets.contains(&&wire.net) && !selected(&wire.id))
+                .map(|wire| wire.id.as_str())
+                .collect();
+            let lit = |id: &str| joined.contains(id);
+            self.scene
+                .outline(view, &lit, (0, 0), Style::Hover, &mut items);
+        }
         let screen = |point: Point| view.to_screen((f64::from(point.0), f64::from(point.1)));
 
         let preview = |items: &mut Vec<Item>, path: &[Point]| {

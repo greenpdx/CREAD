@@ -89,6 +89,31 @@ fn count(items: &[Item], wanted: Style) -> usize {
 }
 
 #[test]
+fn a_wire_selected_lights_its_whole_net() {
+    let mut editor = counter();
+    // p_q is three wires: to the output, to the wrap test and back to the
+    // adder. Picking one lights the other two, segment by segment.
+    click(&mut editor, at(35.0, 8.0));
+    assert_eq!(selection(&editor), ["w_q"]);
+    assert_eq!(
+        count(&editor.items(), Style::Selected),
+        3,
+        "its segment and two points"
+    );
+    assert_eq!(
+        count(&editor.items(), Style::Hover),
+        6,
+        "w_qall's two segments, w_qfb's four"
+    );
+    // A net of one wire lights nothing more; nor does an instance.
+    click(&mut editor, at(10.0, 10.0));
+    assert_eq!(selection(&editor), ["w_clk"]);
+    assert_eq!(count(&editor.items(), Style::Hover), 0);
+    click(&mut editor, at(24.0, 9.5));
+    assert_eq!(count(&editor.items(), Style::Hover), 0);
+}
+
+#[test]
 fn a_press_selects() {
     let mut editor = counter();
     // On the body of the register.
