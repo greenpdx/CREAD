@@ -156,6 +156,22 @@ fn a_wire_selected_lights_its_whole_net() {
 }
 
 #[test]
+fn a_port_selected_lights_its_whole_net() {
+    // alu_demo's LFSR: its output q is six wires, one back to each slice
+    // that reads it and one to the port.
+    const LFSR: &str = include_str!("../../../tests/projects/alu_demo/modules/lfsr.ron");
+    let mut editor = editor_of(read_module(LFSR).unwrap(), 16.0, (0.0, 0.0));
+    // A wire of it lights the other five: four of five segments, one of one.
+    click(&mut editor, at(72.0, 3.0));
+    assert_eq!(selection(&editor), ["w_q6"]);
+    assert_eq!(count(&editor.items(), Style::Hover), 25);
+    // The port itself lights all six.
+    click(&mut editor, at(74.5, 3.0));
+    assert_eq!(selection(&editor), ["p_q"]);
+    assert_eq!(count(&editor.items(), Style::Hover), 26);
+}
+
+#[test]
 fn a_press_selects() {
     let mut editor = counter();
     // On the body of the register.

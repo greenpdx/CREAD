@@ -2267,12 +2267,15 @@ impl Editor {
             .outline(view, &selected, (0, 0), Style::Selected, &mut items);
         // A net is drawn as several wires, one to each pin it reaches: a
         // wire selected lights the others of its net too, so that all it
-        // connects is seen.
-        let wires = &self.document.module().geometry.wires;
+        // connects is seen. So does a port selected: its net is the port's,
+        // drawn by every wire that leaves it.
+        let module = self.document.module();
+        let wires = &module.geometry.wires;
         let nets: Vec<&Id> = wires
             .iter()
             .filter(|wire| selected(&wire.id))
             .map(|wire| &wire.net)
+            .chain(module.ports.iter().filter(|port| selected(&port.id)).map(|port| &port.id))
             .collect();
         if !nets.is_empty() {
             let joined: BTreeSet<&str> = wires
