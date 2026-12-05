@@ -261,8 +261,33 @@ async function showRun(id: string) {
   }
 }
 
+/// What deleting the last run deleted, said where it was.
+const deleted = ref<string[]>([]);
+/// The run deleted, once asked: its AFI and its files go, and it cannot
+/// be run again without building it again.
+async function deleteRun() {
+  const now = run.value;
+  // Only the build shown: until its own state has come, `run` is the one
+  // shown before it.
+  if (!now || pane.value.kind !== "run" || now.id !== pane.value.id) return;
+  const what = now.afi ? `its FPGA image ${now.afi} and its files` : "its files";
+  if (!window.confirm(`Delete build ${now.id}${now.top ? ` (${now.top})` : ""}: ${what}? It cannot be undone.`)) return;
+  runProblem.value = "";
+  try {
+    deleted.value = await agent.value.deleteRun(now.id);
+    runs.value = runs.value.filter((each) => each.id !== now.id);
+    stopTimer();
+    pane.value = { kind: "none" };
+    run.value = null;
+    await refresh();
+  } catch (error) {
+    runProblem.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
 async function runOnF2() {
-  if (!run.value) return;
+  // Only the build shown, as for deleting.
+  if (!run.value || pane.value.kind !== "run" || run.value.id !== pane.value.id) return;
   runProblem.value = "";
   try {
     const started = await agent.value.start(run.value.id);
@@ -552,7 +577,8 @@ onBeforeUnmount(stopTimer);
         <strong>{{ run?.top }}</strong>
         <span class="spacer" />
         <button v-if="building" id="aws-run-stop" type="button" title="End the build's machine now" @click="stopBuild(pane.id)">Stop the build</button>
-        <button id="aws-run-start" type="button" :disabled="run?.image !== 'available'" :title="`Load its AFI on an F2 and drive the design there: ${dollars(costs?.prices.run)} an hour while it is up; it ends itself when idle`" @click="runOnF2">Run on an F2</button>
+        <button id="aws-run-delete" type="button" :disabled="building || run?.id !== pane.id" :title="building ? 'Stop the build first' : 'Delete the build: its FPGA image and its files'" @click="deleteRun">Delete</button>
+        <button id="aws-run-start" type="button" :disabled="run?.image !== 'available' || run?.id !== pane.id" :title="`Load its AFI on an F2 and drive the design there: ${dollars(costs?.prices.run)} an hour while it is up; it ends itself when idle`" @click="runOnF2">Run on an F2</button>
       </div>
       <p v-for="line in said" :key="line" class="dim">{{ line }}</p>
       <p v-if="run" id="aws-run-state">
@@ -639,6 +665,7 @@ onBeforeUnmount(stopTimer);
     </section>
 
     <section v-else class="pane dim" id="aws-none">
+      <p v-for="line in deleted" :key="line" class="aws-deleted">{{ line }}</p>
       <p>Pick a build or an F2, or start a new build.</p>
     </section>
   </div>

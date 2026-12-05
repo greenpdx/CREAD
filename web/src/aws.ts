@@ -175,6 +175,12 @@ export class AwsAgent {
     return (await this.call(`/runs/${encodeURIComponent(id)}/reports/${encodeURIComponent(name)}`)).text();
   }
 
+  /// A run deleted: its AFI and its files. Refused while a machine of it
+  /// runs, or it is on an F2. What was done, in words.
+  async deleteRun(id: string): Promise<string[]> {
+    return (await this.json<{ said: string[] }>(`/runs/${encodeURIComponent(id)}/delete`, { method: "POST" })).said;
+  }
+
   /// A built run's layout: 404 until its interchange files are made.
   layout(id: string): Promise<FpgaLayout> {
     return this.json(`/runs/${encodeURIComponent(id)}/layout`);

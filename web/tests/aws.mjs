@@ -362,6 +362,34 @@ try {
   await until(() => document.querySelectorAll("#aws-running li[data-kind='build']").length === 1, "one stopped");
   expect("ended", readWorld().instances.find((each) => each.Tags.some((tag) => tag.Key === "creda-run" && tag.Value === late) && !each.Tags.some((tag) => tag.Key === "creda-session")).State.Name, "terminated");
 
+  // ---- a build deleted ----
+  // The first: its machine still up (and on an F2): refused, in words.
+  const runs = join(world, "s3", bucket, "runs");
+  await page.click(`#aws-runs li[data-id="${run}"]`);
+  await until((run) => document.querySelector("#aws-run")?.dataset.id === run && document.querySelector("#aws-run")?.dataset.image === "available", "the first build shown", run);
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.click("#aws-run-delete");
+  await until(() => document.querySelector("#aws-run-problem")?.textContent.includes("has a machine running"), "a build still up not deleted");
+  expect("kept", readdirSync(runs).includes(run), true);
+  // The second: asked first. No: nothing deleted. Yes: gone.
+  await page.click(`#aws-runs li[data-id="${late}"]`);
+  await until((late) => document.querySelector("#aws-run")?.dataset.id === late && document.querySelector("#aws-run")?.dataset.build === "failed", "the second build shown", late);
+  let asked = "";
+  page.once("dialog", (dialog) => {
+    asked = dialog.message();
+    void dialog.dismiss();
+  });
+  await page.click("#aws-run-delete");
+  await page.waitForTimeout(500);
+  expect("asked first", asked.startsWith(`Delete build ${late}`) && asked.endsWith("It cannot be undone."), true);
+  expect("not deleted when not wanted", readdirSync(runs).includes(late), true);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.click("#aws-run-delete");
+  await until(() => document.querySelector("#aws")?.dataset.pane === "none" && document.querySelector(".aws-deleted") !== null, "the second build deleted");
+  expect("said what went", await page.textContent(".aws-deleted"), `its files deleted: s3://${bucket}/runs/${late}/`);
+  expect("not listed", await page.locator(`#aws-runs li[data-id="${late}"]`).count(), 0);
+  expect("its files gone", readdirSync(runs).includes(late), false);
+
   // ---- stopped ----
   await page.click(`#aws-sessions li[data-id="${session}"]`);
   await until(() => document.querySelector("#aws")?.dataset.pane === "session" && (document.querySelector("#aws-outputs td.value")?.textContent ?? "") !== "", "the F2 shown again, read");
@@ -377,7 +405,7 @@ try {
   await page.click("#aws-librelane");
   await until(() => document.querySelector("#flow") !== null, "LibreLane's view");
   await page.click("#flow-aws");
-  await until(() => document.querySelector("#aws")?.dataset.runs === "2", "back, the builds listed");
+  await until(() => document.querySelector("#aws")?.dataset.runs === "1", "back, the builds listed");
 
   // An agent that does not answer: said so.
   await page.fill("#aws-agent", "https://127.0.0.1:9");
@@ -388,7 +416,7 @@ try {
   await page.click("#aws-close");
   expect("closed", await page.locator("#aws").count(), 0);
   expect("errors in the page", errors, []);
-  expect("the bucket's runs", readdirSync(join(world, "s3", bucket, "runs")).sort(), [run, late].sort());
+  expect("the bucket's runs", readdirSync(join(world, "s3", bucket, "runs")), [run]);
 } catch (error) {
   failures.push(`stopped: ${error.message}`);
 } finally {
