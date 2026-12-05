@@ -15,14 +15,15 @@ pub struct Out {
 
 /// The operations, by code, in the order of the bits of `ops` that keep
 /// them: the same table as the schematic's.
-const OPS: [u64; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 13];
+const OPS: [u64; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 9, 10, 11, 12, 14, 15];
 
 /// The ALU of `width` bits, 1 to 64, keeping the operations whose bits
 /// are set in `ops`, for the code `op` of four bits and the words `a` and
 /// `b`, with the carry in `cin`: added by ADD and taken away by SUB. A
 /// code of none kept gives 0. A shift is by as many low bits of `b` as it
-/// takes to count the bits of a word. The carry of SUB is 1 when nothing
-/// is borrowed: when `a` is at least `b` and the carry in.
+/// takes to count the bits of a word; ROL turns by that many, less a
+/// whole turn. The carry of SUB is 1 when nothing is borrowed: when `a`
+/// is at least `b` and the carry in.
 pub fn eval(width: u32, ops: u64, op: u64, a: u64, b: u64, cin: bool) -> Out {
     let mask = if width == 64 {
         u64::MAX
@@ -77,6 +78,32 @@ pub fn eval(width: u32, ops: u64, op: u64, a: u64, b: u64, cin: bool) -> Out {
         4 => a ^ b,
         6 => a | b,
         7 => a & b,
+        // ROL: the bits that leave the top come in at the bottom.
+        9 => {
+            let by = amount % width;
+            if by == 0 {
+                a
+            } else {
+                ((a << by) | (a >> (width - by))) & mask
+            }
+        }
+        10 => {
+            if signed(a) < signed(b) {
+                a
+            } else {
+                b
+            }
+        }
+        11 => {
+            if signed(a) < signed(b) {
+                b
+            } else {
+                a
+            }
+        }
+        12 => !(a ^ b) & mask,
+        14 => (a | !b) & mask,
+        15 => a & !b & mask,
         _ => 0,
     };
     let (sa, sb) = (a & top != 0, b & top != 0);
@@ -103,7 +130,7 @@ mod tests {
 
     #[test]
     fn some_values_worked_out_by_hand() {
-        let all = 1023;
+        let all = 65535;
         let at = |op, a, b| eval(8, all, op, a, b, false);
         assert_eq!(
             at(0, 0x7f, 1),
@@ -150,7 +177,27 @@ mod tests {
         assert_eq!(at(5, 0x80, 3).y, 0x10);
         assert_eq!(at(1, 0x81, 1).y, 0x02);
         assert_eq!((at(2, 0xff, 1).y, at(3, 0xff, 1).y), (1, 0));
-        assert_eq!(at(9, 1, 2).y, 0, "a code of no operation");
+        // The ten of RV32I alone: a code of no operation.
+        assert_eq!(eval(8, 1023, 9, 1, 2, false).y, 0, "ROL not kept");
+        // ROL: by 3, and by 9 of 8 bits, which is by 1.
+        assert_eq!(at(9, 0x81, 3).y, 0x0c);
+        assert_eq!(at(9, 0x81, 9).y, 0x03);
+        assert_eq!(
+            eval(5, all, 9, 0b10001, 6, false).y,
+            0b00011,
+            "6 of 5 bits is 1"
+        );
+        // MIN and MAX, signed: -1 is less than 1.
+        assert_eq!((at(10, 0xff, 1).y, at(11, 0xff, 1).y), (0xff, 1));
+        assert_eq!((at(10, 3, 5).y, at(11, 3, 5).y), (3, 5));
+        assert_eq!(at(12, 0x0f, 0x33).y, 0xc3);
+        assert_eq!(at(14, 0x0f, 0x33).y, 0xcf);
+        assert_eq!(at(15, 0x0f, 0x33).y, 0x0c);
+        assert!(
+            at(12, 5, 5).neg && !at(12, 5, 5).zero,
+            "XNOR of equal words is all ones"
+        );
+        assert!(!at(9, 0xff, 1).carry, "no carry but of ADD and SUB");
         // ADD left out: 0, and no carry.
         assert_eq!(
             eval(8, all & !1, 0, 0xff, 1, false),

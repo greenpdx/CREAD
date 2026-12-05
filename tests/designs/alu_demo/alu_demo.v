@@ -56,6 +56,12 @@ module alu_demo (
       4'd7: r = alu_a & alu_b;
       4'd8: r = difference[3:0];
       4'd13: r = $signed(alu_a) >>> alu_b[1:0];
+      4'd9: r = (alu_a << alu_b[1:0]) | (alu_a >> (4 - alu_b[1:0]));
+      4'd10: r = $signed(alu_a) < $signed(alu_b) ? alu_a : alu_b;
+      4'd11: r = $signed(alu_a) < $signed(alu_b) ? alu_b : alu_a;
+      4'd12: r = ~(alu_a ^ alu_b);
+      4'd14: r = alu_a | ~alu_b;
+      4'd15: r = alu_a & ~alu_b;
       default: r = 0;
     endcase
   end

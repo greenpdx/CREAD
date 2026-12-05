@@ -1121,7 +1121,27 @@ impl<'a> Writer<'a> {
                 "SLTU" => format!("{a} < {b}"),
                 "XOR" => format!("{a} ^ {b}"),
                 "OR" => format!("{a} | {b}"),
-                _ => format!("{a} & {b}"),
+                "AND" => format!("{a} & {b}"),
+                // ROL: A three times over, shifted left by less than two
+                // words; its top word but one is A turned.
+                "ROL" => {
+                    let held = local("rol");
+                    let (whole, turned) = match &width {
+                        Expr::Int(number) => (
+                            format!("[{}:0]", 3 * number - 1),
+                            format!("[{}:{}]", 3 * number - 1, 2 * number),
+                        ),
+                        _ => (format!("[3*({w})-1:0]"), format!("[3*({w})-1:2*({w})]")),
+                    };
+                    writeln!(self.decls, "wire {whole} {held};").unwrap();
+                    self.line(format!("assign {held} = {{{a}, {a}, {a}}} << {amount};"));
+                    format!("{held}{turned}")
+                }
+                "MIN" => format!("($signed({a}) < $signed({b}) ? {a} : {b})"),
+                "MAX" => format!("($signed({a}) < $signed({b}) ? {b} : {a})"),
+                "XNOR" => format!("~({a} ^ {b})"),
+                "ORN" => format!("{a} | ~{b}"),
+                _ => format!("{a} & ~{b}"),
             };
             arms.push((*code, result));
         }

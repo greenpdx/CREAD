@@ -116,8 +116,10 @@ start, and lamps and digits show their values. In files and in Verilog it is
 a port like any other.
 
 The `alu` block is RISC-V's: `OP` is the code an instruction gives (ADD 0,
-SUB 8, SRA 13 and so on), with ZERO, NEG, CARRY and OVERFLOW. A probe on its
-`OP` shows the operation by name in the waveform.
+SUB 8, SRA 13 and so on), with ZERO, NEG, CARRY and OVERFLOW. The codes RV32I
+leaves free have ROL 9, XNOR 12, ORN 14 and ANDN 15, where the bit
+manipulation extension Zbb puts them, and MIN 10 and MAX 11, signed. A probe
+on its `OP` shows the operation by name in the waveform.
 
 A component written in Verilog is brought into a project from the command
 line, with `creda import`, and is then in the palette like any block. Only

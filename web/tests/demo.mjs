@@ -60,8 +60,8 @@ try {
   await type("b", "3");
 
   // 5 and 3 through each code of the counter: RISC-V's operations, and
-  // 0 for a code of none.
-  const wanted = ["8", "8", "0", "0", "6", "0", "7", "1", "2", "0", "0", "0", "0", "0", "0", "0"];
+  // on the codes it leaves free ROL, MIN, MAX, XNOR, ORN and ANDN.
+  const wanted = ["8", "8", "0", "0", "6", "0", "7", "1", "2", "a", "3", "5", "9", "0", "d", "4"];
   const seen = [];
   for (let cycle = 0; cycle < 16; cycle += 1) {
     await timeIs(cycle * 10);

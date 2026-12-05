@@ -1153,7 +1153,55 @@ fn alu_cells(
             }
             "XOR" => two(&mut cells, "$xor", false, &a, &b, width, fresh, next()),
             "OR" => two(&mut cells, "$or", false, &a, &b, width, fresh, next()),
-            _ => two(&mut cells, "$and", false, &a, &b, width, fresh, next()),
+            "AND" => two(&mut cells, "$and", false, &a, &b, width, fresh, next()),
+            // ROL: A three times over, shifted left by less than two
+            // words, and the middle of the top read off: A turned by the
+            // amount less a whole turn.
+            "ROL" => {
+                let thrice: Vec<BitRef> = a.iter().chain(&a).chain(&a).cloned().collect();
+                let shifted = two(
+                    &mut cells,
+                    "$shl",
+                    false,
+                    &thrice,
+                    &amount,
+                    3 * width,
+                    fresh,
+                    next(),
+                );
+                shifted[2 * width..].to_vec()
+            }
+            // The smaller or the larger, signed: S of a mux chooses B.
+            "MIN" | "MAX" => {
+                let less = two(&mut cells, "$lt", true, &a, &b, 1, fresh, next());
+                let (when_not, when_less) = if *op_name == "MIN" {
+                    (&b, &a)
+                } else {
+                    (&a, &b)
+                };
+                let out = fresh(width);
+                let conns = vec![
+                    ("A", In, when_not.clone()),
+                    ("B", In, when_less.clone()),
+                    ("S", In, less),
+                    ("Y", Out, out.clone()),
+                ];
+                cells.push(cell(
+                    &next(),
+                    "$mux",
+                    &[("WIDTH", number(width as u64))],
+                    conns,
+                ));
+                out
+            }
+            "XNOR" => two(&mut cells, "$xnor", false, &a, &b, width, fresh, next()),
+            // ORN and ANDN: with B turned over.
+            _ => {
+                let not_b = fresh(width);
+                one_bit(&mut cells, "$not", &b, not_b.clone(), next());
+                let kind = if *op_name == "ORN" { "$or" } else { "$and" };
+                two(&mut cells, kind, false, &a, &not_b, width, fresh, next())
+            }
         };
         results.extend(result);
         chosen.extend(picked);

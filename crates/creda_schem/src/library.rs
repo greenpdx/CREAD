@@ -59,8 +59,12 @@ pub const JOIN_WIDTHS: [&str; 8] = [
 
 /// The operations of an `alu`, as RISC-V writes them, with the code that
 /// chooses each: bit 30 of the instruction above its `funct3`. Bit `i`
-/// of `OPS` keeps the `i`th of them.
-pub const ALU_OPS: [(&str, u64); 10] = [
+/// of `OPS` keeps the `i`th of them. Those of RV32I first; then, on the
+/// codes it leaves free, those of the bit manipulation extension Zbb
+/// whose encodings fall on them (ROL, XNOR, ORN, ANDN), and MIN and MAX,
+/// signed, on the two no encoding reaches. After the first ten, so that
+/// an `OPS` written before them keeps what it kept.
+pub const ALU_OPS: [(&str, u64); 16] = [
     ("ADD", 0),
     ("SLL", 1),
     ("SLT", 2),
@@ -71,6 +75,12 @@ pub const ALU_OPS: [(&str, u64); 10] = [
     ("AND", 7),
     ("SUB", 8),
     ("SRA", 13),
+    ("ROL", 9),
+    ("MIN", 10),
+    ("MAX", 11),
+    ("XNOR", 12),
+    ("ORN", 14),
+    ("ANDN", 15),
 ];
 
 /// The name of the operation an `alu` does for this code, if it does one.
@@ -438,8 +448,8 @@ fn make() -> Vec<Block> {
         Block {
             name: "alu",
             group: "Arithmetic",
-            summary: "the ALU of RISC-V: A and B, and OP chooses ADD, SUB, shifts, compares and logic; Y with ZERO, NEG, CARRY and OVERFLOW. CIN, 0 when nothing is on it, is added by ADD and taken away by SUB",
-            params: vec![("WIDTH", 32), ("OPS", 1023)],
+            summary: "the ALU of RISC-V: A and B, and OP chooses ADD, SUB, shifts, compares and logic, with ROL, MIN, MAX, XNOR, ORN and ANDN on the other codes; Y with ZERO, NEG, CARRY and OVERFLOW. CIN, 0 when nothing is on it, is added by ADD and taken away by SUB",
+            params: vec![("WIDTH", 32), ("OPS", 65535)],
             pins: vec![
                 input("A", "WIDTH"),
                 input("B", "WIDTH"),

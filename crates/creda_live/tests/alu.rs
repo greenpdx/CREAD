@@ -80,7 +80,7 @@ fn the_cells_are_the_alu_at_every_width() {
     let mut rng = Rng(3);
     let mut compared = 0;
     for width in [1u32, 2, 3, 5, 8, 13, 16, 31, 32, 33, 63, 64] {
-        for (ops, carry_in) in [1023u64, 0b10_0000_0001, 0b01_1111_1110, 0]
+        for (ops, carry_in) in [65535u64, 1023, 0b10_0000_0001, 0b1111_1101_1111_1110, 0]
             .into_iter()
             .flat_map(|ops| [(ops, false), (ops, true)])
         {
@@ -133,7 +133,7 @@ fn the_cells_are_the_alu_at_every_width() {
             }
         }
     }
-    assert_eq!(compared, 12 * 4 * 2 * 64);
+    assert_eq!(compared, 12 * 5 * 2 * 64);
 }
 
 /// What the ALU's cells cost in a simulation, and what the same work
@@ -236,9 +236,13 @@ fn a_row_of_an_alus_operation_shows_it_by_name() {
         ("1101", "SRA"),
         ("0110", "OR"),
         ("0111", "AND"),
-        // A code of no operation, an unknown one, and one of another
-        // width: as hex.
-        ("1001", "9"),
+        ("1001", "ROL"),
+        ("1010", "MIN"),
+        ("1011", "MAX"),
+        ("1100", "XNOR"),
+        ("1110", "ORN"),
+        ("1111", "ANDN"),
+        // An unknown code, and one of another width: as hex.
         ("xxxx", "x"),
         ("00001000", "08"),
     ] {

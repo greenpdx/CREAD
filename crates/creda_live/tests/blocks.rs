@@ -941,7 +941,7 @@ fn storage() {
 #[test]
 #[ignore = "needs iverilog; run with `cargo xtask blocks`"]
 fn alu() {
-    let ops: [(&str, u64); 10] = [
+    let ops: [(&str, u64); 16] = [
         ("ADD", 0),
         ("SLL", 1),
         ("SLT", 2),
@@ -952,15 +952,22 @@ fn alu() {
         ("AND", 7),
         ("SUB", 8),
         ("SRA", 13),
+        ("ROL", 9),
+        ("MIN", 10),
+        ("MAX", 11),
+        ("XNOR", 12),
+        ("ORN", 14),
+        ("ANDN", 15),
     ];
     let mut cases = Vec::new();
     for width in [8u32, 16, 32] {
         // The last two again with a carry in.
         for (kept, carry_in) in [
-            (1023u64, false),
+            (65535u64, false),
             (0b10_0000_0001, false),
             (0b01_0101_0110, false),
-            (1023, true),
+            (0b1111_1100_0000_0000, false),
+            (65535, true),
             (0b01_0000_0001, true),
         ] {
             let w = width - 1;
@@ -981,7 +988,14 @@ fn alu() {
                     "SLTU" => "{{W{1'b0}}, a < b}".to_owned(),
                     "XOR" => "a ^ b".to_owned(),
                     "OR" => "a | b".to_owned(),
-                    _ => "a & b".to_owned(),
+                    "AND" => "a & b".to_owned(),
+                    // Turned left: what leaves the top, in at the bottom.
+                    "ROL" => format!("(a << {shift}) | (a >> ({width} - {shift}))"),
+                    "MIN" => "$signed(a) < $signed(b) ? a : b".to_owned(),
+                    "MAX" => "$signed(a) < $signed(b) ? b : a".to_owned(),
+                    "XNOR" => "~(a ^ b)".to_owned(),
+                    "ORN" => "a | ~b".to_owned(),
+                    _ => "a & ~b".to_owned(),
                 }
             };
             let arms: Vec<String> = ops
