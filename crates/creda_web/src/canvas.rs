@@ -229,9 +229,173 @@ pub fn draw(
     Ok(())
 }
 
+/// A display list as an SVG picture, `width` by `height` pixels, looking
+/// as [`draw`] paints it: the same colors, widths and dashes, on the same
+/// background. Grid dots are left out.
+pub fn svg(items: &[Item], (width, height): (f64, f64)) -> String {
+    use std::fmt::Write as _;
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    // A stroke as SVG's attributes say it, and a fill or none.
+    let stroke = |paint: Paint| {
+        let dash = if paint.dashed {
+            r#" stroke-dasharray="4 4""#
+        } else {
+            ""
+        };
+        format!(
+            r#"stroke="{}" stroke-width="{}"{dash}"#,
+            paint.color, paint.width
+        )
+    };
+    let fill = |paint: Paint| paint.fill.unwrap_or("none");
+    let mut out = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="system-ui, sans-serif">
+<rect width="100%" height="100%" fill="{BACKGROUND}"/>
+"#
+    );
+    for item in items {
+        // Writing to a String does not fail.
+        let _ = match item {
+            Item::Grid { .. } => Ok(()),
+            Item::Line { from, to, style } => writeln!(
+                out,
+                r#"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" {}/>"#,
+                from.0,
+                from.1,
+                to.0,
+                to.1,
+                stroke(paint(*style))
+            ),
+            Item::Rect {
+                x,
+                y,
+                width,
+                height,
+                style,
+            } => {
+                // Its outline is never dashed, as on the canvas.
+                let paint = Paint {
+                    dashed: false,
+                    ..paint(*style)
+                };
+                writeln!(
+                    out,
+                    r#"<rect x="{x:.2}" y="{y:.2}" width="{width:.2}" height="{height:.2}" fill="{}" {}/>"#,
+                    fill(paint),
+                    stroke(paint)
+                )
+            }
+            Item::Text {
+                at,
+                text,
+                size,
+                align,
+                style,
+            } => writeln!(
+                out,
+                r#"<text x="{:.2}" y="{:.2}" font-size="{size:.1}" text-anchor="{}" dominant-baseline="middle" fill="{}">{}</text>"#,
+                at.0,
+                at.1,
+                match align {
+                    Align::Start => "start",
+                    Align::Center => "middle",
+                    Align::End => "end",
+                },
+                paint(*style).color,
+                escape(text)
+            ),
+            Item::Circle { at, radius, style } => writeln!(
+                out,
+                r#"<circle cx="{:.2}" cy="{:.2}" r="{radius:.2}" fill="{}" {}/>"#,
+                at.0,
+                at.1,
+                fill(paint(*style)),
+                stroke(paint(*style))
+            ),
+            Item::Marker { at, radius, style } => writeln!(
+                out,
+                r#"<circle cx="{:.2}" cy="{:.2}" r="{radius:.2}" fill="{}"/>"#,
+                at.0,
+                at.1,
+                paint(*style).color
+            ),
+        };
+    }
+    out.push_str("</svg>\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_as_svg() {
+        let items = [
+            Item::Grid {
+                at: (0.0, 0.0),
+                step: 16.0,
+            },
+            Item::Line {
+                from: (0.0, 1.0),
+                to: (10.0, 1.0),
+                style: Style::Wire,
+            },
+            Item::Line {
+                from: (0.0, 2.0),
+                to: (10.0, 2.0),
+                style: Style::Unrouted,
+            },
+            Item::Rect {
+                x: 1.0,
+                y: 2.0,
+                width: 3.0,
+                height: 4.0,
+                style: Style::Body,
+            },
+            Item::Text {
+                at: (5.0, 5.0),
+                text: "a<b & \"c\"".to_owned(),
+                size: 12.0,
+                align: Align::Center,
+                style: Style::Name,
+            },
+            Item::Marker {
+                at: (1.0, 1.0),
+                radius: 2.0,
+                style: Style::Junction,
+            },
+        ];
+        let svg = svg(&items, (40.0, 30.0));
+        assert!(
+            svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30""#)
+        );
+        assert!(svg.trim_end().ends_with("</svg>"));
+        assert_eq!(svg.matches("<line ").count(), 2, "and no grid dots");
+        assert!(
+            svg.contains(r##"stroke="#3fb950" stroke-width="1"/>"##),
+            "a wire, solid"
+        );
+        assert!(
+            svg.contains(r#"stroke-dasharray="4 4""#),
+            "unrouted, dashed"
+        );
+        assert!(
+            svg.contains(r##"fill="#18212b" stroke="#6e7f91""##),
+            "a body, filled"
+        );
+        assert!(
+            svg.contains(">a&lt;b &amp; &quot;c&quot;</text>"),
+            "text escaped"
+        );
+        assert!(svg.contains(r#"text-anchor="middle""#));
+        assert_eq!(svg.matches("<circle ").count(), 1);
+    }
 
     #[test]
     fn every_style_has_a_color() {

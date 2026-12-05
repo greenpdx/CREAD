@@ -2167,6 +2167,43 @@ function saveZip() {
   }
 }
 
+/// The module on screen as a picture: all of it, as the sheet draws it,
+/// without the grid, the selection or a run's values.
+function saveSvg() {
+  if (project) {
+    const name = `${project.module_name()}.svg`;
+    download(name, project.svg(), "image/svg+xml");
+    say(`${name} has a picture of ${project.module_name()}`);
+  }
+}
+
+/// The largest side of a PNG, in pixels: a big design is drawn finer
+/// than twice the screen's pixels only as far as this allows.
+const PNG_MOST = 8192;
+
+async function savePng() {
+  if (!project) {
+    return;
+  }
+  const [width, height] = project.picture_size();
+  const ratio = Math.min(2, PNG_MOST / Math.max(width, height));
+  const element = document.createElement("canvas");
+  element.width = Math.ceil(width * ratio);
+  element.height = Math.ceil(height * ratio);
+  const context = element.getContext("2d");
+  if (!context) {
+    throw new Error("this browser cannot draw the picture");
+  }
+  project.draw_picture(context, ratio);
+  const blob = await new Promise<Blob | null>((done) => element.toBlob(done, "image/png"));
+  if (!blob) {
+    throw new Error("the picture could not be made");
+  }
+  const name = `${project.module_name()}.png`;
+  download(name, new Uint8Array(await blob.arrayBuffer()), "image/png");
+  say(`${name} has a picture of ${project.module_name()}, ${element.width} by ${element.height} pixels`);
+}
+
 /// Writes what has changed to the project's folder. A project that has
 /// no folder yet is given one, and written there whole.
 async function save() {
@@ -2396,6 +2433,9 @@ onBeforeUnmount(() => {
         <hr />
         <button id="open-zip" type="button" role="menuitem" title="Open a project from a zip file" @click="zipInput?.click()">Open zip…</button>
         <button id="save-zip" type="button" role="menuitem" title="Download the project as a zip file" @click="attempt(saveZip)">Save as zip</button>
+        <hr />
+        <button id="save-svg" type="button" role="menuitem" title="Download the module on screen as a picture: all of it, without the grid or the selection" @click="attempt(saveSvg)">Save picture (SVG)</button>
+        <button id="save-png" type="button" role="menuitem" title="Download the module on screen as a PNG image: all of it, without the grid or the selection" @click="attempt(savePng)">Save picture (PNG)</button>
         <hr />
         <button id="fresh" type="button" role="menuitem" title="Forget the project and the run this browser kept, and start with the demo" @click="attempt(startAfresh)">Start fresh</button>
       </div>

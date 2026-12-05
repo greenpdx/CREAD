@@ -2059,9 +2059,58 @@ impl Project {
         Ok(items.len() as u32)
     }
 
+    /// The module on screen as an SVG picture: all of it, at the sheet's
+    /// usual size, without the grid, the selection or a run's values.
+    pub fn svg(&self) -> Result<String, JsError> {
+        let (items, size) = self.picture()?;
+        Ok(canvas::svg(&items, size))
+    }
+
+    /// The size in pixels of the module's picture, `[width, height]`, at
+    /// one pixel ratio: a canvas for [`Project::draw_picture`] is this
+    /// times its ratio.
+    pub fn picture_size(&self) -> Result<Vec<f64>, JsError> {
+        let (_, (width, height)) = self.picture()?;
+        Ok(vec![width, height])
+    }
+
+    /// Paints the module's picture, as [`Project::svg`] draws it, on a
+    /// canvas of [`Project::picture_size`] times `pixel_ratio`: for a PNG.
+    pub fn draw_picture(
+        &self,
+        context: &web_sys::CanvasRenderingContext2d,
+        pixel_ratio: f64,
+    ) -> Result<(), JsValue> {
+        let (items, size) = self.picture()?;
+        canvas::draw(context, &items, size, pixel_ratio)
+    }
+
+    /// The module on screen as a Verilog file of its own: it, and the
+    /// library's blocks it places.
+    pub fn module_verilog(&self) -> Result<String, JsError> {
+        creda_schem::hdl::write_alone(&self.work.project(), self.work.current())
+            .map_err(|error| JsError::new(&error))
+    }
+
+    /// The name of the module on screen.
+    pub fn module_name(&self) -> String {
+        self.work.current().to_owned()
+    }
+
     /// The display list as text, an item to a line.
     pub fn display_list(&self) -> String {
         dump(&self.editor().items())
+    }
+}
+
+impl Project {
+    /// The module's picture at the sheet's usual zoom: its display list and
+    /// size.
+    fn picture(&self) -> Result<(Vec<creda_schem::draw::Item>, (f64, f64)), JsError> {
+        const ZOOM: f64 = 16.0;
+        self.editor().picture(ZOOM).ok_or_else(|| {
+            JsError::new(&format!("{} has nothing drawn in it", self.work.current()))
+        })
     }
 }
 

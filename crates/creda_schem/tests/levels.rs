@@ -150,3 +150,42 @@ fn a_port_of_a_child_is_the_net_it_is_on_in_the_parent() {
         (38, 18)
     );
 }
+
+/// The modules a Verilog text defines, by name.
+fn defined(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("module "))
+        .filter_map(|rest| {
+            rest.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_module_alone_as_verilog() {
+    let project = project("levels");
+    let whole = defined(&creda_schem::hdl::write(&project).unwrap());
+    let ours = ["acc", "levels", "step"];
+    for name in ours {
+        let alone = defined(&creda_schem::hdl::write_alone(&project, name).unwrap());
+        // It, and of the project's modules only it: those it places are
+        // named, not written. The library's blocks it places come with it.
+        let of_project: Vec<&str> = alone
+            .iter()
+            .map(String::as_str)
+            .filter(|each| ours.contains(each))
+            .collect();
+        assert_eq!(of_project, [name], "{name}: {alone:?}");
+        assert!(
+            alone.iter().all(|each| whole.contains(each)),
+            "{name}: {alone:?} not all in {whole:?}"
+        );
+    }
+    assert!(
+        ours.iter()
+            .all(|name| whole.iter().any(|each| each == name)),
+        "{whole:?}"
+    );
+}

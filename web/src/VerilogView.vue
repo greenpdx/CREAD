@@ -2,7 +2,8 @@
 // The design as Verilog, in a window over the sheet: the top and every
 // module it uses, as `creda verilog` writes them, each line numbered. It
 // follows the drawing while open. Save keeps it as a file by the top's
-// name; what keeps the drawing from being written is said instead.
+// name; what keeps the drawing from being written is said instead. The
+// module on screen can be saved alone, as a file by its name.
 import { computed, onMounted, ref, watch } from "vue";
 import type { Project } from "../pkg/creda_web.js";
 import { download } from "./storage";
@@ -49,6 +50,30 @@ function save() {
     emit("saved", name.value);
   }
 }
+
+// The module on screen, as a file of its own: it and the library's blocks
+// it places; the project's modules it places are only named.
+const shown = ref("");
+const shownProblem = ref("");
+function saveModule() {
+  const project = props.get();
+  if (!project) {
+    return;
+  }
+  const file = `${project.module_name()}.v`;
+  try {
+    download(file, project.module_verilog(), "text/plain");
+    shownProblem.value = "";
+    emit("saved", file);
+  } catch (error) {
+    shownProblem.value = error instanceof Error ? error.message : String(error);
+  }
+}
+function follow() {
+  shown.value = props.get()?.module_name() ?? "";
+}
+onMounted(follow);
+watch(() => props.version, follow);
 </script>
 
 <template>
@@ -56,10 +81,12 @@ function save() {
     <header>
       <h2>Verilog <code>{{ name }}</code></h2>
       <button id="verilog-save" type="button" :disabled="!!problem" title="Save it as a file, by the top's name" @click="save">Save</button>
+      <button id="verilog-save-module" type="button" :title="`Save only the module ${shown}, and the library's blocks it places, as ${shown}.v`" @click="saveModule">Save {{ shown }}.v alone</button>
       <span class="spacer" />
       <button id="verilog-close" type="button" title="Back to the sheet (Escape)" @click="emit('close')">Close</button>
     </header>
     <p class="dim">The top and every module it uses, as <code>creda verilog</code> writes them. It follows the drawing while this is open.</p>
+    <p v-if="shownProblem" id="verilog-module-problem" class="bad">{{ shown }}.v not written: {{ shownProblem }}</p>
     <p v-if="problem" id="verilog-problem" class="bad">Not written: {{ problem }}</p>
     <pre v-else id="verilog-text"><code><span v-for="(line, at) in lines" :key="at" class="line"><span class="number">{{ at + 1 }}</span>{{ line }}
 </span></code></pre>

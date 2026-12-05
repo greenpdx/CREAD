@@ -235,8 +235,24 @@ try {
   expect("saved by the top's name", verilog.suggestedFilename(), "counter.v");
   const drawn = await readFile(await verilog.path(), "utf8");
   expect("what was shown, saved", drawn.replace(/\n$/, "").split("\n"), shown);
+  // The module on screen alone: the counter, with the register it places.
+  expect("the module alone, by its name", await page.textContent("#verilog-save-module"), "Save counter.v alone");
+  const [alone] = await Promise.all([page.waitForEvent("download"), page.click("#verilog-save-module")]);
+  const aloneText = await readFile(await alone.path(), "utf8");
+  expect("saved alone", [alone.suggestedFilename(), aloneText.includes("module counter #(parameter WIDTH = 8)"), aloneText.includes("module creda_reg ")], ["counter.v", true, true]);
   await page.keyboard.press("Escape");
   await until(() => document.querySelector("#verilog-view") === null, null, "closed by Escape");
+
+  // The module as a picture, from the File menu: an SVG of all of it,
+  // without the grid; and a PNG of it.
+  const [svg] = await Promise.all([page.waitForEvent("download"), page.click("#file-menu").then(() => page.click("#save-svg"))]);
+  const picture = await readFile(await svg.path(), "utf8");
+  expect("an SVG of the counter", [svg.suggestedFilename(), picture.startsWith("<svg "), picture.includes(">count</text>") || picture.includes(">u_reg</text>"), (picture.match(/<line /g) ?? []).length > 10], ["counter.svg", true, true, true]);
+  const [png] = await Promise.all([page.waitForEvent("download"), page.click("#file-menu").then(() => page.click("#save-png"))]);
+  const image = await readFile(await png.path());
+  const [pngWidth, pngHeight] = [image.readUInt32BE(16), image.readUInt32BE(20)];
+  const [svgWidth, svgHeight] = [Number(/width="([\d.]+)"/.exec(picture)[1]), Number(/height="([\d.]+)"/.exec(picture)[1])];
+  expect("a PNG of it, twice the SVG's size", [png.suggestedFilename(), image.subarray(1, 4).toString(), Math.abs(pngWidth - 2 * svgWidth) <= 1, Math.abs(pngHeight - 2 * svgHeight) <= 1], ["counter.png", "PNG", true, true]);
 
   // Fit only fits: the panels stay. Escape closes the one opened last,
   // then the next; a run being simulated goes on.

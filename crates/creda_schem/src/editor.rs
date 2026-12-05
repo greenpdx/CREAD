@@ -2233,6 +2233,30 @@ impl Editor {
         Some((net.to_owned(), name, bits.clone()))
     }
 
+    /// The module as a picture to keep: all of it, `zoom` pixels to a grid
+    /// unit, with a margin, and nothing of the editing (grid, selection,
+    /// what the pointer would do) nor of a run. The display list, and the
+    /// picture's size in pixels; `None` for a module with nothing in it.
+    pub fn picture(&self, zoom: f64) -> Option<(Vec<Item>, (f64, f64))> {
+        const MARGIN: f64 = 2.0;
+        let bounds = self.scene.bounds()?;
+        let view = View {
+            origin: (bounds.x0 - MARGIN, bounds.y0 - MARGIN),
+            zoom,
+            size: (
+                ((bounds.x1 - bounds.x0 + 2.0 * MARGIN) * zoom).ceil(),
+                ((bounds.y1 - bounds.y0 + 2.0 * MARGIN) * zoom).ceil(),
+            ),
+        };
+        let items = self
+            .scene
+            .draw_with(&view, None)
+            .into_iter()
+            .filter(|item| !matches!(item, Item::Grid { .. }))
+            .collect();
+        Some((items, view.size))
+    }
+
     /// The display list: the module, and over it the selection and
     /// whatever the gesture in hand would make.
     pub fn items(&self) -> Vec<Item> {

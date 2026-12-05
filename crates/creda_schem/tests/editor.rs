@@ -89,6 +89,48 @@ fn count(items: &[Item], wanted: Style) -> usize {
 }
 
 #[test]
+fn a_picture_of_the_module() {
+    let mut editor = counter();
+    // Selected, zoomed and moved away: the picture is the same, all of
+    // the module, with nothing of the editing in it.
+    let (items, (width, height)) = editor.picture(16.0).unwrap();
+    click(&mut editor, at(35.0, 8.0));
+    editor.wheel(100.0, 100.0, 3.0);
+    assert_eq!(
+        editor.picture(16.0).unwrap(),
+        (items.clone(), (width, height))
+    );
+    assert_eq!(
+        count(&items, Style::Selected) + count(&items, Style::Hover),
+        0
+    );
+    assert!(!items.iter().any(|item| matches!(item, Item::Grid { .. })));
+    // Everything in it, inside it; and as many wires as the sheet draws.
+    let inside = |(x, y): (f64, f64)| (0.0..=width).contains(&x) && (0.0..=height).contains(&y);
+    for item in &items {
+        match item {
+            Item::Line { from, to, .. } => assert!(inside(*from) && inside(*to), "{item:?}"),
+            Item::Rect {
+                x,
+                y,
+                width: w,
+                height: h,
+                ..
+            } => {
+                assert!(inside((*x, *y)) && inside((x + w, y + h)), "{item:?}")
+            }
+            _ => {}
+        }
+    }
+    let wires = |items: &[Item]| count(items, Style::Wire) + count(items, Style::Bus);
+    editor.fit();
+    assert_eq!(wires(&items), wires(&editor.items()));
+    // Twice the zoom, twice the size.
+    let (_, twice) = editor.picture(32.0).unwrap();
+    assert!((twice.0 - 2.0 * width).abs() <= 1.0 && (twice.1 - 2.0 * height).abs() <= 1.0);
+}
+
+#[test]
 fn a_wire_selected_lights_its_whole_net() {
     let mut editor = counter();
     // p_q is three wires: to the output, to the wrap test and back to the

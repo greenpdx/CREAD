@@ -87,6 +87,20 @@ pub fn write_module(project: &Project, name: &str) -> Result<String, String> {
     written(project, name).map(|(text, _)| text)
 }
 
+/// One module of the project as a file of its own: the modules of the
+/// library's blocks it places first, then it. The project's modules it
+/// places are named, not written: each is a file of its own too.
+pub fn write_alone(project: &Project, name: &str) -> Result<String, String> {
+    let (text, blocks) = written(project, name)?;
+    let mut out = String::new();
+    for block in blocks.values() {
+        out.push_str(block);
+        out.push('\n');
+    }
+    out.push_str(&text);
+    format(&out)
+}
+
 /// The modules of the library's blocks a module of the project places,
 /// by name, as Verilog.
 pub fn block_modules(project: &Project, name: &str) -> Result<BTreeMap<String, String>, String> {
