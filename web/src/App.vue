@@ -68,11 +68,24 @@ interface Field {
   choices: string[];
   fixed: boolean;
 }
+/// A pin a port or net is on, and which way its value goes through it.
+interface Link {
+  role: "drives" | "both" | "takes";
+  text: string;
+  id: string;
+}
 interface Properties {
   title: string;
   id: string;
   fields: Field[];
+  /// Of a port or net: what it is connected to, what drives it first.
+  links: Link[];
+  /// Of a port or net: how many wires it is drawn as.
+  wires: number;
 }
+
+/// How each way through a pin is said, in the list of connections.
+const ROLE_WORDS: Record<Link["role"], string> = { drives: "driven by", both: "both ways", takes: "feeds" };
 interface Problem {
   text: string;
   at: [number, number] | null;
@@ -928,6 +941,12 @@ function lookAt(problem: Problem) {
     project?.look_at(problem.at[0], problem.at[1]);
     repaint();
   }
+}
+
+/// Selects what a connection in the properties is on, and shows it.
+function goTo(link: Link) {
+  project?.go_to(link.id);
+  repaint();
 }
 
 // ---- the simulator ----
@@ -2726,6 +2745,18 @@ onBeforeUnmount(() => {
           <input v-else :value="field.value" :placeholder="field.hint" spellcheck="false" :aria-invalid="fieldError?.id === properties?.id && fieldError?.key === (field.key || field.label)" @change="setField(field, $event)" @keydown.enter="($event.target as HTMLElement).blur()" />
           <span v-if="fieldError && fieldError.id === properties?.id && fieldError.key === (field.key || field.label)" class="field-error" role="alert">{{ fieldError.text }}</span>
         </label>
+        <div v-if="properties && (properties.links.length > 0 || properties.wires > 0)" id="connections">
+          <h3>Connections</h3>
+          <ul>
+            <li v-for="(link, number) in properties.links" :key="`${number} ${link.id} ${link.text}`" :data-role="link.role">
+              <span class="role">{{ number === 0 || properties.links[number - 1].role !== link.role ? ROLE_WORDS[link.role] : "" }}</span>
+              <button type="button" :title="`Select ${link.text.split('.')[0]} and show it`" @click="goTo(link)">{{ link.text }}</button>
+            </li>
+            <li v-if="!properties.links.some((link) => link.role !== 'takes')" class="warn"><span class="role">driven by</span><span>nothing</span></li>
+            <li v-if="!properties.links.some((link) => link.role !== 'drives')" class="warn"><span class="role">feeds</span><span>nothing</span></li>
+            <li class="wires"><span class="role">wires</span><span>{{ properties.wires }}</span></li>
+          </ul>
+        </div>
       </section>
       <section v-if="simulating" id="sim" :data-time="sim?.time" :data-lag="simLag" :data-running="running" :data-rate="simRate" :data-history="sim?.history" :data-memory="sim?.memory" :data-look="sim?.look" :data-places="inputPlaces()">
         <h2>
@@ -3440,6 +3471,43 @@ canvas.panning {
 }
 #properties output {
   overflow-wrap: anywhere;
+}
+#connections h3 {
+  margin: 0.6rem 0 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #8b949e;
+}
+#connections ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#connections li {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.15rem;
+}
+#connections .role {
+  color: #8b949e;
+}
+#connections button {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 0.2rem;
+  background: none;
+  border-color: transparent;
+  text-align: left;
+}
+#connections button:hover {
+  text-decoration: underline;
+}
+#connections li.warn span:last-child {
+  color: #f0b72f;
 }
 #problems {
   flex: 1;

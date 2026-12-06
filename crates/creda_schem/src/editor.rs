@@ -134,6 +134,39 @@ pub struct Properties {
     /// or empty for the module.
     pub id: Id,
     pub fields: Vec<Field>,
+    /// Of a port or net: what it is connected to, what drives it first.
+    pub links: Vec<Link>,
+    /// Of a port or net: how many wires it is drawn as.
+    pub wires: usize,
+}
+
+/// A pin a port or net is on: of an instance, or a port of the module.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Link {
+    pub role: Role,
+    /// Such as `count_a.clk`, or `input clk` for a port of the module.
+    pub text: String,
+    /// The instance or port, to go to.
+    pub id: Id,
+}
+
+/// Which way a value goes through a pin, seen from the net: what drives
+/// it, what both drives and takes it, and what takes it.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Role {
+    Drives,
+    Both,
+    Takes,
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Drives => "drives",
+            Role::Both => "both",
+            Role::Takes => "takes",
+        }
+    }
 }
 
 /// Something about the module that is allowed and unfinished, or wrong.
@@ -3099,12 +3132,16 @@ impl Editor {
                     title: format!("port {}", port.name),
                     id: port.id.clone(),
                     fields,
+                    links: self.links(id),
+                    wires: self.wire_count(id),
                 };
             }
             match module.nets.iter().find(|net| net.id == id) {
                 Some(net) => Properties {
                     title: format!("net {}", net.name),
                     id: net.id.clone(),
+                    links: self.links(id),
+                    wires: self.wire_count(id),
                     fields: [
                         Some(text("name", "name", &net.name)),
                         Some(text("width", "width", &net.width.to_string())),
@@ -3167,6 +3204,7 @@ impl Editor {
                     title: format!("state {}", state.name),
                     id: id.clone(),
                     fields,
+                    ..Properties::default()
                 };
             }
             if let Some(transition) = fsm.transitions.iter().find(|each| each.id == *id) {
@@ -3182,6 +3220,7 @@ impl Editor {
                     ),
                     id: id.clone(),
                     fields: crate::fsm_edit::transition_fields(module, transition),
+                    ..Properties::default()
                 };
             }
         }
@@ -3230,6 +3269,7 @@ impl Editor {
                 title: format!("module {}", module.name),
                 id: Id::new(),
                 fields,
+                ..Properties::default()
             };
         };
         if let Some(wire) = module.geometry.wires.iter().find(|wire| wire.id == *id) {
@@ -3285,9 +3325,76 @@ impl Editor {
                 title: format!("instance {}", instance.name),
                 id: instance.id.clone(),
                 fields,
+                ..Properties::default()
             };
         }
         signal(id)
+    }
+
+    /// The pins a port or net is on: the module's port it is, if it is
+    /// one, and the instances' pins connected to it. What drives it
+    /// comes first, then what both drives and takes it, then what takes
+    /// it; each in the order the module has them.
+    pub fn links(&self, signal: &str) -> Vec<Link> {
+        let module = self.document.module();
+        let mut links = Vec::new();
+        if let Some(port) = module.ports.iter().find(|port| port.id == signal) {
+            // Seen from inside: an input drives what it is on.
+            let (role, word) = match port.dir {
+                Dir::In => (Role::Drives, "input"),
+                Dir::Out => (Role::Takes, "output"),
+                Dir::InOut => (Role::Both, "inout"),
+            };
+            links.push(Link {
+                role,
+                text: format!("{word} {}", port.name),
+                id: port.id.clone(),
+            });
+        }
+        for instance in &module.instances {
+            let part = self.parts.part_of(instance);
+            for (pin, on) in &instance.conn {
+                if on != signal {
+                    continue;
+                }
+                let dir = part
+                    .iter()
+                    .flat_map(|part| &part.pins)
+                    .find(|(name, ..)| name == pin)
+                    .map(|(_, dir, ..)| *dir);
+                let role = match dir {
+                    Some(Dir::Out) => Role::Drives,
+                    Some(Dir::InOut) => Role::Both,
+                    // A pin it does not have is taken as one that takes.
+                    _ => Role::Takes,
+                };
+                links.push(Link {
+                    role,
+                    text: format!("{}.{pin}", instance.name),
+                    id: instance.id.clone(),
+                });
+            }
+        }
+        links.sort_by_key(|link| link.role);
+        links
+    }
+
+    /// How many wires a port or net is drawn as.
+    fn wire_count(&self, signal: &str) -> usize {
+        let wires = &self.document.module().geometry.wires;
+        wires.iter().filter(|wire| wire.net == signal).count()
+    }
+
+    /// Selects an instance or port by its ID and brings it to the middle
+    /// of the canvas: a link of the properties followed.
+    pub fn go_to(&mut self, id: &str) {
+        self.set_tool(Tool::Select);
+        self.select(id);
+        let places = &self.document.module().geometry.places;
+        if let Some(place) = places.iter().find(|place| place.of == id) {
+            let at = (place.x, place.y);
+            self.show(at);
+        }
     }
 
     /// True if the instance is of a block of the library, and not of a

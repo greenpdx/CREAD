@@ -131,6 +131,49 @@ fn a_picture_of_the_module() {
 }
 
 #[test]
+fn a_wire_selected_says_what_its_net_is_connected_to() {
+    let mut editor = counter();
+    let links = |editor: &Editor| -> Vec<(&'static str, String)> {
+        let properties = editor.properties();
+        (properties.links.iter())
+            .map(|link| (link.role.name(), link.text.clone()))
+            .collect()
+    };
+    let pair = |role: &'static str, text: &str| (role, text.to_owned());
+    // A wire of q: the register drives it; the output, the wrap test and
+    // the adder take it. Three wires draw it.
+    click(&mut editor, at(28.0, 12.0));
+    assert_eq!(selection(&editor), ["w_qall"]);
+    assert_eq!(
+        links(&editor),
+        [
+            pair("drives", "count.Q"),
+            pair("takes", "output q"),
+            pair("takes", "all_ones.A"),
+            pair("takes", "inc.A"),
+        ]
+    );
+    assert_eq!(editor.properties().wires, 3);
+    // An input drives what it is on, seen from inside.
+    click(&mut editor, at(10.0, 10.0));
+    assert_eq!(
+        links(&editor),
+        [pair("drives", "input clk"), pair("takes", "count.CLK")]
+    );
+    // A net of no port.
+    click(&mut editor, at(10.0, 8.0));
+    assert_eq!(
+        links(&editor),
+        [pair("drives", "step.Y"), pair("takes", "inc.B")]
+    );
+    assert_eq!(editor.properties().wires, 1);
+    // A link followed selects the instance; an instance has no links.
+    editor.go_to("u_inc");
+    assert_eq!(selection(&editor), ["u_inc"]);
+    assert_eq!(links(&editor), []);
+}
+
+#[test]
 fn a_wire_selected_lights_its_whole_net() {
     let mut editor = counter();
     // p_q is three wires: to the output, to the wrap test and back to the

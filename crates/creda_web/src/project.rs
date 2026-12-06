@@ -1432,7 +1432,18 @@ impl Project {
                 fields.push(json!({"key": "", "label": "this run has been through", "value": value, "hint": "", "choices": [], "fixed": true}));
             }
         }
-        json!({"title": properties.title, "id": properties.id, "fields": fields}).to_string()
+        let links: Vec<Value> = properties
+            .links
+            .iter()
+            .map(|link| json!({"role": link.role.name(), "text": link.text, "id": link.id}))
+            .collect();
+        json!({"title": properties.title, "id": properties.id, "fields": fields, "links": links, "wires": properties.wires}).to_string()
+    }
+
+    /// Selects an instance or port by its ID and brings it to the middle
+    /// of the canvas: a connection in the properties, clicked.
+    pub fn go_to(&mut self, id: &str) {
+        self.work.edit(|editor| editor.go_to(id));
     }
 
     /// Sets one of the properties. Returns false if it was refused; the
