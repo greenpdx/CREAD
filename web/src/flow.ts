@@ -203,6 +203,20 @@ export class FlowServer {
     return this.json<Variable[]>("/api/variables");
   }
 
+  /// The processes a run may ask for, and the default (`/api/pdks`); null
+  /// from a server that does not list them.
+  async pdks(): Promise<{ pdks: string[]; default: string } | null> {
+    let response: Response;
+    try {
+      response = await fetch(this.address("/api/pdks"), { headers: this.headers() });
+    } catch {
+      throw new Error(`the server at ${this.url} does not answer`);
+    }
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`/api/pdks: ${response.status} ${(await response.text()).trim()}`);
+    return (await response.json()) as { pdks: string[]; default: string };
+  }
+
   status(id: string): Promise<RunStatus> {
     return this.json<RunStatus>(`/api/runs/${encodeURIComponent(id)}`);
   }

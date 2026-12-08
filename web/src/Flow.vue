@@ -535,6 +535,7 @@ function newRun() {
   fromTheProject.value = props.projectVerilog?.() ?? {};
   fromTheDesign.value = props.projectDesign?.() ?? null;
   void readVariables();
+  void readPdks();
 }
 
 /// The run form filled with a run's job, to change and send again.
@@ -598,6 +599,22 @@ function addSetting() {
   settingName.value = "";
 }
 const unknown = computed(() => unknownSettings(config.value.value ?? {}, variables.value));
+
+// ---- the processes a run may ask for, offered in the PDK field ----
+
+const pdks = shallowRef<string[]>([]);
+async function readPdks() {
+  if (pdks.value.length > 0) return;
+  try {
+    const listed = await server.value.pdks();
+    if (!listed) return;
+    pdks.value = listed.pdks;
+    // A new run starts on the server's own default.
+    if (!againOf.value && pdk.value === "sky130A") pdk.value = listed.default;
+  } catch {
+    // A server that does not list them: the field takes any name.
+  }
+}
 
 /// The design on the sheet, all of it as Verilog: its top the top, and
 /// its clock the flow's clock if the config has none.
@@ -812,7 +829,8 @@ onBeforeUnmount(() => {
         <label>Top module <input id="flow-top" v-model="top" list="flow-modules" spellcheck="false" @input="topByHand = true" /></label>
         <datalist id="flow-modules"><option v-for="name in modulesOffered" :key="name" :value="name" /></datalist>
         <label>Name <input id="flow-name" v-model="runName" maxlength="100" placeholder="to find the run by, if wanted" /></label>
-        <label>PDK <input id="flow-pdk" v-model="pdk" spellcheck="false" /></label>
+        <label>PDK <input id="flow-pdk" v-model="pdk" list="flow-pdks" spellcheck="false" :placeholder="pdks.length ? pdks.join(', ') : ''" /></label>
+        <datalist id="flow-pdks"><option v-for="name in pdks" :key="name" :value="name" /></datalist>
         <label title="How long it may take before the server stops it; empty for the server's own limit">Time limit <input id="flow-timeout" v-model="hours" inputmode="decimal" placeholder="the server's" /> hours</label>
       </div>
       <h3>Config</h3>

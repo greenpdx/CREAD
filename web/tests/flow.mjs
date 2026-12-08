@@ -190,6 +190,7 @@ const stand = createServer((request, response) => {
   asked.push(`${request.method} ${url.pathname}${url.search}`);
   const parts = url.pathname.split("/").slice(1);
   if (parts[0] === "api" && parts[1] === "variables") return send(200, VARIABLES);
+  if (parts[0] === "api" && parts[1] === "pdks") return send(200, { pdks: ["sky130A", "ptm22", "ptm7"], default: "sky130A" });
   // What each process is drawn with: the server keeps them, the page asks.
   if (parts[0] === "api" && parts[1] === "tech" && parts[2]) {
     const files = TECH[decodeURIComponent(parts[2])];
@@ -921,6 +922,11 @@ try {
   expect("its top", await page.inputValue("#flow-top"), "top");
   expect("its config", JSON.parse(await page.inputValue("#flow-config")), JOB.config);
   expect("nothing wrong", await page.locator("#flow-job-problems").count(), 0);
+
+  // The processes the server runs, offered in the PDK field; its default in it.
+  await until(() => document.querySelectorAll("#flow-pdks option").length === 3, "the server's processes offered");
+  expect("the processes offered", await page.locator("#flow-pdks option").evaluateAll((options) => options.map((o) => o.value)), ["sky130A", "ptm22", "ptm7"]);
+  expect("the server's default", await page.inputValue("#flow-pdk"), "sky130A");
 
   // Refused by the server: said as it says it.
   await page.fill("#flow-pdk", "gf180");
