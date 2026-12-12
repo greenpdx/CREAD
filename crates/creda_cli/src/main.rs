@@ -158,8 +158,21 @@ enum Command {
         /// The project folder, which holds `creda.toml`.
         project: PathBuf,
         /// The Verilog files.
-        #[arg(required = true)]
+        #[arg(required_unless_present = "filelist")]
         sources: Vec<PathBuf>,
+        /// A file that lists Verilog files, one a line, `//` for a
+        /// comment; a file's place is from the list's folder.
+        #[arg(long, short = 'f')]
+        filelist: Option<PathBuf>,
+        /// Draw the design as modules that keep its hierarchy, its own
+        /// logic as cells of the library, into a new project folder; what
+        /// cannot be drawn comes in as Verilog blocks. Needs --top.
+        #[arg(long)]
+        hierarchy: bool,
+        /// With --hierarchy: a module to bring in as a Verilog block
+        /// though it could be drawn.
+        #[arg(long = "block", value_name = "MODULE")]
+        keep: Vec<String>,
         /// The module that is the block, if the files have more than
         /// one that could be.
         #[arg(long)]
@@ -472,18 +485,21 @@ fn main() -> ExitCode {
         Command::Import {
             project,
             sources,
+            filelist,
+            hierarchy,
+            keep,
             top,
             params,
             name,
             creda,
-        } => project::import(
-            &project,
-            &sources,
-            top.as_deref(),
-            &params,
-            name.as_deref(),
-            creda,
-        ),
+        } => project::listed(&sources, filelist.as_deref()).and_then(|sources| {
+            if hierarchy {
+                let top = top.as_deref().ok_or("--hierarchy needs --top")?;
+                project::import_hierarchy(&project, &sources, top, &params, &keep)
+            } else {
+                project::import(&project, &sources, top.as_deref(), &params, name.as_deref(), creda)
+            }
+        }),
         Command::Check { project } => project::check(&project),
         Command::Fmt { project, check } => project::fmt(&project, check),
         Command::LayOut { project, again } => project::lay_out(&project, &again),

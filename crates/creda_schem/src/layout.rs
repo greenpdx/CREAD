@@ -276,6 +276,9 @@ pub fn lay_out(module: &mut Module, symbols: &dyn Symbols) -> Result<(), String>
     let mut rows: BTreeMap<Id, i32> = BTreeMap::new();
     let mut wires: Vec<Wire> = Vec::new();
     let mut count: BTreeMap<Id, usize> = BTreeMap::new();
+    // The IDs given so far: a net's stem and number run together, so
+    // wire 21 of `n_a2` and wire 1 of `n_a21` would read alike.
+    let mut given: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (signal, _, key) in &sinks {
         let (Some(from), Some(c)) = (out_of.get(signal), column_of(signal)) else {
             continue;
@@ -307,14 +310,20 @@ pub fn lay_out(module: &mut Module, symbols: &dyn Symbols) -> Result<(), String>
             ]
         };
         let number = count.entry(signal.clone()).or_insert(0);
-        *number += 1;
         let stem: String = signal
             .chars()
             .skip_while(|c| *c != '_')
             .filter(char::is_ascii_alphanumeric)
             .collect();
+        let id = loop {
+            *number += 1;
+            let id = format!("w_{stem}{number}");
+            if given.insert(id.clone()) {
+                break id;
+            }
+        };
         wires.push(Wire {
-            id: format!("w_{stem}{number}"),
+            id,
             net: signal.clone(),
             path: straightened(path),
             hand: false,

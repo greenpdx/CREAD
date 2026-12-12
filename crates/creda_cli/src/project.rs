@@ -749,3 +749,161 @@ pub fn run(dir: &Path, asked: &Run) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The Verilog files given, and those a file list names: one a line,
+/// `//` for a comment, a line's place taken from the list's folder.
+pub fn listed(sources: &[PathBuf], filelist: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let mut all = sources.to_vec();
+    if let Some(list) = filelist {
+        let text = fs::read_to_string(list).map_err(|e| format!("{}: {e}", list.display()))?;
+        let folder = list.parent().map(Path::to_path_buf).unwrap_or_default();
+        for line in text.lines() {
+            let line = line.split("//").next().unwrap_or("").trim();
+            if !line.is_empty() {
+                all.push(folder.join(line));
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// The passes before a design is drawn: its processes made cells, those
+/// cells as few and as narrow as they can be, a case of many values a
+/// tree of `$mux`es, and its memories one cell each. Its modules stay
+/// apart.
+const DRAW_PASSES: &str = "proc; opt; wreduce; pmuxtree; opt_clean; memory -nomap; opt_clean; setundef -zero; autoname";
+
+/// Brings a design in as a new project that keeps its hierarchy: each
+/// module a drawing, its own logic cells of the library, and what cannot
+/// be drawn Verilog blocks. Then draws, and checks, the project.
+pub fn import_hierarchy(
+    dir: &Path,
+    sources: &[PathBuf],
+    top: &str,
+    params: &[String],
+    keep: &[String],
+) -> Result<(), String> {
+    if dir.join("creda.toml").exists() {
+        return Err(format!(
+            "{} is a project already: --hierarchy makes a new one",
+            dir.display()
+        ));
+    }
+    if sources.is_empty() {
+        return Err("give the Verilog to import".into());
+    }
+    // Which file defines each module, for the blocks.
+    let mut defines: std::collections::BTreeMap<String, PathBuf> = Default::default();
+    let mut absolute = Vec::new();
+    for path in sources {
+        let path = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            if words.next() == Some("module")
+                && let Some(word) = words.next()
+            {
+                let name: String = word
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+                    .collect();
+                defines.entry(name).or_insert_with(|| path.clone());
+            }
+        }
+        absolute.push(path);
+    }
+
+    let work = std::env::temp_dir().join(format!("creda-hierarchy-{}", std::process::id()));
+    fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let ran = (|| {
+        let mut script = String::new();
+        for path in &absolute {
+            script.push_str(&format!("read_verilog \"{}\"; ", path.display()));
+        }
+        for param in params {
+            let (key, value) = param.split_once('=').ok_or_else(|| {
+                format!("`{param}` is not a parameter and a value: write NAME=value")
+            })?;
+            script.push_str(&format!("chparam -set {key} {value} {top}; "));
+        }
+        script.push_str(&format!(
+            "hierarchy -check -top {top}; {DRAW_PASSES}; write_json out.json"
+        ));
+        let ran = std::process::Command::new("yosys")
+            .args(["-q", "-p", &script])
+            .current_dir(&work)
+            .output()
+            .map_err(|e| format!("cannot run yosys: {e}"))?;
+        if !ran.status.success() {
+            let said = String::from_utf8_lossy(&ran.stderr);
+            let said: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+            let from = said.len().saturating_sub(6);
+            return Err(format!("Yosys refused it:\n{}", said[from..].join("\n")));
+        }
+        fs::read_to_string(work.join("out.json")).map_err(|e| e.to_string())
+    })();
+    let _ = fs::remove_dir_all(&work);
+    let json = ran?;
+
+    let done = creda_schem::hierarchy::convert(&json, top, keep)?;
+    if done.blocks.iter().any(|block| block.name == done.top) {
+        return Err(format!(
+            "`{top}` itself cannot be drawn: bring it in as a block, without --hierarchy"
+        ));
+    }
+
+    // The project: its drawings first, then the blocks they place.
+    let modules_dir = dir.join("modules");
+    fs::create_dir_all(&modules_dir).map_err(|e| format!("{}: {e}", modules_dir.display()))?;
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(top)
+        .to_owned();
+    let mut format = file::format_of(done.modules.iter());
+    if !done.blocks.is_empty() {
+        format = format.max(3);
+    }
+    let project_file = file::ProjectFile {
+        name,
+        top: done.top.clone(),
+        format,
+        power_up: None,
+    };
+    let path = dir.join("creda.toml");
+    fs::write(&path, write_project_file(&project_file))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    for module in &done.modules {
+        let path = modules_dir.join(format!("{}.ron", module.name));
+        fs::write(&path, write_module(module)).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    for block in &done.blocks {
+        let mut files = Vec::new();
+        for module in std::iter::once(&block.module).chain(&block.under) {
+            let file = defines.get(module).ok_or_else(|| {
+                format!("no file given defines `{module}`, which `{}` needs", block.name)
+            })?;
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+        }
+        let given: Vec<String> = block
+            .params
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        println!("`{}`: a Verilog block, as {}", block.name, block.why);
+        import(dir, &files, Some(&block.module), &given, Some(&block.name), false)?;
+    }
+    for line in &done.repeats {
+        println!("made a module: {line}");
+    }
+    println!(
+        "{} modules drawn of {} cells of Yosys's, {} Verilog blocks",
+        done.modules.len(),
+        done.cells,
+        done.blocks.len()
+    );
+    lay_out(dir, &[])?;
+    check(dir)
+}

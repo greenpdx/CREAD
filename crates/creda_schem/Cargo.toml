@@ -10,6 +10,7 @@ publish.workspace = true
 creda_core.workspace = true
 creda_hdl.workspace = true
 creda_verilog.workspace = true
+indexmap.workspace = true
 ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true
